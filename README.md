@@ -2,6 +2,8 @@
 
 A web page for shrinking movies and shows with ffmpeg. It shows what an encode will look like and how big it will be, then encodes files or whole folders in a queue.
 
+![The compare view: a 2.21 GB film estimated at 707 MB with HEVC on the GPU, VMAF 95.3, the original and the encode under a slider](screenshots/compare.webp)
+
 ## Using it
 
 Pick a library and a video on the left. Change the settings under **Encoding** on the right. The middle shows the estimated size, the savings and the quality score, above the original and the encode side by side. **File details** lists the tracks and how much of the file is video and audio. **Add to queue** queues the open video, and the **+** beside a file or folder queues it without opening it. Both show a confirmation first.
@@ -25,6 +27,8 @@ For each video, the app encodes 5 clips of 4 seconds and scores them. A binary s
 - *Every clip* judges by the worst clip. Files get bigger, and more of them fail or are skipped.
 
 A new rule applies at once to the open video. Jobs already in the queue and watched folders keep the rule they were queued with.
+
+<img src="screenshots/settings-video.webp" width="600" alt="Settings, Video tab: VMAF pass rule, HDR videos, Crop black bars and the animation detector">
 
 The recommendation has two goals. **For speed**, the default, uses the GPU: AV1, or HEVC where the RX 7000's AV1 encoder would pad the picture, as it does at 1080p. **For quality** uses SVT-AV1 or x265 on the CPU. Its files are about 30% smaller at the same score, but a film can take hours. The queue confirmation says whether a job runs on the GPU or the CPU.
 
@@ -101,6 +105,11 @@ Two more options go with it, both off by default:
 
 The queue survives restarts. An encode cut off by a restart starts over.
 
+<p>
+  <img src="screenshots/confirm.webp" width="49%" alt="The queue confirmation, listing the encoder, quality, resolution, tracks and where the encode is saved">
+  <img src="screenshots/queue.webp" width="49%" alt="The queue after one encode: 2.21 GB became 509 MB, 77% saved">
+</p>
+
 - **Pause all** stops new jobs from starting. **Top** moves a job to the front, and **Hold** skips it until you **Release** it.
 - **Pause** on a running job freezes it, and **Resume** carries on from the same frame.
 - `ENCODE_HOURS` in `.env` starts jobs only in those hours, such as `1-8` or `22-6`, by the container's clock. Set `TZ` for local time.
@@ -150,6 +159,10 @@ On a Mac, run `brew install ffmpeg python` first. Homebrew's ffmpeg has VideoToo
 - **Settings.** They are saved on the server in `CACHE_DIR/prefs.json`, so they are the same on every device and survive rebuilds.
 - **Cache.** Preview clips are deleted once measured. Folders unused for 7 days are deleted, then the oldest ones until the cache is under `CACHE_MAX_GB`, 5 by default.
 - **Libraries.** Each library is a folder under `MOUNTS_DIR` listed in `LIBRARIES`. Nothing else is reachable. Drives mounted after the container starts still appear.
+
+## Credits
+
+The screenshots show [Big Buck Bunny](https://peach.blender.org/), © 2008 Blender Foundation, www.bigbuckbunny.org, under the [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/) license. For the screenshots, the 4K version was scaled to 1080p and re-encoded at 30 Mbps, to stand in for a Blu-ray rip.
 
 ## License
 
