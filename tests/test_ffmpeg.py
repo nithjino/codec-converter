@@ -977,7 +977,8 @@ def test_queue_pause_and_move_to_top(clip, tmp_path, monkeypatch):
     with TestClient(main.app) as c:
         _login(c)
         assert c.get("/api/queue").json() == {"paused": False, "reason": None, "parallel": 1, "gpu_decode": True, "audio_retry": None, "thorough_speed": None, "hours": "", "in_window": True,
-                                              "left": None, "left_jobs": 0}
+                                              "left": None, "left_jobs": 0, "running_progress": None,
+                                              "counts": dict.fromkeys(main.JOB_FILTERS, 0)}
         assert c.post("/api/queue", json={"paused": True}).json()["paused"]
         for bad in (0, 5):
             assert c.post("/api/queue", json={"parallel": bad}).status_code == 422
@@ -1097,6 +1098,13 @@ def test_time_left_and_notifications(clip, tmp_path, monkeypatch):
         # 500 bytes of source left in 100 s: 5 bytes/s, so the 2000 queued bytes take 400 s more; held jobs don't count
         q = c.get("/api/queue").json()
         assert (q["left"], q["left_jobs"]) == (500, 3)
+        assert q["running_progress"] == 0.5
+        assert q["counts"] == {"all": 4, "running": 1, "queued": 2, "done": 0, "skipped": 0, "failed": 0, "held": 1}
+        # the Queue panel fetches one filter, one page at a time
+        assert [j["id"] for j in c.get("/api/jobs?show=queued&limit=1").json()] == [2]
+        assert [j["id"] for j in c.get("/api/jobs?show=queued").json()] == [2, 3]
+        assert len(c.get("/api/jobs").json()) == 4
+        assert c.get("/api/jobs?show=bogus").status_code == 400
         main.jobs[:] = []
         assert c.get("/api/queue").json()["left"] is None
         main.queue_state["paused"] = False

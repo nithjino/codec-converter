@@ -780,11 +780,21 @@ def reset_totals():
     return totals
 
 
+# The Queue panel's Show menu: the page fetches one of these at a time, and Copy takes the same jobs
+JOB_FILTERS = {"all": lambda j: True, "running": lambda j: j["state"] == "running",
+               "queued": lambda j: j["state"] == "queued", "done": lambda j: j["state"] == "done",
+               "skipped": lambda j: j["state"] == "skipped", "failed": lambda j: j["state"] == "failed",
+               "held": lambda j: j["state"] == "held" or bool(j.get("paused"))}
+
+
 @app.get("/api/queue")
 def get_queue():
     left, n = _time_left()
+    with _jobs_cv:  # counts for the queue badge and Show menu, so the page never needs every job
+        counts = {name: sum(map(keep, jobs)) for name, keep in JOB_FILTERS.items()}
+        running = next((j["progress"] for j in jobs if j["state"] == "running"), None)
     return {**queue_state, "hours": ENCODE_HOURS, "in_window": in_window(time.localtime().tm_hour, ENCODE_HOURS),
-            "left": left, "left_jobs": n}
+            "left": left, "left_jobs": n, "counts": counts, "running_progress": running}
 
 
 def _time_left():
@@ -995,8 +1005,13 @@ def add_jobs(req: JobRequest):
 
 
 @app.get("/api/jobs")
-def list_jobs():
-    return jobs
+def list_jobs(show: str = "all", limit: int | None = None):
+    """The jobs one Show filter keeps, in queue order; the first limit of them when given."""
+    keep = JOB_FILTERS.get(show)
+    if keep is None:
+        raise HTTPException(400, f"show must be one of {', '.join(JOB_FILTERS)}")
+    with _jobs_cv:  # json.dumps directly: FastAPI's own encoder takes ~1 s on 11k jobs
+        return Response(json.dumps([j for j in jobs if keep(j)][:limit]), media_type="application/json")
 
 
 @app.delete("/api/jobs")

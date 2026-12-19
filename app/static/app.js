@@ -993,20 +993,15 @@ async function restore(id) {
   refreshJobs();
 }
 
-// The Queue panel's Show dropdown; Copy takes the same jobs
-const QUEUE_FILTERS = {
-  all: [() => true, "Nothing queued"],
-  running: [(j) => j.state === "running", "Nothing running"],
-  queued: [(j) => j.state === "queued", "Nothing waiting to start"],
-  done: [(j) => j.state === "done", "No finished jobs"],
-  skipped: [(j) => j.state === "skipped", "No skipped jobs"],
-  failed: [(j) => j.state === "failed", "No failed jobs"],
-  held: [(j) => j.state === "held" || j.paused, "No held or paused jobs"],
+// The Queue panel's Show dropdown, filtered on the server (JOB_FILTERS); Copy takes the same jobs
+const QUEUE_EMPTY = {
+  all: "Nothing queued", running: "Nothing running", queued: "Nothing waiting to start", done: "No finished jobs",
+  skipped: "No skipped jobs", failed: "No failed jobs", held: "No held or paused jobs",
 };
 
+const QUEUE_ROWS = 200; // fetching and drawing 11k rows every 2 s freezes the page; the rest are in line behind these
 async function refreshJobs() {
   try {
-    const jobs = await (await api("/api/jobs")).json();
     const q = await (await api("/api/queue")).json();
     state.paused = q.paused;
     state.parallel = q.parallel || 1;
@@ -1020,11 +1015,12 @@ async function refreshJobs() {
     const left = q.left == null ? "" : `About ${fmtLeft(q.left)} left for ${q.left_jobs} job${q.left_jobs > 1 ? "s" : ""}`;
     $("queue-status").textContent = [hold, left].filter(Boolean).join("\n");
     $("queue-status").hidden = !hold && !left;
-    const running = jobs.find((j) => j.state === "running");
-    const waiting = jobs.filter((j) => j.state === "queued" || j.state === "running").length;
-    $("queue-count").textContent = waiting ? (running ? `${waiting} · ${Math.round(running.progress * 100)}%` : `${waiting}${hold ? " · waiting" : ""}`) : "";
+    const waiting = q.counts.queued + q.counts.running;
+    $("queue-count").textContent = waiting ? (q.running_progress != null ? `${waiting} · ${Math.round(q.running_progress * 100)}%` : `${waiting}${hold ? " · waiting" : ""}`) : "";
     $("queue-count").hidden = !waiting;
-    if (!$("queue").classList.contains("open")) return; // the list can be thousands long: draw it only when shown
+    if (!$("queue").classList.contains("open")) return; // the list can be thousands long: fetch and draw it only when shown
+    const show = $("queue-filter").value;
+    const jobs = await (await api(`/api/jobs?show=${show}&limit=${QUEUE_ROWS}`)).json();
     const { before, after } = await (await api("/api/totals")).json(); // all-time: dismissed jobs still count
     $("savings").hidden = !before;
     if (before) {
@@ -1035,9 +1031,8 @@ async function refreshJobs() {
       $("sav-saved").classList.toggle("grew", saved < 0);
     }
     const firstQueued = jobs.find((j) => j.state === "queued");
-    for (const o of $("queue-filter").options) o.textContent = `${o.textContent.replace(/ \(.*/, "")} (${jobs.filter(QUEUE_FILTERS[o.value][0]).length})`;
-    const [shows, empty] = QUEUE_FILTERS[$("queue-filter").value];
-    $("jobs").replaceChildren(...jobs.filter(shows).map((j) => {
+    for (const o of $("queue-filter").options) o.textContent = `${o.textContent.replace(/ \(.*/, "")} (${q.counts[o.value]})`;
+    $("jobs").replaceChildren(...jobs.map((j) => {
       const sizes = j.state === "done"
         ? `${fmtSize(j.size_in)} → ${fmtSize(j.size_out)}${j.estimate ? ` (est. ${fmtSize(j.estimate)})` : ""}`
         : fmtSize(j.size_in);
@@ -1068,7 +1063,9 @@ async function refreshJobs() {
           el("button", { textContent: active ? "Cancel" : "Dismiss", onclick: () => api(`/api/jobs/${j.id}`, { method: "DELETE" }).then(refreshJobs) })),
         j.error ? el("div", { className: "err", textContent: j.error, title: j.error }) : "");
     }));
-    if (!$("jobs").children.length) $("jobs").append(el("li", { className: "muted", textContent: empty }));
+    if (!$("jobs").children.length) $("jobs").append(el("li", { className: "muted", textContent: QUEUE_EMPTY[show] }));
+    const more = q.counts[show] - jobs.length; // counted a moment before the fetch, so it can be a job or two off
+    if (more > 0) $("jobs").append(el("li", { className: "muted", textContent: `and ${more} more; Copy lists them all` }));
   } catch { /* server restarting; try again next tick */ }
 }
 
@@ -1111,7 +1108,7 @@ $("queue-retry").addEventListener("click", async () => {
 });
 $("queue-filter").addEventListener("change", refreshJobs);
 $("queue-copy").addEventListener("click", async () => {
-  const jobs = (await (await api("/api/jobs")).json()).filter(QUEUE_FILTERS[$("queue-filter").value][0]);
+  const jobs = await (await api(`/api/jobs?show=${$("queue-filter").value}`)).json();
   const text = jobs.map((j) => (j.error ? `${j.src} - ${j.error}` : j.src)).join("\n\n");
   if (navigator.clipboard) await navigator.clipboard.writeText(text);
   else { // plain-http LAN address: no Clipboard API there
