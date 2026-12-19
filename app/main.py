@@ -333,7 +333,7 @@ def browse(path: str = ""):
         raise HTTPException(400, "not a directory")
     dirs, files = [], []
     for c in sorted(d.iterdir(), key=lambda c: c.name.lower()):
-        if c.name.startswith("."):
+        if c.name.startswith(".") or _not_utf8(c.name):  # queueing the folder names those
             continue
         if c.is_dir():
             dirs.append(c.name)
@@ -351,7 +351,7 @@ def folder_sizes(path: str = ""):
         raise HTTPException(400, "not a directory")
     sizes = {}
     for c in d.iterdir():
-        if c.is_dir() and not c.name.startswith("."):
+        if c.is_dir() and not c.name.startswith(".") and not _not_utf8(c.name):
             total = 0
             for root, _dirs, names in os.walk(c):
                 for n in names:
@@ -908,8 +908,19 @@ WAITING = ("queued", "running", "held")  # jobs not finished: a file in one of t
 AUTO_MIN_SAVING = 0.10  # Auto jobs that would save less than this are skipped: the file is already efficient
 
 
-def _videos_under(p: Path):
-    """Videos to encode under p; our own -encoded outputs are never re-encoded."""
+def _not_utf8(name: str) -> bool:
+    """A name saved in another encoding, like Latin-1 "M\xe1s.mkv" from an old Windows copy: Python keeps the stray
+    byte as a surrogate, which can't be hashed, put in JSON or sent to the page."""
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _videos_under(p: Path, bad: list[str] | None = None):
+    """Videos to encode under p; our own -encoded outputs are never re-encoded. Names that aren't UTF-8 are
+    left out, and added to bad for the page to show."""
     files = [p] if p.is_file() else sorted(
         f for f in p.rglob("*") if f.is_file() and not any(x.startswith(".") for x in f.relative_to(p).parts))
     found = []
@@ -919,6 +930,10 @@ def _videos_under(p: Path):
             if not _in_library(f):
                 continue
         if f.suffix.lower() in ff.VIDEO_EXTS and not f.stem.endswith(ENCODED_SUFFIX):
+            if _not_utf8(str(f)):
+                if bad is not None:
+                    bad.append(os.fsencode(f).decode(errors="replace"))
+                continue
             found.append(f)
     return list(dict.fromkeys(found))  # a link and its file in the same folder: one job
 
@@ -939,9 +954,9 @@ def add_jobs(req: JobRequest):
         raise HTTPException(400, "renaming or trashing the original needs delete_original")
     if req.rename and out:
         raise HTTPException(400, "the encode can only take the original's name when it's saved next to it")
-    added, already_encoded = [], 0
+    added, already_encoded, bad_names = [], 0, []
     # walked before taking the lock: a big library takes a while, and Pause, Cancel and the workers wait on it
-    walked = {p: _videos_under(safe_path(p)) for p in req.paths}
+    walked = {p: _videos_under(safe_path(p), bad_names) for p in req.paths}
     with _jobs_cv:
         active = {j["src"] for j in jobs if j["state"] in WAITING}
         for p in req.paths:
@@ -976,7 +991,7 @@ def add_jobs(req: JobRequest):
                 added.append(job["id"])
         _jobs_cv.notify_all()
     _save_jobs()
-    return {"added": added, "already_encoded": already_encoded}
+    return {"added": added, "already_encoded": already_encoded, "bad_names": [rel(Path(n)) for n in bad_names]}
 
 
 @app.get("/api/jobs")

@@ -937,6 +937,9 @@ async function queue(paths, label, folder = false) {
         tonemap: tm, delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
         ...(choice === "watch_only" && { watch_only: true }) }),
     })).json();
+    const bad = r.bad_names ?? []; // an older backend sends none
+    if (bad.length) await ask({ title: `Skipped ${plural(bad.length, "file")}`, cancel: false,
+      text: `${bad.length > 1 ? "These names aren't" : "This name isn't"} UTF-8, so the queue can't take ${bad.length > 1 ? "them" : "it"}. Rename ${bad.length > 1 ? "them" : "it"}, then queue again: ${bad.slice(0, 10).join(", ")}${bad.length > 10 ? ", …" : ""}` });
     const encoded = r.already_encoded ? `${plural(r.already_encoded, "file")} already encoded` : "";
     if (watch) { toast(`Watching ${label} for new videos${r.added.length ? `; queued ${plural(r.added.length, "file")}` : ""}`); refreshWatches(); }
     if (watch && r.added.length) setQueueOpen(true);

@@ -87,6 +87,10 @@ def test_encoded_name_next_to_original(tmp_path):
     assert encoded_path(d / "Extra.mp4") == d / "Extra-encoded.mkv"
     assert [f.name for f in _videos_under(d)] == ["Blade (1998).mkv", "Extra.mp4"]
     assert _videos_under(d / "Blade (1998)-encoded.mkv") == []  # never re-encode our own output
+    (d / os.fsdecode(b"No M\xe1s.mkv")).write_bytes(b"x")  # Latin-1 name: can't be hashed or sent as JSON
+    bad = []
+    assert [f.name for f in _videos_under(d, bad)] == ["Blade (1998).mkv", "Extra.mp4"]
+    assert [os.path.basename(b) for b in bad] == ["No M\ufffds.mkv"]
 
 
 def test_verify_ignores_wrong_header_frame_rate(tmp_path):
@@ -659,6 +663,15 @@ def test_api_queue_folder(clip, tmp_path, monkeypatch):
         sizes = c.get("/api/sizes", params={"path": "Show"}).json()
         assert sizes == {"S01": sum(f.stat().st_size for f in (main.MEDIA_ROOT / "Show/S01").rglob("*") if f.is_file())}
         assert c.get("/api/sizes", params={"path": "../"}).status_code == 403
+        # a Latin-1 name ("No Más" from an old Windows copy) is left out and named, instead of failing the request
+        (root / "Movies" / os.fsdecode(b"No M\xe1s")).mkdir()
+        (root / "Movies" / os.fsdecode(b"No M\xe1s.mkv")).write_bytes(b"x")
+        assert c.get("/api/browse", params={"path": "Movies"}).json() == {"path": "Movies", "dirs": [], "files": []}
+        assert c.get("/api/sizes", params={"path": "Movies"}).json() == {}
+        r = c.post("/api/jobs", json={"paths": ["Movies"], "encoder": "libx264"}).json()
+        assert r == {"added": [], "already_encoded": 0, "bad_names": ["Movies/No M\ufffds.mkv"]}
+        shutil.rmtree(root / "Movies" / os.fsdecode(b"No M\xe1s"))
+        (root / "Movies" / os.fsdecode(b"No M\xe1s.mkv")).unlink()
         p = c.get("/api/probe", params={"path": "Show/S01/ep1.mkv"}).json()
         assert len(p["times"]) == 3
         r = c.get("/api/still/encoded", params={"path": "Show/S01/ep1.mkv", "t": p["times"][0],
@@ -679,7 +692,7 @@ def test_api_queue_folder(clip, tmp_path, monkeypatch):
         assert sorted(os.listdir(s01)) == ["ep1-encoded.mkv", "ep1.mkv"]  # no partial left behind
         # queueing the folder again: the original isn't queued (output exists), the output isn't re-encoded
         before = (s01 / "ep1-encoded.mkv").stat().st_mtime_ns
-        assert c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264"}).json() == {"added": [], "already_encoded": 1}
+        assert c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264"}).json() == {"added": [], "already_encoded": 1, "bad_names": []}
         assert (s01 / "ep1-encoded.mkv").stat().st_mtime_ns == before  # never overwritten
 
 
@@ -700,7 +713,7 @@ def test_output_folder(clip, tmp_path, monkeypatch):
         assert (root / "Movies" / "Out" / "Show" / "S01" / "ep1-encoded.mkv").is_file()  # same path, mirrored
         assert sorted(os.listdir(root / "Show" / "S01")) == ["ep1.mkv"]  # nothing next to the original
         # already encoded into the output folder: not queued again
-        assert c.post("/api/jobs", json={**job, "output": "Movies/Out"}).json() == {"added": [], "already_encoded": 1}
+        assert c.post("/api/jobs", json={**job, "output": "Movies/Out"}).json() == {"added": [], "already_encoded": 1, "bad_names": []}
         # delete the original: only once the output's length matches it
         out = root / "Movies" / "Out" / "Show" / "S01" / "ep1-encoded.mkv"
         out.unlink()
