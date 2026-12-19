@@ -1,0 +1,24 @@
+# secrets: copy .env.example instead
+.env
+
+# local state
+cache/
+.venv/
+.impeccable/
+
+# Python
+__pycache__/
+.pytest_cache/
+
+# local design and planning notes
+DESIGN.md
+PRODUCT.md
+PLAN*
+
+# images and design docs (mockups, screenshots): kept local, never committed
+docs/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp

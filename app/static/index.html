@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codec Converter</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-pane="browser">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-queue" viewBox="0 0 24 24"><path d="M3 5h17M3 12h9M3 19h9M16 11l6 4.5-6 4.5z"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M10 2h4l.6 2.6 2.2 1.3 2.6-.8 2 3.5-2 1.9v3l2 1.9-2 3.5-2.6-.8-2.2 1.3L14 22h-4l-.6-2.6-2.2-1.3-2.6.8-2-3.5 2-1.9v-3l-2-1.9 2-3.5 2.6.8 2.2-1.3z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 4H4v16h6m6-13 5 5-5 5M21 12H9"/></symbol>
+    <symbol id="i-library" viewBox="0 0 24 24"><path d="M3 4v16M8 4v16M13 4v16M17 4l4 16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 0-13 0 6.5 6.5 0 1 0 13 0Zm-2 5L21 21"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2z"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><path d="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M3 12h18"/></symbol>
+    <symbol id="i-savings" viewBox="0 0 24 24"><path d="M3 6l7 7 4-4 7 8m-7 0h7v-7"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 18h10m4 0h4M11 6a2 2 0 1 0-4 0 2 2 0 1 0 4 0M17 18a2 2 0 1 0-4 0 2 2 0 1 0 4 0"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    <symbol id="i-compare" viewBox="0 0 24 24"><path d="M12 2v20M9 5H3v14h6M15 5h6v14h-6"/></symbol>
+    <symbol id="i-stack" viewBox="0 0 24 24"><path d="M3 4h18v6H3zM3 14h18v6H3z"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M12 11v5m0-9v.5"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M9 9a3 3 0 1 1 4 2.83q-1 .5-1 2M12 17v.2"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  </svg>
+  <header>
+    <h1>
+      <svg class="mark" aria-hidden="true" viewBox="0 0 32 32" fill="currentColor">
+        <path d="M3 3 22 16 3 29v-6l10-7L3 9z"/><path d="m13 3 19 13-19 13v-6l10-7-10-7z"/>
+      </svg>
+      Codec Converter
+    </h1>
+    <div class="header-actions">
+      <button id="scans-toggle" aria-label="Scans" aria-controls="scans" aria-expanded="false" hidden><svg aria-hidden="true" class="icon"><use href="#i-savings"/></svg> <span>Scans</span> <span id="scans-count" class="count" hidden></span></button>
+      <button id="watched-toggle" aria-label="Watched folders" aria-controls="watched" aria-expanded="false" hidden><svg aria-hidden="true" class="icon"><use href="#i-eye"/></svg> <span>Watched</span> <span id="watched-count" class="count" hidden></span></button>
+      <button id="queue-toggle" aria-label="Queue" aria-controls="queue" aria-expanded="false"><svg aria-hidden="true" class="icon"><use href="#i-queue"/></svg> <span>Queue</span> <span id="queue-count" class="count" hidden></span></button>
+      <button id="prefs-open" class="quiet" aria-label="Settings" title="Settings" aria-haspopup="dialog"><svg aria-hidden="true" class="icon"><use href="#i-gear"/></svg></button>
+      <form method="post" action="/logout"><button class="quiet" title="Sign out" aria-label="Sign out"><svg aria-hidden="true" class="icon"><use href="#i-exit"/></svg> <span>Sign out</span></button></form>
+    </div>
+  </header>
+
+  <aside id="browser" aria-label="Media files">
+    <div class="library-head">
+      <h2><svg aria-hidden="true" class="icon"><use href="#i-library"/></svg> Library</h2>
+      <button id="scan-open" class="quiet" title="Rank videos in this folder and subfolders by potential savings" aria-haspopup="dialog"><svg aria-hidden="true" class="icon"><use href="#i-savings"/></svg> <span id="scan-open-label">Find savings</span></button>
+    </div>
+    <select id="library" aria-label="Library"></select>
+    <nav id="crumbs" aria-label="Current folder"></nav>
+    <label class="search"><svg aria-hidden="true" class="icon"><use href="#i-search"/></svg><input type="search" placeholder="Filter this folder" id="filter" aria-label="Filter this folder"></label>
+    <ul id="entries"></ul>
+    <p class="muted" id="no-matches" hidden>No matching files or folders</p>
+  </aside>
+
+  <main>
+    <div id="empty">
+      <svg viewBox="0 0 144 84" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+        <rect x="8" y="7" width="128" height="70" rx="6"/>
+        <path d="M9 65 40 33 62 53 91 23 136 68M22 21h38m25 42h36" stroke-dasharray="4 4"/>
+        <path d="M72 2v80" stroke="var(--accent)"/>
+        <circle cx="72" cy="42" r="14" fill="var(--panel)" stroke="var(--accent)"/>
+        <path d="m69 37-5 5 5 5m6-10 5 5-5 5" stroke="var(--accent)"/>
+      </svg>
+      <h2>Select a video to compare</h2>
+      <p>Choose a file from your library to preview the encode and estimate savings.</p>
+    </div>
+    <section id="preview" hidden>
+      <div class="file-head">
+        <div>
+          <h2 id="fileinfo"></h2>
+          <div id="file-meta" class="muted"></div>
+        </div>
+        <button id="details-open" aria-haspopup="dialog"><svg aria-hidden="true" class="icon"><use href="#i-info"/></svg> File details</button>
+      </div>
+      <div id="results">
+        <div id="estimate" aria-live="polite"></div>
+        <div id="score" aria-live="polite"></div>
+      </div>
+      <p id="warning" hidden></p>
+      <div class="tools">
+        <div id="viewbar" class="segments" role="group" aria-label="Compare">
+          <button data-view="slider"><svg aria-hidden="true" class="icon"><use href="#i-compare"/></svg> Slider</button>
+          <button data-view="stacked"><svg aria-hidden="true" class="icon"><use href="#i-stack"/></svg> Stacked</button>
+        </div>
+        <div id="zoombar" class="segments" role="group" aria-label="Zoom">
+          <button data-z="fit" aria-pressed="true">Fit</button>
+          <button data-z="1" aria-pressed="false">100%</button>
+          <button data-z="2" aria-pressed="false">200%</button>
+          <button data-z="4" aria-pressed="false">400%</button>
+        </div>
+        <button class="quiet" id="help-open" title="Preview shortcuts" aria-label="Preview shortcuts" aria-haspopup="dialog"><svg aria-hidden="true" class="icon"><use href="#i-help"/></svg></button>
+        <button class="quiet" id="expand" title="Expand preview" aria-label="Expand preview" aria-pressed="false"><svg aria-hidden="true" class="icon"><use href="#i-expand"/></svg></button>
+      </div>
+      <div class="panels" id="panels">
+        <figure>
+          <figcaption><span>Original</span></figcaption>
+          <div class="frame" tabindex="0"><img id="orig" alt="Original frame" draggable="false"><span class="status"></span>
+            <input type="range" id="split" min="0" max="100" value="50" aria-label="Slider: original on the left, encode on the right"></div>
+        </figure>
+        <figure>
+          <figcaption><span>Encoded <span id="enc-label"></span></span></figcaption>
+          <div class="frame" tabindex="0"><img id="enc" alt="Encoded frame" draggable="false"><span class="status"></span></div>
+        </figure>
+      </div>
+      <div class="strip-head">
+        <h3>Frames <span id="frame-count" class="muted"></span></h3>
+        <button id="previous" aria-label="Previous frame" title="Previous frame"><svg aria-hidden="true" class="icon"><use href="#i-prev"/></svg></button>
+        <button id="next" aria-label="Next frame" title="Next frame"><svg aria-hidden="true" class="icon"><use href="#i-next"/></svg></button>
+      </div>
+      <ol id="shots" aria-label="Screenshots"></ol>
+    </section>
+  </main>
+
+  <aside id="encoding" aria-label="Encoding">
+    <div class="encoding-body">
+      <h2><svg aria-hidden="true" class="icon"><use href="#i-sliders"/></svg> Encoding</h2>
+      <form id="settings" autocomplete="off">
+        <label>Encoder <select id="encoder"></select></label>
+        <label id="preset-wrap" hidden>Preset <select id="preset"></select></label>
+        <div class="quality">
+          <div class="quality-head">
+            <label for="quality">Quality <output for="quality" id="quality-val"></output></label>
+            <label class="auto" title="Measure each file and choose the smallest encode that meets the target VMAF.">
+              <input type="checkbox" id="auto-quality"> Auto
+            </label>
+          </div>
+          <input type="range" id="quality" aria-describedby="quality-hint">
+          <small id="quality-hint"></small>
+          <small id="auto-status" aria-live="polite"></small>
+        </div>
+        <label class="target" title="VMAF compares the encode with the original (0-100). 95 ≈ can't tell them apart; 93 ≈ only on close inspection; 90 and below looks softer. Lower = smaller files. How clip scores count is set by the VMAF pass rule in Settings.">Target VMAF
+          <input type="number" id="vmaf-target" min="50" max="99" step="0.5" inputmode="decimal">
+        </label>
+        <label class="option">Resolution <select id="max-height"><option value="">Source</option></select></label>
+        <label class="option" title="Anime and other animation band in flat colour, so they're encoded in 10-bit (x265 and x264 also get animation tuning). Auto decides from the folder or file name, or with the local model if it's on in Settings, per file when you queue a folder.">Content
+          <select id="content"><option value="auto">Auto</option><option value="anime">Animation</option><option value="live">Live Action</option></select>
+        </label>
+        <label class="option" id="hdr-choice-row" hidden title="This video is HDR. SDR players show HDR too dark or washed out; tonemapping makes a version that looks right on them, but the HDR is gone from the encode.">HDR
+          <select id="hdr-choice"><option value="keep">Keep HDR</option><option value="sdr">Tonemap to SDR</option></select>
+          <small id="hdr-choice-hint"></small>
+        </label>
+        <label class="option">Audio
+          <select id="audio">
+            <option value="copy">Copy (no change)</option>
+            <option value="opus">Opus</option>
+            <option value="aac">AAC</option>
+          </select>
+        </label>
+        <label id="kbps-wrap" hidden>Bitrate (kbps per track)
+          <select id="kbps">
+            <option>96</option><option>128</option><option selected>192</option>
+            <option>256</option><option>384</option><option>512</option>
+          </select>
+        </label>
+      </form>
+      <section id="recommend" hidden>
+        <h3><svg aria-hidden="true" class="icon"><use href="#i-bolt"/></svg> Recommendation</h3>
+        <p id="rec-goal" class="segments" role="group" aria-label="Recommend for">
+          <button type="button" data-goal="speed" aria-pressed="true" title="A GPU encoder: fast">For speed</button>
+          <button type="button" data-goal="quality" aria-pressed="false" title="A CPU encoder: the same Target VMAF in a smaller file, but much slower (a film can take hours)">For quality</button>
+        </p>
+        <p id="rec-summary"></p>
+        <p id="rec-note" aria-live="polite"></p>
+        <button id="rec-apply">Use these settings</button>
+        <details>
+          <summary>Measurements and reasoning</summary>
+          <p id="rec-status"></p>
+          <ul id="rec-why"></ul>
+        </details>
+      </section>
+    </div>
+    <div id="queue-file-wrap" hidden>
+      <button class="primary" id="queue-file"><svg aria-hidden="true" class="icon"><use href="#i-plus"/></svg> Add to queue</button>
+    </div>
+  </aside>
+  <nav id="mobile-nav" aria-label="Workspace">
+    <button data-pane="browser" aria-pressed="true"><svg aria-hidden="true" class="icon"><use href="#i-library"/></svg> Library</button>
+    <button data-pane="preview" aria-pressed="false" disabled><svg aria-hidden="true" class="icon"><use href="#i-compare"/></svg> Preview</button>
+    <button data-pane="encoding" aria-pressed="false"><svg aria-hidden="true" class="icon"><use href="#i-sliders"/></svg> Encoding</button>
+  </nav>
+
+  <dialog id="file-details" aria-labelledby="details-title">
+    <form method="dialog">
+      <div class="file-details-head">
+        <h2 id="details-title" class="dialog-title">File details</h2>
+        <button>Close</button>
+      </div>
+      <div id="file-details-body" role="region" aria-label="File information and tracks" tabindex="0">
+        <p id="full-name"></p>
+        <dl>
+          <dt>File</dt><dd id="details-file"></dd>
+          <dt>Video</dt><dd id="details-video"></dd>
+          <dt id="details-estimate-label" hidden>Estimate</dt><dd id="details-estimate" hidden></dd>
+        </dl>
+        <div id="details-tracks"></div>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="help" aria-labelledby="help-title">
+    <form method="dialog">
+      <h2 id="help-title" class="dialog-title">Preview shortcuts</h2>
+      <p>Both frames zoom and pan together. Focus a frame to use keyboard controls.</p>
+      <dl>
+        <dt>Zoom</dt><dd>Scroll or press + or −</dd>
+        <dt>Pan</dt><dd>Drag or use arrow keys while zoomed in</dd>
+        <dt>Toggle 100%</dt><dd>Double-click</dd>
+        <dt>Fit to view</dt><dd>Press 0</dd>
+        <dt>Move divider</dt><dd>Drag the handle or focus it and use arrow keys</dd>
+      </dl>
+      <div class="dialog-actions"><button>Close</button></div>
+    </form>
+  </dialog>
+  <dialog id="prefs" aria-labelledby="prefs-title">
+    <form method="dialog">
+      <h2 id="prefs-title" class="dialog-title"><svg aria-hidden="true" class="icon"><use href="#i-gear"/></svg> Settings</h2>
+      <div class="prefs-body">
+        <div class="prefs-tabs" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+          <button type="button" id="prefs-tab-output" role="tab" aria-controls="prefs-output" aria-selected="true">Output</button>
+          <button type="button" id="prefs-tab-video" role="tab" aria-controls="prefs-video" aria-selected="false" tabindex="-1" hidden>Video</button>
+          <button type="button" id="prefs-tab-performance" role="tab" aria-controls="prefs-performance" aria-selected="false" tabindex="-1" hidden>Performance</button>
+          <button type="button" id="prefs-tab-verification" role="tab" aria-controls="prefs-verification" aria-selected="false" tabindex="-1">Verification</button>
+        </div>
+        <div id="prefs-output" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-output" tabindex="0">
+          <div class="prefs-output-fields">
+            <label class="field">Output folder
+              <input type="text" id="output" placeholder="Next to the original" spellcheck="false">
+              <small>Use a path inside a library, such as Movies/Encoded.</small>
+            </label>
+            <label class="field">Keep languages
+              <input type="text" id="langs" placeholder="All languages" spellcheck="false">
+              <small>Enter audio and subtitle codes separated by commas. Leave blank to keep all tracks.</small>
+            </label>
+          </div>
+          <h3>File handling</h3>
+          <label class="check">
+            <input type="checkbox" id="delete-original">
+            <span>Delete original after a successful encode
+              <small>Only after verification. Hardlinks and symlinks to the original will point to the encoded file.</small>
+            </span>
+          </label>
+          <div class="prefs-dependent">
+            <label class="check" id="trash-row" hidden>
+              <input type="checkbox" id="trash-original">
+              <span>Keep deleted originals in a trash folder for <span id="trash-days"></span> days
+                <small>A hidden folder on the same drive. Restore one from the queue; its space is freed when the days are up.</small>
+              </span>
+            </label>
+            <label class="check" id="rename-row" hidden>
+              <input type="checkbox" id="rename-output">
+              <span>Give the encode the original's name
+                <small>Movie.mp4 becomes Movie.mkv, not Movie-encoded.mkv, so media servers keep watch history. Not with an output folder.</small>
+              </span>
+            </label>
+          </div>
+          <label class="check" id="delete-bigger-row" hidden>
+            <input type="checkbox" id="delete-bigger">
+            <span>Delete encodes that come out bigger than the original
+              <small>The size is estimated before encoding, but the estimate can miss. An original is never replaced by a bigger encode, with this on or off.</small>
+            </span>
+          </label>
+        </div>
+        <div id="prefs-video" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-video" tabindex="0" hidden>
+          <div class="field" id="vmaf-rule-row" hidden>
+            <label for="vmaf-rule">VMAF pass rule</label>
+            <select id="vmaf-rule" aria-describedby="vmaf-rule-hint vmaf-rule-warn vmaf-rule-scope">
+              <option value="both">Average, and no clip more than 2 below it (recommended)</option>
+              <option value="average">Average, with a clip allowance you choose</option>
+              <option value="worst">Every clip</option>
+            </select>
+            <div class="gap-row" id="vmaf-gap-row" hidden>
+              <label>Clips may score up to <input type="number" id="vmaf-gap" min="0" max="20" step="0.5" inputmode="decimal"> below the target</label>
+              <label><input type="checkbox" id="vmaf-gap-none"> No limit</label>
+            </div>
+            <small id="vmaf-rule-hint"></small>
+            <small id="vmaf-rule-warn" class="bad"></small>
+            <small id="vmaf-rule-scope">Applies right away to the file you have open, and to anything you add to the queue from now on. Jobs already in the queue, whether waiting, paused or retried, keep the rule they were queued with. So do watched folders.</small>
+          </div>
+          <label class="field" id="hdr-mode-row" hidden>HDR videos
+            <select id="hdr-mode" aria-describedby="hdr-mode-hint hdr-mode-warn">
+              <option value="keep">Keep HDR (recommended)</option>
+              <option value="ask">Ask for each HDR video</option>
+              <option value="sdr">Always tonemap to SDR</option>
+            </select>
+            <small id="hdr-mode-hint"></small>
+            <small id="hdr-mode-warn" class="bad"></small>
+          </label>
+          <label class="check" id="crop-row" hidden>
+            <input type="checkbox" id="crop">
+            <span>Crop black bars
+              <small>Measured per file, so no bits go on letterbox bars. A short full-frame scene the measurement misses (such as IMAX shots) could be cut.</small>
+            </span>
+          </label>
+          <label class="check" id="anime-model-row" hidden>
+            <input type="checkbox" id="anime-model">
+            <span>Detect animation with a local AI model
+              <small>For Auto content when the folder or file name doesn't say. Everything runs on this machine, on the CPU: frames are never uploaded anywhere. Turning it on downloads about 240 MB once (onnxruntime and OpenAI's open CLIP model); turning it off deletes it.</small>
+              <small id="anime-model-status" role="status"></small>
+            </span>
+          </label>
+        </div>
+        <div id="prefs-performance" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-performance" tabindex="0" hidden>
+          <label class="field" id="parallel-row" hidden>Encodes at once
+            <select id="parallel"></select>
+            <small>Most GPUs have one video encoder, so 1 is fastest. AMD RX 7000 cards have two: 2 there finishes the queue about 1.8× sooner. More than your GPU's encoders gains nothing. A change applies when the next job starts.</small>
+          </label>
+          <label class="check" id="gpu-decode-row" hidden>
+            <input type="checkbox" id="gpu-decode">
+            <span>Decode on the GPU
+              <small>Encodes read the source on the GPU, which leaves the CPU almost free during a GPU encode and gives a CPU encoder more of it. Sources the GPU can't read (such as 10-bit H.264) are read on the CPU automatically. With two encodes at once the queue runs about 10% slower, because both share one decoder. A change applies when the next job starts.</small>
+            </span>
+          </label>
+        </div>
+        <div id="prefs-verification" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-verification" tabindex="0" hidden>
+          <label class="check">
+            <input type="checkbox" id="delete-bad-output">
+            <span>Delete encoded file if verification fails
+              <small>The original stays intact.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="thorough-check">
+            <span>Thorough integrity check
+              <small>Every encode is checked: its tracks, chapters, colours and HDR, that every frame is there at its time, 20 decoded stretches, and 16 fresh starts as after a seek. This also decodes every frame, each 6-second piece with a fresh decoder the way streaming players start, and all of the audio.</small>
+              <small id="thorough-warn" class="bad" hidden></small>
+            </span>
+          </label>
+          <label class="field" id="audio-retry-row" hidden>Damaged audio
+            <select id="audio-retry">
+              <option value="off">Don't retry</option>
+              <option value="opus">Retry with Opus audio</option>
+              <option value="aac">Retry with AAC audio</option>
+            </select>
+            <small>When verification finds broken audio frames copied from the source, encode the file again with its audio converted, at the bitrate nearest the original track's.</small>
+          </label>
+        </div>
+      </div>
+      <div class="dialog-actions"><small>Changes save automatically</small><button value="ok" class="primary">Done</button></div>
+    </form>
+  </dialog>
+  <dialog id="scan" aria-labelledby="scan-title">
+    <form method="dialog">
+      <p id="scan-title" class="dialog-title">Biggest likely savings</p>
+      <div class="scan-head">
+        <p id="scan-status" aria-live="polite"></p>
+        <span id="scan-view" class="segments" role="group" aria-label="List by" hidden>
+          <button type="button" data-view="shows" aria-pressed="true">Shows</button>
+          <button type="button" data-view="files" aria-pressed="false">Files</button>
+        </span>
+      </div>
+      <progress id="scan-progress" max="1" hidden></progress>
+      <ol id="scan-list"></ol>
+      <div class="dialog-actions">
+        <label id="scan-top">Top <input type="number" id="scan-n" min="1" max="200" value="20"></label>
+        <button type="button" id="scan-queue">Queue top</button>
+        <button type="button" id="scan-again">Scan again</button>
+        <button value="ok" id="scan-close" class="primary">Close</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <p id="confirm-title" class="dialog-title"></p>
+      <p id="confirm-text"></p>
+      <dl id="confirm-rows"></dl>
+      <p id="confirm-warn" class="warn" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button value="cancel" id="confirm-cancel" class="quiet">Cancel</button>
+        <span id="confirm-choices"></span>
+        <button value="ok" id="confirm-ok" class="primary" autofocus>OK</button>
+      </div>
+    </form>
+  </dialog>
+  <aside id="queue" class="drawer" aria-label="Queue" inert>
+    <div class="queue-head">
+      <h2>Queue</h2>
+      <span class="queue-actions">
+        <button type="button" id="queue-pause" class="quiet" title="Stop starting new jobs; a running job finishes">Pause all</button>
+        <button type="button" id="queue-retry" class="quiet" title="Queue every failed job again">Retry failed</button>
+        <button type="button" id="queue-copy" class="quiet" title="Copy the jobs shown: each path, and its error if it has one">Copy</button>
+        <button type="button" id="queue-clear" class="quiet">Clear</button>
+        <button type="button" id="queue-close" aria-label="Close queue"><svg aria-hidden="true" class="icon"><use href="#i-close"/></svg></button>
+      </span>
+    </div>
+    <div id="savings" hidden>
+      <dl>
+        <div><dt>Before</dt><dd id="sav-before"></dd></div>
+        <div><dt>After</dt><dd id="sav-after"></dd></div>
+        <div><dt>Saved</dt><dd id="sav-saved"></dd></div>
+      </dl>
+      <button type="button" id="sav-reset" class="quiet">Reset totals</button>
+    </div>
+    <p id="queue-status" role="status" hidden></p>
+    <select id="queue-filter" aria-label="Show jobs">
+      <option value="all">All</option><option value="running">Running</option><option value="queued">Queued</option><option value="done">Done</option><option value="skipped">Skipped</option><option value="failed">Failed</option><option value="held">Held or paused</option>
+    </select>
+    <ul id="jobs" class="drawer-list"></ul>
+  </aside>
+  <aside id="scans" class="drawer" aria-label="Scans" inert>
+    <div class="queue-head">
+      <h2>Scans</h2>
+      <span class="queue-actions">
+        <button type="button" id="scans-clear" class="quiet">Clear</button>
+        <button type="button" id="scans-close" aria-label="Close scans"><svg aria-hidden="true" class="icon"><use href="#i-close"/></svg></button>
+      </span>
+    </div>
+    <ul id="scan-rows" class="drawer-list"></ul>
+  </aside>
+  <aside id="watched" class="drawer" aria-label="Watched folders" inert>
+    <div class="queue-head">
+      <h2>Watched folders</h2>
+      <span class="queue-actions">
+        <button type="button" id="watched-close" aria-label="Close watched folders"><svg aria-hidden="true" class="icon"><use href="#i-close"/></svg></button>
+      </span>
+    </div>
+    <ul id="watches" class="drawer-list"></ul>
+  </aside>
+  <button type="button" id="toast" hidden></button>
+
+  <script src="/api/prefs.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
