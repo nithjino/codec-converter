@@ -1220,6 +1220,33 @@ def test_restart_deletes_the_interrupted_partial(clip, tmp_path, monkeypatch):
         assert os.listdir(s01) == ["ep1.mkv"]
 
 
+def test_restart_while_checking_checks_the_encode_instead_of_encoding_again(clip, tmp_path, monkeypatch):
+    root = _media(clip, tmp_path, monkeypatch)
+    s01 = root / "Show" / "S01"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    settings = {"encoder": "libx264", "quality": 30, "preset": "veryfast", "max_height": 480,
+                "audio": {"mode": "copy", "kbps": 128}}
+    src, dst = s01 / "ep1.mkv", s01 / "ep1-encoded.mkv"
+    ff.encode(src, dst, settings, ff.probe(src), on_progress=lambda *a: None, set_proc=lambda p: None)
+    # what a container killed mid-check leaves behind: the finished encode, the job saved while verifying
+    job = {"id": 1, "src": "Show/S01/ep1.mkv", "dst": "Show/S01/ep1-encoded.mkv", "settings": settings,
+           "state": "running", "phase": "verifying", "src_key": ff.file_key(src), "progress": 1.0, "error": None,
+           "size_in": src.stat().st_size, "size_out": None, "estimate": None}
+    (cache / "jobs.json").write_text(json.dumps([job]))
+    def no_encode(*a, **k):
+        raise AssertionError("encoded again")
+    monkeypatch.setattr(ff, "encode", no_encode)
+    import app.main
+    main = importlib.reload(app.main)
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        _login(c)
+        j = _poll(lambda: c.get("/api/jobs").json()[0], lambda j: j["state"] in ("done", "failed", "skipped"))
+        assert (j["state"], j["error"]) == ("done", None)
+        assert j["size_out"] == dst.stat().st_size
+
+
 def test_clear_queue(clip, tmp_path, monkeypatch):
     _media(clip, tmp_path, monkeypatch)
     import app.main

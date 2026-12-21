@@ -879,11 +879,14 @@ def _load_jobs():
                      ("delete_bigger", True), ("src_key", None)):
             j.setdefault(k, v)  # saved by a version without it
         if j["state"] == "running":  # interrupted by the restart: it starts over, so its half-written file is useless
-            j.update(state="queued", progress=0.0, paused=False, speed=None, eta=None)
+            j.update(state="queued", progress=0.0, paused=False, speed=None, eta=None, check_only=False)
             try:  # deleted now, not when it reruns: it may be cancelled or skipped first and linger, hidden
                 ff.partial_path(MEDIA_ROOT / j["dst"]).unlink(missing_ok=True)
+                # cut short while checking its finished encode, original untouched: check that file, don't encode again
+                j["check_only"] = (j.get("phase") == "verifying" and (MEDIA_ROOT / j["dst"]).exists()
+                                   and ff.file_key(MEDIA_ROOT / j["src"]) == j.get("src_key"))
             except OSError as e:  # e.g. its drive isn't mounted: never stop the app starting
-                print(f"couldn't delete the partial of job {j['id']}: {e}", flush=True)
+                print(f"couldn't tidy up job {j['id']}: {e}", flush=True)
     with _jobs_cv:
         jobs[:] = loaded
         _ids = itertools.count(max((j["id"] for j in jobs), default=0) + 1)
@@ -1638,8 +1641,9 @@ def _worker():
             job["state"] = "running"
         _save_jobs()
         dst = MEDIA_ROOT / job["dst"]
+        resume = job.pop("check_only", False)
         try:
-            if dst.exists():
+            if dst.exists() and not resume:
                 job["state"] = "skipped"
                 job["error"] = "output already exists"
                 continue
@@ -1655,7 +1659,9 @@ def _worker():
                                    "anime": detect_anime(src, info, CACHE_ROOT / ff.file_key(src))}
             if job["settings"].get("crop") is True:  # measured once; the box is kept, so a retry encodes the same
                 job["settings"] = with_crop(job["settings"], src, info, CACHE_ROOT / ff.file_key(src))
-            if job["settings"].get("auto_target") is not None and job["settings"]["quality"] is None:
+            if resume:
+                pass
+            elif job["settings"].get("auto_target") is not None and job["settings"]["quality"] is None:
                 _auto_quality(job, src, info)
             else:
                 _check_size(job, src, info)
@@ -1670,15 +1676,16 @@ def _worker():
                     elif job.get("paused"):  # paused while measuring or estimating: freeze it from the start
                         p.send_signal(signal.SIGSTOP)
 
-            def encode_and_check(job=job, src=src, dst=dst, info=info, set_proc=set_proc):
+            def encode_and_check(job=job, src=src, dst=dst, info=info, set_proc=set_proc, encode=True):
                 """The encode, then its checks: the error it failed with, or None. A bigger encode isn't checked."""
                 job["phase"] = "encoding"
-                job["size_out"] = ff.encode(src, dst, job["settings"], info,
-                                            on_progress=_progress(job, info["duration"]), set_proc=set_proc)
+                job["size_out"] = (ff.encode(src, dst, job["settings"], info, on_progress=_progress(job, info["duration"]),
+                                             set_proc=set_proc) if encode else dst.stat().st_size)
                 job["progress"] = 1.0
                 if job["size_out"] >= job["size_in"]:
                     return Bigger(f"the encode came out {job['size_out'] / job['size_in'] - 1:.0%} bigger than the original")
                 job["phase"] = "verifying"
+                _save_jobs()  # with the settings this encode used: a restart from here checks it instead of encoding again
                 try:
                     keys = ff.check_output(src, info, dst, job["settings"])
                     started = time.monotonic()
@@ -1692,7 +1699,7 @@ def _worker():
                     return e
                 return None
 
-            bad = encode_and_check()
+            bad = encode_and_check(encode=not resume)
             retry = queue_state["audio_retry"]
             if (isinstance(bad, ff.AudioBroken) and retry and job["state"] != "cancelled"
                     and (job["settings"].get("audio") or {}).get("mode", "copy") == "copy"):
