@@ -1874,6 +1874,24 @@ def test_check_output_catches_what_decodes_fine(clip, tmp_path):
         ff.check_output(with_ch, {**info, "ten_bit": True}, out, {**s, "encoder": "libx265"})
 
 
+def test_check_output_passes_a_late_start_and_packets_without_pictures(tmp_path):
+    s = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": {"mode": "copy"}}
+    meta = tmp_path / "chapters.txt"
+    meta.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\n"
+                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=4000\n")
+    late = tmp_path / "late.mkv"  # starts at 0.005 s, as many Blu-ray remuxes do; the encode starts at 0
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-i", meta, "-map", "0", "-map_chapters", 1,
+            "-t", 4, "-c:v", "libx264", "-g", 48, "-output_ts_offset", 0.005, late)
+    cut = tmp_path / "cut.mp4"  # cut between keyframes: the packets before the cut are kept but discarded
+    _ffmpeg("-ss", 1.5, "-i", late, "-map_chapters", -1, "-c", "copy", cut)
+    for src in (late, cut):
+        info = ff.probe(src)
+        out = tmp_path / f"{src.stem}.out.mkv"
+        ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+        ff.check_output(src, info, out, s)
+    assert ff.probe(late)["start"] == 0.005
+
+
 def test_verify_fails_a_keyframe_players_cant_start_from(tmp_path):
     # open GOP: the keyframes between the forced IDRs are recovery points that need the frames before them
     og = tmp_path / "og.mkv"

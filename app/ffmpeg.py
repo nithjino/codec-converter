@@ -205,6 +205,7 @@ def probe(path):
                  for s in streams if s["codec_type"] == "subtitle"],
         "attachments": sum(s["codec_type"] == "attachment" for s in streams),  # fonts and cover art, all copied
         "chapters": _chapters(data),
+        "start": float(data["format"].get("start_time") or 0),  # encodes start at 0, chapters moved with the picture
     }
 
 
@@ -987,6 +988,27 @@ def _packets(path, stream):
     return data.get("packets", []), Fraction(int(num), int(den))
 
 
+def _decoded_frames(path, stream, duration):
+    """The frames one stream decodes to, as {"pts"} in its time base like _packets' packets: fewer than its packets
+    when some hold no picture (AVI's dropped-frame packets, MP4's discarded ones). A full decode, so slow.
+    Raises on any error: a damaged source can't be matched frame for frame."""
+    r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
+             "frame=best_effort_timestamp,duration", "-of", "json", str(path)], timeout=max(600, duration * 3))
+    if (err := _decode_errors(r)) or r.returncode != 0:
+        raise RuntimeError(f"the source itself has errors, so its frames can't be matched: "
+                           f"{err[-300:] or f'ffprobe exited {r.returncode}'}")
+    frames, t = [], None
+    for f in json.loads(r.stdout).get("frames", []):
+        # the last frame out of an AVI's decoder can have no time; ffmpeg's encode gives it the one after the last
+        if "best_effort_timestamp" in f:
+            t = int(f["best_effort_timestamp"])
+        elif t is not None:
+            t += int(f.get("duration", 1))
+        if t is not None:
+            frames.append({"pts": t})
+    return frames
+
+
 def _keyframes(packets, tb):
     """(byte position, seconds) of each keyframe packet."""
     return [(int(p["pos"]), float(int(p.get("pts", p.get("dts", 0))) * tb)) for p in packets
@@ -1111,7 +1133,8 @@ def check_output(src, info, dst, settings):
         diff = ", ".join(f"{got[k]} {k} (expected {want[k]})" for k in want if got[k] != want[k])
         raise RuntimeError(f"the output has {diff}")
     chapters = _chapters(data)
-    if len(chapters) != len(info["chapters"]) or any(abs(a - b) > 0.001 for a, b in zip(chapters, info["chapters"])):
+    want = [max(0.0, c - info["start"]) for c in info["chapters"]]  # ffmpeg moves the timeline, chapters too, to 0
+    if len(chapters) != len(want) or any(abs(a - b) > 0.001 for a, b in zip(chapters, want)):
         raise RuntimeError(f"the output has {len(chapters)} chapters where the source has {len(info['chapters'])}, "
                            "or they start at other times")
     v = next(s for s in streams if s["codec_type"] == "video")
@@ -1146,6 +1169,8 @@ def check_timing(src, info, dst):
     a_pk, a_tb = _packets(src, str(info["video_index"]))
     b_pk, b_tb = _packets(dst, "v:0")
     (a, a_same), (b, b_same) = times(a_pk, a_tb), times(b_pk, b_tb)
+    if len(a) != len(b):  # packets aren't always pictures: count the frames the source really decodes to
+        a, a_same = times(_decoded_frames(src, str(info["video_index"]), info["duration"]), a_tb)
     if len(a) != len(b):
         raise RuntimeError(f"the output has {len(b)} frames, the source {len(a)}")
     if b_same > a_same:
