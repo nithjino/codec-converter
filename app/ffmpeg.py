@@ -89,6 +89,11 @@ def run(args, timeout=None):
 GPU_DECODE = True  # decode sources on the GPU too; the app sets it from Settings
 
 
+# Before each -i of a source: only the video's own cropping. ffmpeg also applies a MOV's clean-aperture crop, but only
+# when decoding on the CPU, so a GPU-decoded encode and its CPU-decoded reference came out different sizes.
+SOURCE_IN = ["-apply_cropping", "codec"]
+
+
 def _hw_input_args(enc, decode=True):
     """The encoder's GPU device and, when GPU_DECODE is on, GPU decoding. A source the GPU can't decode (10-bit H.264,
     MPEG-4, VC-1 on AMD) ffmpeg decodes on the CPU by itself, and video_args' filters take either kind of frame."""
@@ -472,7 +477,7 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True):
     maps = [x for s in (*audio, *subs) for x in ("-map", f"0:{s['index']}")]
     tm_global, tm = tonemap_args(settings, info)
     return ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_hw_input_args(settings["encoder"], gpu_decode and not tm),
-            *tm_global, "-i", str(src),
+            *tm_global, *SOURCE_IN, "-i", str(src),
             "-map", f"0:{info['video_index']}", *maps, "-map", "0:t?",
             *video_args(settings, info), *audio_args(settings, info), *sub_args, "-c:t", "copy",
             "-metadata", f"{TAG}={settings['encoder']} q{settings.get('quality')}",
@@ -659,7 +664,7 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
         if not out.exists():
             cache.mkdir(parents=True, exist_ok=True)
             pre, off = _seek(info, t)
-            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, "-ss", str(pre), "-i", str(src),
+            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *SOURCE_IN, "-ss", str(pre), "-i", str(src),
                                  *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}", "-frames:v", "1",
                                  "-vf", vf, *_still_out(info, hdr_out), str(out)], "still")
     return out
@@ -670,7 +675,7 @@ def _clip_cmd(src, info, start, secs, settings, out):
     pre, off = _seek(info, start)
     tm_global, tm = tonemap_args(settings, info)
     return ["ffmpeg", "-hide_banner", "-v", "error", "-y", *_hw_input_args(settings["encoder"], not tm), *tm_global,
-            "-ss", str(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
+            *SOURCE_IN, "-ss", str(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
             "-map", f"0:{info['video_index']}", *video_args(settings, info),
             "-an", "-sn", "-dn", "-f", "matroska", str(out)]
 
@@ -741,7 +746,7 @@ def detect_crop(src, info, cache: Path):
 
         def box(t):
             pre, off = _seek(info, t)
-            r = run(["ffmpeg", "-hide_banner", "-nostdin", "-ss", str(pre), "-i", str(src),
+            r = run(["ffmpeg", "-hide_banner", "-nostdin", *SOURCE_IN, "-ss", str(pre), "-i", str(src),
                      *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}",
                      "-frames:v", str(CROP_FRAMES), "-vf", "cropdetect=round=2:reset=0:skip=0", "-f", "null", "-"],
                     timeout=120)
@@ -809,7 +814,7 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     ref_norm = f"{ref_tm},{same}" if ref_tm else norm
     pre, off = _seek(info, start)
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
-             "-ss", str(pre), "-t", str(off + secs + 1), "-i", str(src),
+             *SOURCE_IN, "-ss", str(pre), "-t", str(off + secs + 1), "-i", str(src),
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
                         f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{cut}{ref_norm}[r];"
                         f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
@@ -994,7 +999,9 @@ def _decoded_frames(path, stream, duration):
     Raises on any error: a damaged source can't be matched frame for frame."""
     r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
              "frame=best_effort_timestamp,duration", "-of", "json", str(path)], timeout=max(600, duration * 3))
-    if (err := _decode_errors(r)) or r.returncode != 0:
+    # "missing picture": a packet with no picture in it (an end-of-stream marker), the very case this counts around
+    err = "\n".join(l for l in _decode_errors(r).splitlines() if "missing picture in access unit" not in l)
+    if err or r.returncode != 0:
         raise RuntimeError(f"the source itself has errors, so its frames can't be matched: "
                            f"{err[-300:] or f'ffprobe exited {r.returncode}'}")
     frames, t = [], None
@@ -1166,19 +1173,25 @@ def check_timing(src, info, dst):
         # sources timed only by decode timestamps (AVI) have no pts; their dts is the frame's slot
         ts = sorted(Fraction(int(p.get("pts", p.get("dts")))) * tb for p in packets if "pts" in p or "dts" in p)
         return ts, sum(a == b for a, b in itertools.pairwise(ts))
+    def mismatch(a, a_same):
+        if len(a) != len(b):
+            return f"the output has {len(b)} frames, the source {len(a)}"
+        if b_same > a_same:
+            return f"{b_same - a_same} more frames than the source's share a time with the frame before"
+        for i, (x, y) in enumerate(zip(a, b, strict=True)):
+            if abs((x - a[0]) - (y - b[0])) > tick:
+                return f"frame {i} is shown at {float(y - b[0]):.3f} s, the source's at {float(x - a[0]):.3f} s"
+        return ""
     a_pk, a_tb = _packets(src, str(info["video_index"]))
     b_pk, b_tb = _packets(dst, "v:0")
-    (a, a_same), (b, b_same) = times(a_pk, a_tb), times(b_pk, b_tb)
-    if len(a) != len(b):  # packets aren't always pictures: count the frames the source really decodes to
-        a, a_same = times(_decoded_frames(src, str(info["video_index"]), info["duration"]), a_tb)
-    if len(a) != len(b):
-        raise RuntimeError(f"the output has {len(b)} frames, the source {len(a)}")
-    if b_same > a_same:
-        raise RuntimeError(f"{b_same - a_same} more frames than the source's share a time with the frame before")
+    b, b_same = times(b_pk, b_tb)
     tick = max(a_tb, b_tb)
-    for i, (x, y) in enumerate(zip(a, b, strict=True)):
-        if abs((x - a[0]) - (y - b[0])) > tick:
-            raise RuntimeError(f"frame {i} is shown at {float(y - b[0]):.3f} s, the source's at {float(x - a[0]):.3f} s")
+    # Packets aren't always pictures, nor stamped with their picture's time (AVI's dropped-frame packets, MP4's
+    # discarded ones, two packets on one time): then match the frames the source decodes to, at the times the encode
+    # gave them. A full decode, so only when the packets don't match.
+    if (err := mismatch(*times(a_pk, a_tb))) and (
+            err := mismatch(*times(_decoded_frames(src, str(info["video_index"]), info["duration"]), a_tb))):
+        raise RuntimeError(err)
     return _keyframes(b_pk, b_tb)
 
 
