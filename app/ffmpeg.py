@@ -996,14 +996,13 @@ def _packets(path, stream):
 def _decoded_frames(path, stream, duration):
     """The frames one stream decodes to, as {"pts"} in its time base like _packets' packets: fewer than its packets
     when some hold no picture (AVI's dropped-frame packets, MP4's discarded ones). A full decode, so slow.
-    Raises on any error: a damaged source can't be matched frame for frame."""
+    Also returns what the decoder complained of: a damaged spot still decodes to a frame, the same one the encode got."""
     r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
              "frame=best_effort_timestamp,duration", "-of", "json", str(path)], timeout=max(600, duration * 3))
     # "missing picture": a packet with no picture in it (an end-of-stream marker), the very case this counts around
     err = "\n".join(l for l in _decode_errors(r).splitlines() if "missing picture in access unit" not in l)
-    if err or r.returncode != 0:
-        raise RuntimeError(f"the source itself has errors, so its frames can't be matched: "
-                           f"{err[-300:] or f'ffprobe exited {r.returncode}'}")
+    if r.returncode != 0:
+        raise RuntimeError(f"the source can't be decoded to match its frames: {err[-300:] or f'ffprobe exited {r.returncode}'}")
     frames, t = [], None
     for f in json.loads(r.stdout).get("frames", []):
         # the last frame out of an AVI's decoder can have no time; ffmpeg's encode gives it the one after the last
@@ -1013,7 +1012,7 @@ def _decoded_frames(path, stream, duration):
             t += int(f.get("duration", 1))
         if t is not None:
             frames.append({"pts": t})
-    return frames
+    return frames, err
 
 
 def _keyframes(packets, tb):
@@ -1189,9 +1188,10 @@ def check_timing(src, info, dst):
     # Packets aren't always pictures, nor stamped with their picture's time (AVI's dropped-frame packets, MP4's
     # discarded ones, two packets on one time): then match the frames the source decodes to, at the times the encode
     # gave them. A full decode, so only when the packets don't match.
-    if (err := mismatch(*times(a_pk, a_tb))) and (
-            err := mismatch(*times(_decoded_frames(src, str(info["video_index"]), info["duration"]), a_tb))):
-        raise RuntimeError(err)
+    if err := mismatch(*times(a_pk, a_tb)):
+        frames, damage = _decoded_frames(src, str(info["video_index"]), info["duration"])
+        if err := mismatch(*times(frames, a_tb)):
+            raise RuntimeError(err + (f"; the source itself has decode errors: {damage[-300:]}" if damage else ""))
     return _keyframes(b_pk, b_tb)
 
 
