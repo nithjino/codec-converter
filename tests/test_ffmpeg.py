@@ -1080,6 +1080,13 @@ def test_hold_and_pause_jobs(clip, tmp_path, monkeypatch):
         c.post("/api/queue", json={"paused": True})  # so the released job doesn't start: nothing runs past the test
         assert c.post(f"/api/jobs/{ep1}/hold", json={"on": False}).status_code == 200
         assert by_id()[ep1]["state"] == "queued"  # released: back in line
+        r = c.get("/api/jobs", params={"q": "EP1", "limit": 0})
+        assert r.json() == [] and r.headers["X-Total"] == "1"  # any case; counted past the limit
+        assert c.post("/api/jobs/hold", json={"on": True, "q": "nothing"}).json()["changed"] == 0
+        assert c.post("/api/jobs/hold", json={"on": True}).json()["changed"] == 1  # only waiting jobs: ep2 is done
+        assert by_id()[ep1]["state"] == "held"
+        assert c.post("/api/jobs/hold", json={"on": False, "q": "s01/"}).json()["changed"] == 1
+        assert by_id()[ep1]["state"] == "queued"
 
 
 def test_time_left_and_notifications(clip, tmp_path, monkeypatch):

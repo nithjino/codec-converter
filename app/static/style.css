@@ -275,7 +275,10 @@ figcaption > span { padding: 4px 9px; border-radius: 4px; background: rgb(9 10 1
 #sav-saved.grew { color: var(--bad); }
 #sav-reset { display: block; margin: 2px 0 6px auto; font-size: 12px; }
 #queue-status { margin: 10px 0; color: var(--muted); white-space: pre-line; }
-#queue-filter { width: auto; align-self: flex-start; margin-bottom: 6px; }
+.queue-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+#queue-search { flex: 1 1 12em; }
+#queue-filter { width: auto; }
+.queue-tools button { min-height: 30px; padding: 4px 8px; font-size: 12px; }
 .drawer-list .meta span { overflow-wrap: anywhere; }
 .drawer-list .meta span:nth-child(2) { flex-basis: 100px; }
 #watches .meta span { flex: 1 1 180px; } /* Stop stays at the row's right edge */

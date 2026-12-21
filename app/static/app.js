@@ -1020,7 +1020,9 @@ async function refreshJobs() {
     $("queue-count").hidden = !waiting;
     if (!$("queue").classList.contains("open")) return; // the list can be thousands long: fetch and draw it only when shown
     const show = $("queue-filter").value;
-    const jobs = await (await api(`/api/jobs?show=${show}&limit=${QUEUE_ROWS}`)).json();
+    const search = $("queue-search").value.trim();
+    const r = await api(`/api/jobs?show=${show}&q=${encodeURIComponent(search)}&limit=${QUEUE_ROWS}`);
+    const jobs = await r.json();
     const { before, after } = await (await api("/api/totals")).json(); // all-time: dismissed jobs still count
     $("savings").hidden = !before;
     if (before) {
@@ -1063,8 +1065,8 @@ async function refreshJobs() {
           el("button", { textContent: active ? "Cancel" : "Dismiss", onclick: () => api(`/api/jobs/${j.id}`, { method: "DELETE" }).then(refreshJobs) })),
         j.error ? el("div", { className: "err", textContent: j.error, title: j.error }) : "");
     }));
-    if (!$("jobs").children.length) $("jobs").append(el("li", { className: "muted", textContent: QUEUE_EMPTY[show] }));
-    const more = q.counts[show] - jobs.length; // counted a moment before the fetch, so it can be a job or two off
+    if (!$("jobs").children.length) $("jobs").append(el("li", { className: "muted", textContent: search ? `No jobs match “${search}”` : QUEUE_EMPTY[show] }));
+    const more = +r.headers.get("X-Total") - jobs.length;
     if (more > 0) $("jobs").append(el("li", { className: "muted", textContent: `and ${more} more; Copy lists them all` }));
   } catch { /* server restarting; try again next tick */ }
 }
@@ -1107,8 +1109,27 @@ $("queue-retry").addEventListener("click", async () => {
   refreshJobs();
 });
 $("queue-filter").addEventListener("change", refreshJobs);
+$("queue-search").addEventListener("input", () => {
+  const all = !$("queue-search").value.trim();
+  $("queue-hold").textContent = all ? "Hold all" : "Hold matches";
+  $("queue-release").textContent = all ? "Release all" : "Release matches";
+  clearTimeout(state.searchTimer);
+  state.searchTimer = setTimeout(refreshJobs, 250);
+});
+// Hold every waiting job (or the ones the search matches) so a newer folder encodes first; Release puts them back in line
+for (const id of ["queue-hold", "queue-release"]) $(id).addEventListener("click", async (e) => {
+  const on = e.currentTarget.dataset.on === "true";
+  try {
+    const { changed } = await (await api("/api/jobs/hold", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on, q: $("queue-search").value.trim() }) })).json();
+    toast(`${on ? "Held" : "Released"} ${plural(changed, "job")}`);
+  } catch (err) {
+    ask({ title: "Couldn't change them", text: err.message, cancel: false });
+  }
+  refreshJobs();
+});
 $("queue-copy").addEventListener("click", async () => {
-  const jobs = await (await api(`/api/jobs?show=${$("queue-filter").value}`)).json();
+  const jobs = await (await api(`/api/jobs?show=${$("queue-filter").value}&q=${encodeURIComponent($("queue-search").value.trim())}`)).json();
   const text = jobs.map((j) => (j.error ? `${j.src} - ${j.error}` : j.src)).join("\n\n");
   if (navigator.clipboard) await navigator.clipboard.writeText(text);
   else { // plain-http LAN address: no Clipboard API there

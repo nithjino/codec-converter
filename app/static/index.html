@@ -396,9 +396,14 @@
       <button type="button" id="sav-reset" class="quiet">Reset totals</button>
     </div>
     <p id="queue-status" role="status" hidden></p>
-    <select id="queue-filter" aria-label="Show jobs">
-      <option value="all">All</option><option value="running">Running</option><option value="queued">Queued</option><option value="done">Done</option><option value="skipped">Skipped</option><option value="failed">Failed</option><option value="held">Held or paused</option>
-    </select>
+    <div class="queue-tools">
+      <input type="search" id="queue-search" placeholder="Search name or path" aria-label="Search jobs by name or path">
+      <select id="queue-filter" aria-label="Show jobs">
+        <option value="all">All</option><option value="running">Running</option><option value="queued">Queued</option><option value="done">Done</option><option value="skipped">Skipped</option><option value="failed">Failed</option><option value="held">Held or paused</option>
+      </select>
+      <button type="button" id="queue-hold" class="quiet" data-on="true" title="Set every waiting job aside (only the search matches when you search); jobs you add later still run">Hold all</button>
+      <button type="button" id="queue-release" class="quiet" data-on="false" title="Put every held job back in line where it was (only the search matches when you search)">Release all</button>
+    </div>
     <ul id="jobs" class="drawer-list"></ul>
   </aside>
   <aside id="scans" class="drawer" aria-label="Scans" inert>

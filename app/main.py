@@ -1005,13 +1005,16 @@ def add_jobs(req: JobRequest):
 
 
 @app.get("/api/jobs")
-def list_jobs(show: str = "all", limit: int | None = None):
-    """The jobs one Show filter keeps, in queue order; the first limit of them when given."""
+def list_jobs(show: str = "all", q: str = "", limit: int | None = None):
+    """The jobs one Show filter keeps whose path contains q (any case), in queue order; the first limit of them
+    when given. X-Total says how many matched in all."""
     keep = JOB_FILTERS.get(show)
     if keep is None:
         raise HTTPException(400, f"show must be one of {', '.join(JOB_FILTERS)}")
+    q = q.casefold()
     with _jobs_cv:  # json.dumps directly: FastAPI's own encoder takes ~1 s on 11k jobs
-        return Response(json.dumps([j for j in jobs if keep(j)][:limit]), media_type="application/json")
+        shown = [j for j in jobs if keep(j) and (not q or q in j["src"].casefold())]
+        return Response(json.dumps(shown[:limit]), media_type="application/json", headers={"X-Total": str(len(shown))})
 
 
 @app.delete("/api/jobs")
@@ -1097,6 +1100,25 @@ def _job(job_id: int) -> dict:
     if job is None:
         raise HTTPException(404, "no such job")
     return job
+
+
+class HoldMany(BaseModel):
+    on: bool
+    q: str = ""
+
+
+@app.post("/api/jobs/hold")
+def hold_jobs(req: HoldMany):
+    """Hold every waiting job whose path contains q (every one when q is empty), or release every such held one:
+    set a queue aside while a newer folder encodes, then put it back in line where it was."""
+    q = req.q.casefold()
+    with _jobs_cv:
+        hit = [j for j in jobs if j["state"] == ("queued" if req.on else "held") and q in j["src"].casefold()]
+        for j in hit:
+            j["state"] = "held" if req.on else "queued"
+        _jobs_cv.notify_all()
+    _save_jobs()
+    return {"changed": len(hit)}
 
 
 @app.post("/api/jobs/{job_id}/hold")
