@@ -208,7 +208,10 @@ def probe(path):
         "subs": [{"index": s["index"], "codec": s.get("codec_name"), "lang": s.get("tags", {}).get("language"),
                   "title": s.get("tags", {}).get("title"), "forced": bool(s.get("disposition", {}).get("forced"))}
                  for s in streams if s["codec_type"] == "subtitle"],
-        "attachments": sum(s["codec_type"] == "attachment" for s in streams),  # fonts and cover art, all copied
+        "attachments": sum(s["codec_type"] == "attachment" for s in streams),  # fonts, all copied
+        # cover art: ffmpeg shows it as a one-picture video stream; encode attaches each to the output again
+        "covers": [{"index": s["index"], "codec": s.get("codec_name"), "name": s.get("tags", {}).get("filename")}
+                   for s in streams if s["codec_type"] == "video" and s.get("disposition", {}).get("attached_pic")],
         "chapters": _chapters(data),
         "start": float(data["format"].get("start_time") or 0),  # encodes start at 0, chapters moved with the picture
     }
@@ -415,7 +418,10 @@ def video_args(settings, info):
         # Its size is always given: without one it passes frames through and the crop is lost.
         fmt = "p010" if ten else "nv12"
         w, h = out_size(settings, info)
-        args += ["-vf", ",".join([*cut, f"format={fmt}|vaapi", "hwupload", f"scale_vaapi=w={w}:h={h}:format={fmt}"])]
+        # -noautoscale: when the picture size changes mid-file, ffmpeg adds a CPU scaler after these filters, which can't
+        # take GPU frames. scale_vaapi already gives every frame the one size.
+        args += ["-noautoscale", "-vf",
+                 ",".join([*cut, f"format={fmt}|vaapi", "hwupload", f"scale_vaapi=w={w}:h={h}:format={fmt}"])]
     else:
         if vf := cut + ([f"scale={size[0]}:{size[1]}:flags=lanczos"] if size else []):
             args += ["-vf", ",".join(vf)]
@@ -458,7 +464,11 @@ def audio_retry_settings(settings, info, codec):
 def audio_args(settings, info):
     a = settings.get("audio") or {"mode": "copy"}
     if a.get("mode", "copy") == "copy":
-        return ["-c:a", "copy"]
+        args = ["-c:a", "copy"]
+        for i, t in enumerate(kept_streams(info, a.get("langs"))[0]):
+            if t.get("codec") == "pcm_bluray":  # MKV can't hold it; FLAC keeps every sample
+                args += [f"-c:a:{i}", "flac"]
+        return args
     codec = AUDIO_CODECS[a["mode"]]
     kbps = int(a.get("kbps", 128))
     if not 32 <= kbps <= 1024:
@@ -469,12 +479,17 @@ def audio_args(settings, info):
     return args
 
 
-def encode_cmd(src, dst, settings, info, gpu_decode=True):
+def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
+    """covers: the files save_covers made of info["covers"], attached after the source's own attachments."""
     audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
     sub_args = []
     for i, s in enumerate(subs):  # mov_text (mp4) can't go into mkv as-is
         sub_args += [f"-c:s:{i}", "srt" if s["codec"] == "mov_text" else "copy"]
     maps = [x for s in (*audio, *subs) for x in ("-map", f"0:{s['index']}")]
+    for i, (path, c) in enumerate(zip(covers, info.get("covers", [])), info.get("attachments", 0)):
+        kind = {"mjpeg": "jpeg"}.get(c["codec"], c["codec"]) or "jpeg"  # None: a format ffmpeg can't name
+        sub_args += ["-attach", str(path), f"-metadata:s:t:{i}", f"mimetype=image/{kind}",
+                     f"-metadata:s:t:{i}", f"filename={c['name'] or 'cover.' + kind.replace('jpeg', 'jpg')}"]
     tm_global, tm = tonemap_args(settings, info)
     return ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_hw_input_args(settings["encoder"], gpu_decode and not tm),
             *tm_global, *SOURCE_IN, "-i", str(src),
@@ -824,10 +839,12 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     raise RuntimeError(f"VMAF failed: {r.stderr.strip()[-300:]}")
 
 
-def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lambda n: None):
+def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lambda n: None, can_pass=None, first=None):
     """VMAF of these video settings on TUNE_CLIPS clips spread through the file:
-    {vmaf (average), worst, bytes, secs}. Cached per settings, so the quality search and the score shown
-    for the user's own settings share work."""
+    {vmaf (average), worst, worst_clip, bytes, secs}. Cached per settings, so the quality search and the score shown
+    for the user's own settings share work.
+    can_pass(result): stop once it's False even if every clip left scored 100; the result then covers only the clips
+    scored, which stay cached. first: the clip to score first, the likeliest to settle that."""
     d = cache / settings_key(settings)
     out = d / f"vmaf{SCORES}_{TUNE_CLIPS}.json"
     n = TUNE_CLIPS
@@ -838,19 +855,33 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
             return json.loads(out.read_text())
         d.mkdir(parents=True, exist_ok=True)
         scores, sizes = [], []
-        for i, (start, secs) in enumerate(clips):
+        order = sorted(range(n), key=lambda i: i != first)
+        def result(left=0):
+            worst = min(scores)
+            return {"vmaf": round((sum(scores) + 100 * left) / (len(scores) + left), 2), "worst": round(worst, 2),
+                    "worst_clip": order[scores.index(worst)], "bytes": sizes, "secs": [SAMPLE_SECONDS] * len(sizes)}
+        for step, i in enumerate(order, 1):
+            start, secs = clips[i]
             if not keep_going():
                 raise Cancelled
-            on_step(i + 1)
+            on_step(step)
             mkv = d / f"vmaf_{start:.3f}.mkv"
-            try:
-                _atomic_ffmpeg(mkv, _clip_cmd(src, info, start, secs, settings, mkv), "VMAF encode")
-                sizes.append(mkv.stat().st_size)
-                scores.append(vmaf(src, info, start, secs, mkv, size, crop_of(settings), tonemaps(settings, info)))
-            finally:
-                mkv.unlink(missing_ok=True)
-        res = {"vmaf": round(sum(scores) / n, 2), "worst": round(min(scores), 2), "bytes": sizes,
-               "secs": [s for _, s in clips]}
+            # kept per clip: a cancelled run carries on from it, so two pages cancelling each other both get done
+            clip = d / f"vmaf{SCORES}_{start:.3f}.json"
+            if not _intact(clip):
+                try:
+                    _atomic_ffmpeg(mkv, _clip_cmd(src, info, start, secs, settings, mkv), "VMAF encode")
+                    nbytes = mkv.stat().st_size
+                    vm = vmaf(src, info, start, secs, mkv, size, crop_of(settings), tonemaps(settings, info))
+                    clip.write_text(json.dumps([nbytes, vm]))
+                finally:
+                    mkv.unlink(missing_ok=True)
+            nbytes, vm = json.loads(clip.read_text())
+            sizes.append(nbytes)
+            scores.append(vm)
+            if can_pass and step < n and not can_pass(result(n - step)):
+                return result()
+        res = result()
         out.write_text(json.dumps(res))
     return res
 
@@ -893,10 +924,11 @@ def passes(r, target, rule="both", gap=None):
 
 
 def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: True, on_step=lambda n: None,
-         rule="both", gap=None):
+         rule="both", gap=None, first=None):
     """Binary-search the quality for the smallest file that passes rule (with gap, for average), keeping base's
-    encoder, preset and max_height. Result is cached per file, those settings, target and rule; clip scores are
-    cached per setting, so another target or rule reuses what was measured."""
+    encoder, preset and max_height. first: a quality likely near the answer, tried first; the search then widens from
+    it in growing steps until the answer is between two tries. Result is cached per file, those settings, target and
+    rule; clip scores are cached per setting, so another target or rule reuses what was measured."""
     measure_audio(src, info, cache)  # before the cache check: info is fresh after a restart
     encoder = base["encoder"]
     e = ENCODERS[encoder]
@@ -912,15 +944,22 @@ def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: Tr
         qs.reverse()
     tried = {}
     lo, hi, best, step = 0, len(qs) - 1, None, 0
+    guess, jump, up, worst_clip = qs.index(first) if first in qs else None, 1, None, None
     while lo <= hi:  # passing is monotonic: worse quality never scores higher
-        mid = (lo + hi) // 2
+        mid = (lo + hi) // 2 if guess is None else guess
         step += 1
         on_step(step)
-        r = tried[str(qs[mid])] = score(src, info, {**base, "quality": qs[mid]}, cache, keep_going)
-        if passes(r, target, rule, gap):
+        r = tried[str(qs[mid])] = score(src, info, {**base, "quality": qs[mid]}, cache, keep_going, first=worst_clip,
+                                        can_pass=lambda r: passes(r, target, rule, gap))
+        worst_clip = r.get("worst_clip")  # scores cached by an older version have none
+        if ok := passes(r, target, rule, gap):
             best, lo = qs[mid], mid + 1
         else:
             hi = mid - 1
+        if guess is not None:
+            up = ok if up is None else up
+            guess = None if ok != up else min(mid + jump, hi) if ok else max(mid - jump, lo)
+            jump *= 2
     res = {"quality": best, "target": target, "rule": rule, "gap": gap, "floor": floor(target, rule, gap),
            **(tried[str(best)] if best is not None else {}), "tried": tried}
     cache.mkdir(parents=True, exist_ok=True)
@@ -997,14 +1036,19 @@ def _decoded_frames(path, stream, duration):
     """The frames one stream decodes to, as {"pts"} in its time base like _packets' packets: fewer than its packets
     when some hold no picture (AVI's dropped-frame packets, MP4's discarded ones). A full decode, so slow.
     Also returns what the decoder complained of: a damaged spot still decodes to a frame, the same one the encode got."""
-    r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
-             "frame=best_effort_timestamp,duration", "-of", "json", str(path)], timeout=max(600, duration * 3))
+    # An AVI is read with its audio, as the encode reads it: past a damaged spot, ffmpeg finds other packets without it.
+    # Only AVI: listing every audio frame of a long film takes gigabytes.
+    only = [] if Path(path).suffix.lower() == ".avi" else ["-select_streams", stream]
+    r = run(["ffprobe", "-v", "error", *only, "-show_entries",
+             "frame=stream_index,best_effort_timestamp,duration", "-of", "json", str(path)], timeout=max(600, duration * 3))
     # "missing picture": a packet with no picture in it (an end-of-stream marker), the very case this counts around
     err = "\n".join(l for l in _decode_errors(r).splitlines() if "missing picture in access unit" not in l)
     if r.returncode != 0:
         raise RuntimeError(f"the source can't be decoded to match its frames: {err[-300:] or f'ffprobe exited {r.returncode}'}")
     frames, t = [], None
     for f in json.loads(r.stdout).get("frames", []):
+        if str(f.get("stream_index")) != stream:
+            continue
         # the last frame out of an AVI's decoder can have no time; ffmpeg's encode gives it the one after the last
         if "best_effort_timestamp" in f:
             t = int(f["best_effort_timestamp"])
@@ -1075,11 +1119,11 @@ def verify(path, duration, thorough=False, keys=None):
     if thorough:
         checks = [["-i", str(path), "-map", "0:a?", "-vn", *decode]]  # the audio, all of it; the video below
     elif duration < CHECK_SAMPLES * CHECK_SECONDS * 5:  # a short file decodes quickly anyway
-        checks = [["-i", str(path), "-map", "0:v", "-map", "0:a?", *decode]]
+        checks = [["-i", str(path), "-map", "0:V", "-map", "0:a?", *decode]]  # V: video that isn't cover art
     else:
         step = (duration - CHECK_SECONDS) / (CHECK_SAMPLES - 1)
-        checks = [["-i", str(path), "-map", "0:v", "-map", "0:a?", "-c", "copy", "-f", "null", "-"]]
-        checks += [["-ss", f"{i * step:.3f}", "-t", str(CHECK_SECONDS), "-i", str(path), "-map", "0:v", "-map", "0:a?",
+        checks = [["-i", str(path), "-map", "0:V", "-map", "0:a?", "-c", "copy", "-f", "null", "-"]]
+        checks += [["-ss", f"{i * step:.3f}", "-t", str(CHECK_SECONDS), "-i", str(path), "-map", "0:V", "-map", "0:a?",
                     *decode] for i in range(CHECK_SAMPLES)]
     for args in checks:
         r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *args], timeout=max(600, duration * 3))
@@ -1107,9 +1151,9 @@ def verify(path, duration, thorough=False, keys=None):
 
 def _plan_streams(settings, info):
     """How many streams of each kind the encode should have: one video, the audio and subtitles Keep languages
-    keeps, and every attachment (fonts, cover art)."""
+    keeps, and every attachment, cover art included."""
     audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
-    return {"video": 1, "audio": len(audio), "subtitle": len(subs), "attachment": info.get("attachments", 0)}
+    return {"video": 1, "audio": len(audio), "subtitle": len(subs), "attachment": info.get("attachments", 0) + len(info.get("covers", []))}
 
 
 _HDR10 = ("Mastering display metadata", "Content light level metadata")
@@ -1135,6 +1179,7 @@ def check_output(src, info, dst, settings):
     data = json.loads(r.stdout)
     streams = [s for s in data.get("streams", []) if not s.get("disposition", {}).get("attached_pic")]
     got = {k: sum(s["codec_type"] == k for s in streams) for k in ("video", "audio", "subtitle", "attachment")}
+    got["attachment"] += len(data.get("streams", [])) - len(streams)  # cover art
     if got != (want := _plan_streams(settings, info)):
         diff = ", ".join(f"{got[k]} {k} (expected {want[k]})" for k in want if got[k] != want[k])
         raise RuntimeError(f"the output has {diff}")
@@ -1171,7 +1216,8 @@ def check_timing(src, info, dst):
     def times(packets, tb):
         # sources timed only by decode timestamps (AVI) have no pts; their dts is the frame's slot
         ts = sorted(Fraction(int(p.get("pts", p.get("dts")))) * tb for p in packets if "pts" in p or "dts" in p)
-        return ts, sum(a == b for a, b in itertools.pairwise(ts))
+        # closer than the output's clock can show (1 ms in MKV): it gives both the same time
+        return ts, sum(y - x < b_tb for x, y in itertools.pairwise(ts))
     def mismatch(a, a_same):
         if len(a) != len(b):
             return f"the output has {len(b)} frames, the source {len(a)}"
@@ -1218,13 +1264,29 @@ def partial_path(dst: Path) -> Path:
     return dst.with_name(f".{dst.name}.partial")
 
 
+def save_covers(src, info, folder):
+    """Each cover art picture of src as a file in folder, byte for byte."""
+    out = []
+    for c in info.get("covers", []):
+        out.append(Path(folder) / f"cover{c['index']}")
+        _check(run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-i", str(src), "-map", f"0:{c['index']}",
+                    "-c", "copy", "-frames:v", "1", "-f", "image2", "-update", "1", str(out[-1])], timeout=120),
+               "copying the cover art")
+    return out
+
+
 def encode(src, dst: Path, settings, info, on_progress, set_proc):
     """Encode to a hidden .partial file next to dst; renamed only on success. Raises on failure.
     Hidden + non-video extension so Jellyfin/Plex scans never pick up a half-written file."""
+    with tempfile.TemporaryDirectory() as d:
+        return _encode(src, dst, settings, info, on_progress, set_proc, save_covers(src, info, d))
+
+
+def _encode(src, dst, settings, info, on_progress, set_proc, covers):
     part = partial_path(dst)
     for gpu_decode in (True, False):
         with tempfile.TemporaryFile("w+", errors="replace") as err:
-            proc = subprocess.Popen(encode_cmd(src, part, settings, info, gpu_decode), stdout=subprocess.PIPE,
+            proc = subprocess.Popen(encode_cmd(src, part, settings, info, gpu_decode, covers), stdout=subprocess.PIPE,
                                     stderr=err, text=True, errors="replace")
             set_proc(proc)
             assert proc.stdout is not None  # stdout=PIPE above

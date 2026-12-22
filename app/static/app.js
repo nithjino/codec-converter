@@ -20,8 +20,10 @@ const fmtSize = (b) => {
   return `${b.toFixed(i > 2 ? 2 : 0)} ${u[i]}`;
 };
 
-const fmtLeft = (s) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : s < 3600 ? `${Math.round(s / 60)} min`
-  : `${Math.floor(s / 3600)} h ${String(Math.round(s / 60) % 60).padStart(2, "0")} min`);
+const fmtLeft = (s) => {
+  const min = Math.round(s / 60);
+  return s < 60 ? `${Math.max(1, Math.round(s))} s` : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
+};
 const fmtRate = (bps) => (!bps ? "?" : bps >= 1e6 ? `${(bps / 1e6).toFixed(1)} Mbps` : `${Math.round(bps / 1e3)} kbps`);
 const CODEC_NAMES = { h264: "H.264", hevc: "HEVC", av1: "AV1", vp9: "VP9", mpeg2video: "MPEG-2", truehd: "TrueHD",
   eac3: "Dolby Digital Plus", ac3: "Dolby Digital", aac: "AAC", opus: "Opus", flac: "FLAC", mp3: "MP3", dts: "DTS",
@@ -83,11 +85,16 @@ const cropParam = () => (cropOn() ? { crop: true } : {});
 // Settings are saved on the server (cache/prefs.json), so they survive rebuilds and are the same on every device.
 // The first load copies over what this browser had saved. A server without prefs.js: this browser's storage.
 const store = !window.PREFS ? localStorage : new Proxy(window.PREFS, {
-  set(t, k, v) { t[k] = String(v); clearTimeout(savePrefs.t); savePrefs.t = setTimeout(savePrefs, 300); return true; },
+  set(t, k, v) { t[k] = unsaved[k] = String(v); clearTimeout(savePrefs.t); savePrefs.t = setTimeout(savePrefs, 300); return true; },
 });
+let unsaved = {};
+// Only what changed here: the rest may have been changed on another device since this page loaded.
+// An older server replaces them all with what it's sent, so it gets them all.
 function savePrefs() {
-  api("/api/prefs", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(window.PREFS) })
-    .catch((e) => toast(`Couldn't save settings: ${e.message}`));
+  const changed = unsaved;
+  unsaved = {};
+  api("/api/prefs", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(has("prefs_merge") ? changed : window.PREFS) })
+    .catch((e) => { unsaved = { ...changed, ...unsaved }; toast(`Couldn't save settings: ${e.message}`); }); // sent again with the next change
 }
 if (window.PREFS && !Object.keys(window.PREFS).length && localStorage.length) {
   Object.assign(window.PREFS, localStorage);
@@ -99,6 +106,28 @@ async function api(url, opts) {
   if (r.status === 401) { location.href = "/login"; throw new Error("signed out"); } // session expired
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r;
+}
+
+const pollApi = (url) => api(url, { signal: AbortSignal.timeout(30000) }); // a hung request must not stop the 2 s refresh for good
+
+// Fill a panel's list, touching only the rows that changed. Each item is a message, or an array passed to build whose
+// first value has an id.
+function syncRows(list, items, build) {
+  if (list.matches(":active")) return; // mouse down on a row: replacing its button now would lose the click
+  const focused = document.activeElement, focusedId = list.contains(focused) ? focused.closest("li").rowId : null;
+  const old = new Map([...list.children].map((li) => [li.rowKey, li]));
+  const rows = items.map((x) => {
+    const rowKey = JSON.stringify(x);
+    const li = old.get(rowKey) ?? Object.assign(typeof x === "string" ? el("li", { className: "muted", textContent: x }) : build(...x), { rowKey, rowId: x[0].id });
+    old.delete(rowKey);
+    return li;
+  });
+  for (const li of old.values()) li.remove();
+  rows.forEach((li, i) => { if (list.children[i] !== li) list.insertBefore(li, list.children[i] ?? null); });
+  if (focusedId != null && !list.contains(focused)) { // its row was redrawn: keep the keyboard on the same button
+    const buttons = rows.find((li) => li.rowId === focusedId)?.querySelectorAll("button") ?? [];
+    [...buttons].find((b) => b.textContent === focused.textContent)?.focus();
+  }
 }
 
 // ---------- settings ----------
@@ -252,7 +281,15 @@ $("filter").addEventListener("input", filterEntries);
 const isOutput = (name) => /-encoded\.[^.]+$/.test(name);
 
 async function browse(path) {
-  const data = await (await api(`/api/browse?${qs({ path })}`)).json();
+  state.browsing = path;
+  let data;
+  try {
+    data = await (await api(`/api/browse?${qs({ path })}`)).json();
+  } catch (e) {
+    if (state.browsing === path) toast(`Couldn't open ${path}: ${e.message}`);
+    return;
+  }
+  if (state.browsing !== path) return; // another folder was clicked meanwhile
   $("filter").value = "";
   $("no-matches").hidden = true;
   $("entries").scrollTop = 0;
@@ -338,6 +375,7 @@ async function removeScan(s) {
 
 function toast(text, onclick) {
   const t = $("toast");
+  ([...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body).append(t); // an open dialog covers everything outside it
   t.textContent = text;
   t.hidden = false;
   t.onclick = () => { t.hidden = true; onclick?.(); };
@@ -345,11 +383,14 @@ function toast(text, onclick) {
   state.toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
 }
 
+let scansTurn = 0;
 async function refreshScans() {
+  const turn = ++scansTurn;
   let list;
   try {
-    list = await (await api("/api/scans")).json();
+    list = await (await pollApi("/api/scans")).json();
   } catch { return; } // server restarting; try again next tick
+  if (turn !== scansTurn) return; // a newer refresh is on its way: this answer may lack a scan just added
   for (const s of list) {
     const was = state.scans.find((x) => x.id === s.id);
     if (was && was.state !== "done" && s.state === "done" && state.scanShown !== s.id) toast(`Savings ready for ${s.path}`, () => showScan(s.id));
@@ -361,20 +402,22 @@ async function refreshScans() {
   $("scans-count").textContent = !active ? "" : running?.of ? `${active} · ${Math.round((running.step / running.of) * 100)}%` : active;
   $("scans-count").hidden = !active;
   scanLabel();
-  $("scan-rows").replaceChildren(...list.map((s) => el("li", { className: s.state },
+  syncRows($("scan-rows"), list.length ? list.map((s) => [s]) : ["No scans. Use Find savings in the library."], (s) => el("li", { className: s.state },
     el("button", { type: "button", className: "name", textContent: s.path, title: `Show the results for ${s.path}`, onclick: () => showScan(s.id) }),
     s.state === "running" ? el("progress", { max: 1, value: s.of ? s.step / s.of : 0 }) : "",
     el("div", { className: "meta" },
       el("span", { textContent: s.state }),
       el("span", { textContent: scanText(s) }),
-      el("button", { type: "button", textContent: s.state === "running" ? "Stop" : "Remove", onclick: () => removeScan(s) })))));
-  if (!list.length) $("scan-rows").append(el("li", { className: "muted", textContent: "No scans. Use Find savings in the library." }));
+      el("button", { type: "button", textContent: s.state === "running" ? "Stop" : "Remove", onclick: () => removeScan(s) }))));
   if (state.scanShown) updateScanDialog();
 }
 
 function showScan(id) {
   state.scanShown = id;
   state.scanResult = null;
+  $("scan-list").replaceChildren(); // until this scan's results load, nothing of the last one's can be queued
+  $("scan-queue").disabled = true;
+  $("scan-status").textContent = "Loading…";
   updateScanDialog();
   if (!$("scan").open) $("scan").showModal();
 }
@@ -526,7 +569,6 @@ async function openFile(path, button) {
   state.view = { z: null, x: 0, y: 0 };
   for (const f of document.querySelectorAll(".frame")) f.style.aspectRatio = `${info.width} / ${info.height}`;
   for (const o of $("max-height").options) o.disabled = o.value !== "" && Number(o.value) >= info.height;
-  if ($("max-height").selectedOptions[0]?.disabled) $("max-height").value = "";
   $("content").value = "auto";
   $("hdr-choice").value = "keep"; // asked again for each HDR video
   showHdrMode();
@@ -541,6 +583,7 @@ async function openFile(path, button) {
   $("results").hidden = !$("encoder").value;
   layoutControls();
   showDetails(info);
+  autoPick(); // before the others: they wait while it measures
   showRecommendation();
   $("shots").replaceChildren(...info.times.map((t) => el("li", {},
     el("button", { onclick: () => selectShot(t), dataset: { t } },
@@ -548,7 +591,6 @@ async function openFile(path, button) {
       el("span", { textContent: fmtTime(t) })))));
   selectShot(info.times[0]);
   if ($("encoder").value) { pollEstimate(); pollScore(); }
-  autoPick();
 }
 
 function showDetails(info) {
@@ -649,6 +691,11 @@ function showRecommended(r) {
   $("rec-status").replaceChildren();
   const file = state.file;
   const poll = async () => {
+    if (state.autoBusy) { // the server measures one setting per encoder at a time: asking now would cancel Auto's search
+      status("Waiting for Auto quality to finish measuring…");
+      state.tuneTimer = setTimeout(poll, 2000);
+      return;
+    }
     let t;
     try {
       t = await (await api(`/api/tune?${qs({ path: file, encoder: r.encoder, target: vmafTarget(), ...ruleParams(), anime: r.anime, ...cropParam(), ...tonemapParam() })}`)).json();
@@ -680,9 +727,14 @@ function showRecommended(r) {
 
 async function loadImg(img, url) {
   const status = img.nextElementSibling;
+  const busy = img.classList.contains("loading");
   img.dataset.want = url;
   img.classList.add("loading");
   status.textContent = "Rendering…";
+  if (busy) { // stepping through frames: render only the one stopped on, not each one passed
+    await new Promise((r) => setTimeout(r, 300));
+    if (img.dataset.want !== url) return;
+  }
   try {
     const blob = await (await api(url)).blob();
     if (img.dataset.want !== url) return;
@@ -766,7 +818,7 @@ function pendingResults() {
 
 async function pollEstimate() {
   clearTimeout(state.estTimer);
-  if (!state.file || !state.info || !$("encoder").value) return;
+  if (!state.file || !state.info || !$("encoder").value || state.autoBusy) return;
   const file = state.file, info = state.info, key = qs(settings());
   let est;
   try {
@@ -797,7 +849,7 @@ async function pollEstimate() {
 // VMAF of the current video settings, so different settings can be compared
 async function pollScore() {
   clearTimeout(state.scoreTimer);
-  if (!state.file || !state.info || !$("encoder").value) return;
+  if (!state.file || !state.info || !$("encoder").value || state.autoBusy) return;
   const videoOnly = () => { const { audio, kbps, ...v } = settings(); return v; };
   const file = state.file, key = qs(videoOnly()), target = vmafTarget(), rule = qs(ruleParams());
   const current = () => file === state.file && key === qs(videoOnly()) && target === vmafTarget() && rule === qs(ruleParams());
@@ -829,37 +881,49 @@ const autoParams = () => {
   const { encoder, preset, max_height, anime } = settings();
   return { path: state.file, encoder, preset, anime, target: vmafTarget(), ...ruleParams(), ...tonemapParam(), ...(max_height ? { max_height } : {}), ...cropParam() };
 };
+// While it measures (state.autoBusy) the size and VMAF wait: at the slider's old quality they'd only slow it down.
+function autoDone(status) {
+  state.autoBusy = false;
+  $("auto-status").textContent = status;
+  if (state.info) onSettingsChange(); // measures the size and VMAF now
+}
+let autoTurn = 0;
 async function autoPick() {
+  const turn = ++autoTurn;
   clearTimeout(state.autoTimer);
   const on = $("auto-quality").checked;
   $("quality").disabled = on;
-  if (!on || !state.file || !state.info || !$("encoder").value) return ($("auto-status").textContent = "");
+  if (!on || !state.file || !state.info || !$("encoder").value) return state.autoBusy ? autoDone("") : ($("auto-status").textContent = "");
+  state.autoBusy = true;
   const key = qs(autoParams());
-  let t;
+  let t, error;
   try {
     t = await (await api(`/api/tune?${key}`)).json();
   } catch (e) {
-    $("auto-status").textContent = `couldn't measure: ${e.message}`;
-    return;
+    error = e;
   }
-  if (!$("auto-quality").checked || key !== qs(autoParams())) return;
-  if (t.error) return ($("auto-status").textContent = `measuring failed: ${t.error}`);
+  if (turn !== autoTurn) return; // a newer call has taken over
+  if (!state.info || key !== qs(autoParams())) return autoPick(); // settings changed meanwhile
+  if (error) return autoDone(`couldn't measure: ${error.message}`);
+  if (t.error) return autoDone(`measuring failed: ${t.error}`);
   if (!t.result) {
     $("auto-status").textContent = `measuring… step ${t.step || 1}`;
     state.autoTimer = setTimeout(autoPick, 2000);
     return;
   }
-  if (t.result.quality == null) return ($("auto-status").textContent = `nothing reaches VMAF ${t.target}`);
+  if (t.result.quality == null) return autoDone(`nothing reaches VMAF ${t.target}`);
   $("quality").value = t.result.quality;
-  onSettingsChange();
-  $("auto-status").textContent = `q${t.result.quality} for this file`;
+  autoDone(`q${t.result.quality} for this file`);
 }
 
 // ---------- queue ----------
 
 // The app's own dialog, in place of alert/confirm. Resolves "ok", or the value of one of the optional
-// choices ([value, label] pairs); Esc or Cancel resolve "" (falsy).
-function ask({ title, text = "", rows = [], warn = "", ok = "OK", choices = [], cancel = true }) {
+// choices ([value, label] pairs); Esc or Cancel resolve "" (falsy). One at a time: a late error message must not
+// take over an open question, whose OK would then answer both.
+let asking = Promise.resolve();
+const ask = (question) => (asking = asking.then(() => showAsk(question)));
+function showAsk({ title, text = "", rows = [], warn = "", ok = "OK", choices = [], cancel = true }) {
   const d = $("confirm");
   $("confirm-title").textContent = title;
   $("confirm-text").textContent = text;
@@ -973,6 +1037,15 @@ async function moveToTop(id) {
   refreshJobs();
 }
 
+async function removeJob(id) {
+  try {
+    await api(`/api/jobs/${id}`, { method: "DELETE" });
+  } catch (e) {
+    ask({ title: "Couldn't remove it", text: e.message, cancel: false });
+  }
+  refreshJobs();
+}
+
 // Hold/Release a waiting job, Pause/Resume a running encode
 async function toggleJob(id, what, on) {
   try {
@@ -1000,9 +1073,19 @@ const QUEUE_EMPTY = {
 };
 
 const QUEUE_ROWS = 200; // fetching and drawing 11k rows every 2 s freezes the page; the rest are in line behind these
+// Changing an open dropdown's options makes the browser rebuild its menu, which loses a click on it
+const dropdownOpen = (s) => (CSS.supports("selector(:open)") ? s.matches(":open") : s === document.activeElement);
+let jobsTurn = 0;
 async function refreshJobs() {
+  const turn = ++jobsTurn;
+  const open = $("queue").classList.contains("open"); // the list can be thousands long: fetch and draw it only when shown
+  const show = $("queue-filter").value;
+  const search = $("queue-search").value.trim();
   try {
-    const q = await (await api("/api/queue")).json();
+    const [r, listed, summed] = await Promise.all(["/api/queue",
+      ...(open ? [`/api/jobs?show=${show}&q=${encodeURIComponent(search)}&limit=${QUEUE_ROWS}`, "/api/totals"] : [])].map(pollApi));
+    const q = await r.json(), jobs = await listed?.json(), totals = await summed?.json(); // totals are all-time: dismissed jobs still count
+    if (turn !== jobsTurn) return; // a newer refresh is on its way, maybe for another filter
     state.paused = q.paused;
     state.parallel = q.parallel || 1;
     if (document.activeElement !== $("parallel")) $("parallel").value = state.parallel;
@@ -1018,12 +1101,8 @@ async function refreshJobs() {
     const waiting = q.counts.queued + q.counts.running;
     $("queue-count").textContent = waiting ? (q.running_progress != null ? `${waiting} · ${Math.round(q.running_progress * 100)}%` : `${waiting}${hold ? " · waiting" : ""}`) : "";
     $("queue-count").hidden = !waiting;
-    if (!$("queue").classList.contains("open")) return; // the list can be thousands long: fetch and draw it only when shown
-    const show = $("queue-filter").value;
-    const search = $("queue-search").value.trim();
-    const r = await api(`/api/jobs?show=${show}&q=${encodeURIComponent(search)}&limit=${QUEUE_ROWS}`);
-    const jobs = await r.json();
-    const { before, after } = await (await api("/api/totals")).json(); // all-time: dismissed jobs still count
+    if (!open) return;
+    const { before, after } = totals;
     $("savings").hidden = !before;
     if (before) {
       const saved = before - after;
@@ -1033,8 +1112,12 @@ async function refreshJobs() {
       $("sav-saved").classList.toggle("grew", saved < 0);
     }
     const firstQueued = jobs.find((j) => j.state === "queued");
-    for (const o of $("queue-filter").options) o.textContent = `${o.textContent.replace(/ \(.*/, "")} (${q.counts[o.value]})`;
-    $("jobs").replaceChildren(...jobs.map((j) => {
+    if (!dropdownOpen($("queue-filter"))) for (const o of $("queue-filter").options) o.textContent = `${o.textContent.replace(/ \(.*/, "")} (${q.counts[o.value]})`;
+    const more = +listed.headers.get("X-Total") - jobs.length;
+    const rows = jobs.map((j) => [j, j === firstQueued && !search, state.parallel]); // the first match may be far down the line
+    if (!jobs.length) rows.push(search ? `No jobs match “${search}”` : QUEUE_EMPTY[show]);
+    if (more > 0) rows.push(`and ${more} more; Copy lists them all`);
+    syncRows($("jobs"), rows, (j, first, parallel) => {
       const sizes = j.state === "done"
         ? `${fmtSize(j.size_in)} → ${fmtSize(j.size_out)}${j.estimate ? ` (est. ${fmtSize(j.estimate)})` : ""}`
         : fmtSize(j.size_in);
@@ -1048,6 +1131,7 @@ async function refreshJobs() {
         : j.phase === "measuring" ? `measuring quality, step ${j.step || 1}`
         : j.phase === "estimating" ? "estimating size"
         : j.phase === "verifying" ? "checking the output decodes"
+        : j.phase === "replacing" ? "replacing the original"
         : `${Math.round(j.progress * 100)}%${j.speed ? ` · ${j.speed.toFixed(1)}x` : ""}${j.eta != null ? ` · ${fmtLeft(j.eta)} left` : ""}`;
       const shown = !j.paused ? status : encoding ? `paused at ${Math.round(j.progress * 100)}%` : `${status} · pauses when encoding starts`;
       return el("li", { className: j.state },
@@ -1058,16 +1142,13 @@ async function refreshJobs() {
           el("span", { textContent: `${js.encoder} ${q}${js.max_height ? ` ${js.max_height}p` : ""}${js.anime ? " animation" : ""}${Array.isArray(js.crop) ? ` cropped ${js.crop[0]}×${js.crop[1]}` : js.crop ? " crop" : ""} · ${sizes}${j.original_deleted ? (j.trashed_until ? ` · original in trash until ${new Date(j.trashed_until * 1000).toLocaleDateString()}` : " · original deleted") : ""}${j.relinked?.length ? `, ${j.relinked.length} link${j.relinked.length > 1 ? "s" : ""} moved to the encode` : ""}`, title: j.relinked?.join("\n") || "" }),
           j.state === "failed" ? el("button", { textContent: "Retry", onclick: () => retry(j.id) }) : "",
           j.trashed_until ? el("button", { textContent: "Restore", title: "Put the original back from the trash; the encode keeps its -encoded name", onclick: () => restore(j.id) }) : "",
-          j.state === "queued" && j !== firstQueued ? el("button", { textContent: "Top", title: "Start this one next", onclick: () => moveToTop(j.id) }) : "",
+          j.state === "queued" && !first ? el("button", { textContent: "Top", title: "Start this one next", onclick: () => moveToTop(j.id) }) : "",
           j.state === "queued" ? el("button", { textContent: "Hold", title: "Skip this one until you release it; the next job starts instead", onclick: () => toggleJob(j.id, "hold", true) }) : "",
           j.state === "held" ? el("button", { textContent: "Release", title: "Put it back in line, in the same place", onclick: () => toggleJob(j.id, "hold", false) }) : "",
-          j.state === "running" && j.phase !== "verifying" ? el("button", { textContent: j.paused ? "Resume" : "Pause", title: j.paused ? "Carry on from the same frame" : `Freeze this encode where it is; ${state.parallel > 1 ? "it keeps its encode slot" : "nothing else runs"} while it's paused`, onclick: () => toggleJob(j.id, "pause", !j.paused) }) : "",
-          el("button", { textContent: active ? "Cancel" : "Dismiss", onclick: () => api(`/api/jobs/${j.id}`, { method: "DELETE" }).then(refreshJobs) })),
+          j.state === "running" && !["verifying", "replacing"].includes(j.phase) ? el("button", { textContent: j.paused ? "Resume" : "Pause", title: j.paused ? "Carry on from the same frame" : `Freeze this encode where it is; ${parallel > 1 ? "it keeps its encode slot" : "nothing else runs"} while it's paused`, onclick: () => toggleJob(j.id, "pause", !j.paused) }) : "",
+          j.state === "running" && j.phase === "replacing" ? "" : el("button", { textContent: active ? "Cancel" : "Dismiss", onclick: () => removeJob(j.id) })),
         j.error ? el("div", { className: "err", textContent: j.error, title: j.error }) : "");
-    }));
-    if (!$("jobs").children.length) $("jobs").append(el("li", { className: "muted", textContent: search ? `No jobs match “${search}”` : QUEUE_EMPTY[show] }));
-    const more = +r.headers.get("X-Total") - jobs.length;
-    if (more > 0) $("jobs").append(el("li", { className: "muted", textContent: `and ${more} more; Copy lists them all` }));
+    });
   } catch { /* server restarting; try again next tick */ }
 }
 
@@ -1129,14 +1210,18 @@ for (const id of ["queue-hold", "queue-release"]) $(id).addEventListener("click"
   refreshJobs();
 });
 $("queue-copy").addEventListener("click", async () => {
-  const jobs = await (await api(`/api/jobs?show=${$("queue-filter").value}&q=${encodeURIComponent($("queue-search").value.trim())}`)).json();
-  const text = jobs.map((j) => (j.error ? `${j.src} - ${j.error}` : j.src)).join("\n\n");
-  if (navigator.clipboard) await navigator.clipboard.writeText(text);
-  else { // plain-http LAN address: no Clipboard API there
-    const t = document.body.appendChild(el("textarea", { value: text }));
-    t.select(); document.execCommand("copy"); t.remove();
+  try {
+    const jobs = await (await api(`/api/jobs?show=${$("queue-filter").value}&q=${encodeURIComponent($("queue-search").value.trim())}`)).json();
+    const text = jobs.map((j) => (j.error ? `${j.src} - ${j.error}` : j.src)).join("\n\n");
+    if (navigator.clipboard) await navigator.clipboard.writeText(text);
+    else { // plain-http LAN address: no Clipboard API there
+      const t = document.body.appendChild(el("textarea", { value: text }));
+      t.select(); document.execCommand("copy"); t.remove();
+    }
+    toast(`Copied ${plural(jobs.length, "job")}`);
+  } catch (e) {
+    ask({ title: "Couldn't copy", text: e.message, cancel: false });
   }
-  toast(`Copied ${plural(jobs.length, "job")}`);
 });
 $("queue-pause").addEventListener("click", async () => {
   try {
@@ -1210,7 +1295,7 @@ const currentZ = (frame) => state.view.z ?? fitScale(frame, natural());
 
 for (const frame of document.querySelectorAll(".frame")) {
   frame.addEventListener("wheel", (e) => {
-    if (!natural()) return;
+    if (!natural() || !e.deltaY) return; // a sideways scroll isn't a zoom
     e.preventDefault();
     const r = frame.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
     const [px, py] = imagePoint(frame, mx, my);
@@ -1310,14 +1395,14 @@ $("vmaf-target").addEventListener("input", () => {
   if ($("vmaf-target").valueAsNumber !== vmafTarget()) return; // ignore half-typed or out-of-range values
   store.vmafTarget = vmafTarget();
   clearTimeout(targetDebounce);
-  targetDebounce = setTimeout(() => { if (state.info) { showRecommendation(); pollScore(); autoPick(); } }, 500);
+  targetDebounce = setTimeout(() => { if (state.info) { autoPick(); showRecommendation(); pollScore(); } }, 500);
 });
 for (const id of ["preset", "max-height", "content"]) $(id).addEventListener("input", autoPick);
 $("vmaf-rule").value = ["both", "average", "worst"].includes(store.vmafRule) ? store.vmafRule : "both";
 $("vmaf-gap").value = store.vmafGap || GAP_DEFAULT;
 $("vmaf-gap-none").checked = store.vmafGapNone === "1";
 showRule();
-const onRuleChange = () => { showRule(); if (state.info) { showRecommendation(); pollScore(); autoPick(); } };
+const onRuleChange = () => { showRule(); if (state.info) { autoPick(); showRecommendation(); pollScore(); } };
 $("vmaf-rule").addEventListener("change", () => { store.vmafRule = $("vmaf-rule").value; onRuleChange(); });
 $("vmaf-gap-none").addEventListener("change", () => { store.vmafGapNone = $("vmaf-gap-none").checked ? "1" : ""; onRuleChange(); });
 let gapDebounce;
@@ -1366,7 +1451,7 @@ $("hdr-mode").value = ["keep", "ask", "sdr"].includes(store.hdrMode) ? store.hdr
 // a new answer changes the stills, the estimate, the score and what Auto picks, for the open video at once
 const onHdrChange = () => {
   showHdrMode();
-  if (state.info?.hdr && state.t != null) { selectShot(state.t); showRecommendation(); pollEstimate(); pollScore(); autoPick(); }
+  if (state.info?.hdr && state.t != null) { selectShot(state.t); autoPick(); showRecommendation(); pollEstimate(); pollScore(); }
 };
 $("hdr-mode").addEventListener("change", () => { store.hdrMode = $("hdr-mode").value; onHdrChange(); });
 $("hdr-choice").addEventListener("change", onHdrChange);
@@ -1517,7 +1602,8 @@ async function removeWatch(w) {
   refreshWatches();
 }
 $("library").addEventListener("change", () => { store.library = $("library").value; browse($("library").value); });
-loadCaps().then(() => $("library").value && browse($("library").value));
-refreshJobs();
-refreshScans();
-setInterval(() => { refreshJobs(); refreshScans(); }, 2000);
+loadCaps().then(() => $("library").value && browse($("library").value))
+  .catch((e) => ask({ title: "Couldn't load the page", text: `${e.message}. Reload to try again.`, cancel: false }));
+// The next refresh waits for the last one, so a slow server never gets a pile of them; a hidden tab doesn't ask at all
+const tick = () => Promise.all(document.hidden ? [] : [refreshJobs(), refreshScans()]).finally(() => setTimeout(tick, 2000));
+tick();

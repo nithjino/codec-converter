@@ -214,11 +214,11 @@ def prune_cache(now: float | None = None):
 
 def _prune_loop():
     while True:
-        try:
-            prune_cache()
-            purge_trash()
-        except OSError as e:  # a file vanished mid-scan etc.; try again next hour
-            print(f"cache prune failed: {e}", flush=True)
+        for task in (prune_cache, purge_trash):  # apart, so a preview file vanishing mid-scan never holds up the trash
+            try:
+                task()
+            except Exception as e:  # noqa: BLE001 - logged; the loop must keep running, so it's tried again next hour
+                print(f"{task.__name__} failed: {e}", flush=True)
         time.sleep(3600)
 
 
@@ -322,7 +322,7 @@ def capabilities():
             # pixels per second a Thorough check decoded on this machine; None: not measured yet
             "thorough_speed": queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
-            "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "checks", "delete_bigger",
+            "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "checks", "delete_bigger", "prefs_merge",
                          *(["tonemap"] if ff.TONEMAP else []), *(["hdr_preview"] if ff.AVIF_STILLS else [])], "max_parallel": MAX_PARALLEL}
 
 
@@ -828,8 +828,7 @@ def put_prefs(new: dict[str, str]):
     if len(new) > 100 or any(len(k) > 50 or len(v) > 2000 for k, v in new.items()):
         raise HTTPException(400, "too many or too long settings")
     with _prefs_lock:  # held for the write too: two saves must not share the tmp file
-        prefs.clear()
-        prefs.update(new)
+        prefs.update(new)  # the page sends only what changed, so a page left open can't undo another device's changes
         try:
             CACHE_ROOT.mkdir(parents=True, exist_ok=True)
             tmp = PREFS_FILE.with_suffix(".tmp")
@@ -883,7 +882,7 @@ def _load_jobs():
             try:  # deleted now, not when it reruns: it may be cancelled or skipped first and linger, hidden
                 ff.partial_path(MEDIA_ROOT / j["dst"]).unlink(missing_ok=True)
                 # cut short while checking its finished encode, original untouched: check that file, don't encode again
-                j["check_only"] = (j.get("phase") == "verifying" and (MEDIA_ROOT / j["dst"]).exists()
+                j["check_only"] = (j.get("phase") in ("verifying", "replacing") and (MEDIA_ROOT / j["dst"]).exists()
                                    and ff.file_key(MEDIA_ROOT / j["src"]) == j.get("src_key"))
             except OSError as e:  # e.g. its drive isn't mounted: never stop the app starting
                 print(f"couldn't tidy up job {j['id']}: {e}", flush=True)
@@ -931,11 +930,29 @@ def _not_utf8(name: str) -> bool:
     return False
 
 
+def _walk(d: Path):
+    """Every file and link under d as an os.DirEntry, which knows what it is without asking the drive again. Linked
+    folders are given, not entered; hidden and unreadable folders are left out."""
+    dirs: list[Path | str] = [d]
+    while dirs:
+        try:
+            with os.scandir(dirs.pop()) as it:
+                entries = [(e, e.is_dir(follow_symlinks=False)) for e in it]
+        except OSError:
+            continue
+        for e, is_dir in entries:
+            if not is_dir:
+                yield e
+            elif not e.name.startswith("."):
+                dirs.append(e.path)
+
+
 def _videos_under(p: Path, bad: list[str] | None = None):
     """Videos to encode under p; our own -encoded outputs are never re-encoded. Names that aren't UTF-8 are
     left out, and added to bad for the page to show."""
     files = [p] if p.is_file() else sorted(
-        f for f in p.rglob("*") if f.is_file() and not any(x.startswith(".") for x in f.relative_to(p).parts))
+        f for e in _walk(p) if not e.name.startswith(".")
+        and (e.is_symlink() or e.name.lower().endswith(tuple(ff.VIDEO_EXTS))) and (f := Path(e.path)).is_file())
     found = []
     for f in files:
         if f.is_symlink():  # the real file is the one to encode and delete; links to it move to the encode after
@@ -972,35 +989,42 @@ def add_jobs(req: JobRequest):
     walked = {p: _videos_under(safe_path(p), bad_names) for p in req.paths}
     with _jobs_cv:
         active = {j["src"] for j in jobs if j["state"] in WAITING}
-        for p in req.paths:
-            for f in walked[p]:
-                src = rel(f)
-                if src in active:
-                    continue
-                dst = out / rel(encoded_path(f)) if out else encoded_path(f)
-                if dst.exists():  # the worker would only skip it; leave it out instead of filling the queue
-                    already_encoded += 1
-                    continue
-                # None: the worker asks the local model, which needs the file probed first
-                anime = ff.looks_like_anime(src) or (None if detector.ready() else False)
-                s = {**settings, "anime": anime if req.anime is None else req.anime}
-                est = _estimates.get((ff.file_key(f), ff.settings_key(s)))
-                job = {"id": next(_ids), "src": src, "dst": rel(dst),
-                       "settings": s, "state": "queued", "progress": 0.0, "error": None,
-                       "size_in": f.stat().st_size, "size_out": None, "estimate": None,
-                       # filled in later by Auto; created now so a job never gains keys while being serialised
-                       "phase": None, "step": 0, "vmaf": None,
-                       "delete_original": req.delete_original, "delete_bad_output": req.delete_bad_output,
-                       "thorough_check": req.thorough_check, "delete_bigger": req.delete_bigger,
-                       "src_key": None,  # the source's size and time when its encode starts
-                       "original_deleted": False, "relinked": [],
-                       "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
-                       "paused": False, "speed": None, "eta": None}
-                if est and est["samples"]:
-                    job["estimate"] = ff.estimate(list(est["samples"].values()),
-                                                  _probe_cache[ff.file_key(f)], s["audio"])["total"]
+    new = []  # built without the lock too: each file is looked up on its drive
+    for p in req.paths:
+        for f in walked[p]:
+            src = rel(f)
+            if src in active:
+                continue
+            dst = out / rel(encoded_path(f)) if out else encoded_path(f)
+            if dst.exists():  # the worker would only skip it; leave it out instead of filling the queue
+                already_encoded += 1
+                continue
+            # None: the worker asks the local model, which needs the file probed first
+            anime = ff.looks_like_anime(src) or (None if detector.ready() else False)
+            s = {**settings, "anime": anime if req.anime is None else req.anime}
+            est = _estimates.get((ff.file_key(f), ff.settings_key(s)))
+            job = {"id": None, "src": src, "dst": rel(dst),  # id: given when it joins the queue
+                   "settings": s, "state": "queued", "progress": 0.0, "error": None,
+                   "size_in": f.stat().st_size, "size_out": None, "estimate": None,
+                   # filled in later by Auto; created now so a job never gains keys while being serialised
+                   "phase": None, "step": 0, "vmaf": None,
+                   "delete_original": req.delete_original, "delete_bad_output": req.delete_bad_output,
+                   "thorough_check": req.thorough_check, "delete_bigger": req.delete_bigger,
+                   "src_key": None,  # the source's size and time when its encode starts
+                   "original_deleted": False, "relinked": [],
+                   "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
+                   "paused": False, "speed": None, "eta": None}
+            if est and est["samples"]:
+                job["estimate"] = ff.estimate(list(est["samples"].values()),
+                                              _probe_cache[ff.file_key(f)], s["audio"])["total"]
+            active.add(src)
+            new.append(job)
+    with _jobs_cv:
+        active = {j["src"] for j in jobs if j["state"] in WAITING}  # again: another request may have queued some meanwhile
+        for job in new:
+            if job["src"] not in active:
+                job["id"] = next(_ids)
                 jobs.append(job)
-                active.add(src)
                 added.append(job["id"])
         _jobs_cv.notify_all()
     _save_jobs()
@@ -1042,21 +1066,27 @@ def _requeue(job):
     """A failed job back in line, at the back like a re-add. An Auto quality it already measured is kept."""
     job.update(state="queued", progress=0.0, error=None, size_out=None, phase=None, step=0,
                original_deleted=False, paused=False, speed=None, eta=None)
-    jobs.remove(job)
     jobs.append(job)
 
 
 @app.post("/api/jobs/retry-failed")
 def retry_failed():
     """Queue every failed job again, except ones whose file is gone or already waiting in the queue."""
-    retried = missing = 0
+    missing = 0
     with _jobs_cv:
+        active = {j["src"] for j in jobs if j["state"] in WAITING}
+        again = []
         for job in [j for j in jobs if j["state"] == "failed"]:
             if not (MEDIA_ROOT / job["src"]).exists():
                 missing += 1
-            elif not any(j["src"] == job["src"] and j["state"] in WAITING for j in jobs):
-                _requeue(job)
-                retried += 1
+            elif job["src"] not in active:
+                active.add(job["src"])
+                again.append(job)
+        ids = {j["id"] for j in again}
+        jobs[:] = [j for j in jobs if j["id"] not in ids]  # all at once: removing them one by one takes seconds
+        for job in again:
+            _requeue(job)
+        retried = len(again)
         _jobs_cv.notify_all()
     _save_jobs()
     return {"retried": retried, "missing": missing}
@@ -1070,6 +1100,7 @@ def retry_job(job_id: int):
             raise HTTPException(409, "only a failed job can be retried")
         if any(j["src"] == job["src"] and j["state"] in WAITING for j in jobs):
             raise HTTPException(409, "this file is already in the queue")
+        jobs.remove(job)
         _requeue(job)
         _jobs_cv.notify_all()
     _save_jobs()
@@ -1143,7 +1174,7 @@ def pause_job(job_id: int, req: Toggle):
     measures or the size is estimated, the encode is frozen as soon as it starts."""
     with _jobs_cv:
         job = _job(job_id)
-        if job["state"] != "running" or job.get("phase") == "verifying":
+        if job["state"] != "running" or job.get("phase") in ("verifying", "replacing"):
             raise HTTPException(409, "only a running encode can be paused")
         job["paused"] = req.on
         if p := _procs.get(job_id):
@@ -1172,6 +1203,8 @@ def cancel_job(job_id: int):
         if job["state"] in ("queued", "held"):
             job["state"] = "cancelled"
         elif job["state"] == "running":
+            if job.get("phase") == "replacing":
+                raise HTTPException(409, "too late to cancel: the original is being replaced")
             job["state"] = "cancelled"
             if p := _procs.get(job_id):
                 p.kill()
@@ -1242,6 +1275,8 @@ def purge_trash(now: float | None = None):
             continue
         _tidy(p.parent)
         with _jobs_cv:
+            if t not in trash:  # restored meanwhile
+                continue
             trash.remove(t)
             if job := next((j for j in jobs if j["id"] == t["job_id"] and j["src"] == t["src"]), None):
                 job["trashed_until"] = None
@@ -1369,9 +1404,14 @@ def _auto_quality(job, src, info):
     Skips the job when that would barely shrink the file."""
     s, t = job["settings"], job["settings"]["auto_target"]
     job["phase"] = "measuring"
+    folder = os.path.dirname(job["src"])
+    with _jobs_cv:  # files in one folder mostly end up near the same quality: start from the last one measured
+        near = next((j["settings"]["quality"] for j in reversed(jobs)
+                     if j["settings"].get("auto_target") == t and j["settings"]["encoder"] == s["encoder"]
+                     and j["settings"]["quality"] is not None and os.path.dirname(j["src"]) == folder), None)
     r = ff.tune(src, info, s, CACHE_ROOT / ff.file_key(src), t,
                 keep_going=lambda: job["state"] != "cancelled", on_step=lambda n: job.__setitem__("step", n),
-                rule=s.get("auto_rule", "both"), gap=s.get("auto_gap"))  # jobs queued before rules have none
+                rule=s.get("auto_rule", "both"), gap=s.get("auto_gap"), first=near)  # jobs queued before rules have none
     if r["quality"] is None:
         job["state"] = "skipped"
         job["error"] = f"no {s['encoder']} quality setting reaches VMAF {t:g} on this file"
@@ -1461,13 +1501,10 @@ def _symlinks_to(targets: set[Path]) -> list[tuple[Path, Path]]:
     links. shortcut: walks every library each time an original is deleted; index the links if that gets slow."""
     found = []
     for n in libraries():
-        for root, dirs, files in os.walk(MEDIA_ROOT / n):  # linked folders are listed, not entered
-            dirs[:] = [d for d in dirs if not d.startswith(".")]  # skips the trash folder too
-            for name in dirs + files:
-                p = Path(root, name)
-                with suppress(OSError, RuntimeError):  # a broken or looping link
-                    if p.is_symlink() and (t := p.resolve()) in targets:
-                        found.append((p, t))
+        for e in _walk(MEDIA_ROOT / n):  # skips the trash folder too
+            with suppress(OSError, RuntimeError):  # a broken or looping link
+                if e.is_symlink() and (t := (p := Path(e.path)).resolve()) in targets:
+                    found.append((p, t))
     return found
 
 
@@ -1648,7 +1685,8 @@ def _worker():
                 job["error"] = "output already exists"
                 continue
             src = MEDIA_ROOT / job["src"]
-            job["src_key"] = ff.file_key(src)  # before the probe: a change after this keeps the original
+            if not resume:  # a resumed check keeps the key of the file it encoded
+                job["src_key"] = ff.file_key(src)  # before the probe: a change after this keeps the original
             info = ff.probe(src)
             if info["tagged"]:  # our own encode under the original's name
                 job["state"] = "skipped"
@@ -1695,6 +1733,8 @@ def _worker():
                         w, h = ff.out_size(job["settings"], info)
                         queue_state["thorough_speed"] = round(
                             info["duration"] * (info["fps"] or 24) * w * h / max(1.0, time.monotonic() - started))
+                except ff.ToolBroken:  # says nothing about the encode: the queue pauses and this check runs again
+                    raise
                 except Exception as e:  # noqa: BLE001 - a timeout counts as failing the check too
                     return e
                 return None
@@ -1709,6 +1749,8 @@ def _worker():
             with _jobs_cv:
                 if job["state"] == "cancelled":  # cancelled while checking: keep the output and the original
                     continue
+                if not bad and job.get("delete_original"):
+                    job["phase"] = "replacing"  # from here Cancel is refused: it could no longer keep the original
             if isinstance(bad, Bigger):  # never replaces its original, whatever the job asked
                 if job.get("delete_bigger", True):
                     dst.unlink(missing_ok=True)
@@ -1729,7 +1771,8 @@ def _worker():
         except ff.ToolBroken as e:  # every job would fail the same way: stop the queue, keep this job in line
             with _jobs_cv:
                 if job["state"] != "cancelled":
-                    job["state"] = "queued"
+                    # finished encode, unfinished check: check it again instead of skipping it as "already exists"
+                    job.update(state="queued", check_only=job.get("phase") == "verifying")
                 queue_state.update(paused=True, reason=str(e))
             _notify("Queue paused", f"{e}\nRebuild or restart the container, then click Resume all.")
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the queue; the error is on the job

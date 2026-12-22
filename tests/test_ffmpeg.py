@@ -136,6 +136,7 @@ def test_hdr_args_keep_10bit_and_colour():
     assert a[a.index("-enc_time_base") + 1] == "demux"  # else files stating half their real frame rate lose frames
     v = ff.video_args({"encoder": "hevc_vaapi", "quality": 24}, HDR_INFO)
     assert v[v.index("-vf") + 1] == "format=p010|vaapi,hwupload,scale_vaapi=w=3840:h=2160:format=p010" and "CQP" in v
+    assert "-noautoscale" in v  # else a picture size that changes mid-file fails the encode
     h = ff.video_args({"encoder": "h264_vaapi", "quality": 24}, HDR_INFO)  # 8-bit only encoder
     assert h[h.index("-vf") + 1].endswith("format=nv12") and "-color_trc" not in h
     assert ff.video_args({"encoder": "hevc_vaapi", "quality": 24}, {**HDR_INFO, "dv_profile": 8})  # has an HDR10 base
@@ -428,6 +429,24 @@ def test_tune_finds_smallest_passing_quality(clip, tmp_path, monkeypatch):
     # a downscale is scored at source size, like a player shows it, and scores lower
     small = ff.score(path, info, {**chosen, "max_height": 480}, tmp_path)
     assert small["vmaf"] < r["vmaf"] and sum(small["bytes"]) < sum(r["bytes"])
+
+
+def test_cancelled_score_carries_on(tmp_path, monkeypatch):
+    """Two pages measuring different files cancel each other on every poll: each run must still get one clip further."""
+    info = {"duration": 100, "width": 640, "height": 480, "hdr": False}
+    encoded = []
+    monkeypatch.setattr(ff, "_clip_cmd", lambda *_a: [])
+    monkeypatch.setattr(ff, "_atomic_ffmpeg", lambda out, *_a: (encoded.append(out.name), out.write_bytes(b"x" * len(encoded))))
+    monkeypatch.setattr(ff, "vmaf", lambda *_a: 90.0 + len(encoded))
+    s = {"encoder": "libx264", "quality": 28}
+    for n in range(1, ff.TUNE_CLIPS):
+        with pytest.raises(ff.Cancelled):
+            ff.score("src", info, s, tmp_path, keep_going=lambda n=n: len(encoded) < n)
+        assert len(encoded) == n
+    r = ff.score("src", info, s, tmp_path)
+    assert len(encoded) == len(set(encoded)) == ff.TUNE_CLIPS  # no clip measured twice
+    assert (r["vmaf"], r["worst"], r["bytes"]) == (93.0, 91.0, [1, 2, 3, 4, 5])
+    assert not list(tmp_path.rglob("*.mkv"))
 
 
 def test_seeks_land_on_the_asked_frame(tmp_path):
@@ -1362,6 +1381,20 @@ def test_login_required(clip, tmp_path, monkeypatch):
         assert c.get("/api/jobs").status_code == 401  # token revoked server-side, not just the cookie
 
 
+def test_api_prefs_merge(clip, tmp_path, monkeypatch):
+    _media(clip, tmp_path, monkeypatch)
+    import app.main
+    main = importlib.reload(app.main)
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        _login(c)
+        assert "prefs_merge" in c.get("/api/capabilities").json()["features"]
+        c.put("/api/prefs", json={"deleteOriginal": "1", "compare": "slider"})
+        c.put("/api/prefs", json={"deleteOriginal": ""})
+        assert c.put("/api/prefs", json={"compare": "stacked"}).status_code == 200  # a page left open, unaware of the change
+        assert main.prefs == json.loads(main.PREFS_FILE.read_text()) == {"deleteOriginal": "", "compare": "stacked"}
+
+
 def test_login_brute_force_brake(clip, tmp_path, monkeypatch):
     _media(clip, tmp_path, monkeypatch)
     import app.main
@@ -1649,6 +1682,12 @@ def test_api_retry_failed(clip, tmp_path, monkeypatch):
         assert c.post("/api/jobs/retry-failed").json() == {"retried": 1, "missing": 0}
         assert [j["state"] for j in c.get("/api/jobs").json()] == ["queued"]
         assert c.post("/api/jobs/retry-failed").json() == {"retried": 0, "missing": 0}  # nothing failed now
+        kept, ep1 = main.jobs[:], "Show/S01/ep1.mkv"
+        main.jobs[:] = [{"id": 1, "src": ep1, "state": "failed"}, {"id": 2, "src": ep1, "state": "failed"},
+                        {"id": 3, "src": "other.mkv", "state": "queued"}]
+        assert c.post("/api/jobs/retry-failed").json() == {"retried": 1, "missing": 0}  # a file that failed twice: once
+        assert [(j["id"], j["state"]) for j in main.jobs] == [(2, "failed"), (3, "queued"), (1, "queued")]
+        main.jobs[:] = kept
         c.post("/api/queue", json={"paused": False})
         _poll(lambda: c.get("/api/jobs").json(), lambda js: js[-1]["state"] == "failed")
         (root / "Show" / "S01" / "ep1.mkv").unlink()
@@ -1919,6 +1958,24 @@ def test_check_output_passes_a_late_start_and_packets_without_pictures(tmp_path)
     assert ff.probe(late)["start"] == 0.005
 
 
+def test_timing_passes_frames_closer_than_the_output_clock(tmp_path):
+    # frames 10-12 come 1 and 2 microseconds after frame 9: an MKV's millisecond clock shows all four at one time
+    src, out = tmp_path / "close.mp4", tmp_path / "close.out.mkv"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 2, "-vf",
+            "settb=1/1000000,setpts='if(between(N,10,12),360000+N-9,N*40000)'", "-fps_mode", "passthrough",
+            "-enc_time_base", "1:1000000", "-c:v", "libx264", "-bf", 0, "-video_track_timescale", 1000000, src)
+    s = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": None}
+    info = ff.probe(src)
+    ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+    ff.check_timing(src, info, out)
+    # frames given one time that the source shows apart still fail
+    bad = tmp_path / "bad.mkv"
+    _ffmpeg("-i", src, "-vf", "setpts='if(eq(N,30),PREV_OUTPTS,PTS)'", "-fps_mode", "passthrough",
+            "-enc_time_base", "1:1000000", "-c:v", "libx264", "-bf", 0, bad)
+    with pytest.raises(RuntimeError):
+        ff.check_timing(src, info, bad)
+
+
 def test_verify_fails_a_keyframe_players_cant_start_from(tmp_path):
     # open GOP: the keyframes between the forced IDRs are recovery points that need the frames before them
     og = tmp_path / "og.mkv"
@@ -2008,3 +2065,187 @@ def test_original_changed_during_encode_is_kept(clip, tmp_path, monkeypatch):
         assert src.exists()
         assert c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264", "tonemap": True}).status_code == (
             200 if ff.TONEMAP else 400)
+
+
+# ---------- backend review fixes ----------
+
+def _fake_scores(monkeypatch, score):
+    """Make ff.score cheap: score(quality, clip number) instead of an encode and VMAF. Returns the clips it scored."""
+    done = []
+    monkeypatch.setattr(ff, "_clip_cmd", lambda _src, _info, start, _secs, settings, _out: [settings["quality"], start])
+    monkeypatch.setattr(ff, "_atomic_ffmpeg", lambda out, args, _what: (done.append(args), out.write_bytes(b"x")))
+    monkeypatch.setattr(ff, "vmaf", lambda *_a: score(done[-1][0], int(done[-1][1] // 20)))
+    return done
+
+
+FAKE_INFO = {"duration": 100, "width": 640, "height": 480, "hdr": False, "audio_bytes": 0, "audio": []}
+
+
+def test_tune_from_a_nearby_quality_finds_the_same_answer(tmp_path, monkeypatch):
+    done = _fake_scores(monkeypatch, lambda q, _i: 96.0 if q <= limit else 90.0)
+    tries = {}
+    for limit in (-1, 0, 7, 24, 50, 51):  # -1: nothing passes
+        for first in (None, 0, 22, 25, 51, 999):  # 999: not one of this encoder's qualities
+            r = ff.tune("src", FAKE_INFO, {"encoder": "libx264"}, tmp_path / f"{limit}_{first}", first=first)
+            assert r["quality"] == (None if limit < 0 else limit), (limit, first)
+            tries[limit, first] = len(r["tried"])
+    assert tries[24, 25] == 2 and tries[24, 22] == 4 and max(tries.values()) <= 12
+    assert done
+
+
+def test_tune_stops_a_quality_once_a_clip_rules_it_out(tmp_path, monkeypatch):
+    # clip 3 is the hard one: it falls under the floor (93) first, while the others still pass
+    done = _fake_scores(monkeypatch, lambda q, i: 97.0 - (q > 20) * (i == 3) * 10)
+    r = ff.tune("src", FAKE_INFO, {"encoder": "libx264"}, tmp_path, first=22)
+    assert r["quality"] == 20 and r["worst"] == 97.0 and len(r["bytes"]) == ff.TUNE_CLIPS
+    clips = {q: [int(start // 20) for quality, start in done if quality == q] for q, _ in done}
+    assert clips[22] == [0, 1, 2, 3]  # stopped there
+    assert clips[21] == [3]  # the clip that failed last time goes first
+    assert len(clips[20]) == ff.TUNE_CLIPS
+    # the average alone can rule a quality out too
+    monkeypatch.setattr(ff, "vmaf", lambda *_a: 60.0)
+    r = ff.score("src", FAKE_INFO, {"encoder": "libx264", "quality": 40}, tmp_path,
+                 can_pass=lambda r: ff.passes(r, 95, "average"))
+    assert len(r["bytes"]) == 1
+
+
+@pytest.mark.parametrize("ext,seconds", [("mkv", 5), ("mp4", 5), ("mkv", 220)])  # 220 s: verify samples it
+def test_encode_keeps_cover_art(tmp_path, ext, seconds):
+    cover, plain, src, out = tmp_path / "cover.png", tmp_path / "plain.mkv", tmp_path / f"src.{ext}", tmp_path / "out.mkv"
+    _ffmpeg("-f", "lavfi", "-i", "color=red:size=60x90", "-frames:v", 1, cover)
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x120:rate=5", "-f", "lavfi", "-i", "sine", "-t", seconds,
+            "-c:v", "libx264", "-c:a", "aac", plain)
+    if ext == "mkv":
+        font = tmp_path / "a.ttf"
+        font.write_bytes(b"font")
+        _ffmpeg("-i", plain, "-c", "copy", "-attach", font, "-metadata:s:t:0", "mimetype=font/ttf",
+                "-attach", cover, "-metadata:s:t:1", "mimetype=image/png", "-metadata:s:t:1", "filename=small_cover.png", src)
+    else:
+        _ffmpeg("-i", plain, "-i", cover, "-map", 0, "-map", 1, "-c", "copy", "-disposition:v:1", "attached_pic", src)
+    s = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": None}
+    info = ff.probe(src)
+    assert len(info["covers"]) == 1 and info["attachments"] == (ext == "mkv")
+    ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+    ff.verify(out, info["duration"], keys=ff.check_output(src, info, out, s))
+    got = ff.probe(out)
+    assert [c["name"] for c in got["covers"]] == ["small_cover.png" if ext == "mkv" else "cover.png"]
+    assert got["attachments"] == info["attachments"]
+    (tmp_path / "x").mkdir()
+    assert ff.save_covers(out, got, tmp_path / "x")[0].read_bytes() == cover.read_bytes()
+    ff.encode(src, out, s, {**info, "covers": []}, lambda f: None, lambda p: None)
+    with pytest.raises(RuntimeError, match="attachment"):  # a lost cover is reported
+        ff.check_output(src, info, out, s)
+
+
+def test_copied_bluray_pcm_becomes_flac(tmp_path):
+    src, out = tmp_path / "a.m2ts", tmp_path / "out.mkv"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25", "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3", "-t", 2,
+            "-map", 0, "-map", 1, "-map", 1, "-c:v", "libx264", "-c:a:0", "ac3", "-c:a:1", "pcm_bluray", "-sample_fmt:a:1", "s32",
+            "-ac", 2, src)
+    s, info = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": {"mode": "copy"}}, ff.probe(src)
+    ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+    assert [a["codec"] for a in ff.probe(out)["audio"]] == ["ac3", "flac"]
+    def samples(p):
+        return ff.run(["ffmpeg", "-v", "error", "-i", str(p), "-map", "0:a:1", "-c:a", "pcm_s32le", "-f", "md5", "-"]).stdout
+    assert samples(src) == samples(out) != ""
+
+
+def test_videos_under_skips_hidden_and_follows_file_links(tmp_path, monkeypatch):
+    import app.main
+    monkeypatch.setenv("MEDIA_ROOT", str(tmp_path))
+    monkeypatch.setenv("LIBRARIES", "")
+    main = importlib.reload(app.main)
+    d = tmp_path / "Lib"
+    for f in ("b/2.MKV", "b c/1.mp4", ".hidden/x.mkv", "b/.y.mkv", "b/notes.txt", "a-encoded.mkv"):
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_bytes(b"x")
+    (d / "a-link").symlink_to(d / "b c" / "1.mp4")  # no video ending of its own
+    (d / "loop.mkv").symlink_to(d / "loop.mkv")
+    (d / "gone.mkv").symlink_to(d / "nothing.mkv")
+    (d / "dir").symlink_to(d / "b")
+    assert main._videos_under(d) == [d / "b c" / "1.mp4", d / "b" / "2.MKV"]
+    assert main._symlinks_to({d / "b c" / "1.mp4"}) == [(d / "a-link", d / "b c" / "1.mp4")]
+
+
+def test_a_restored_file_never_stops_the_trash_cleanup(tmp_path, monkeypatch):
+    import app.main
+    monkeypatch.setenv("MEDIA_ROOT", str(tmp_path))
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path / "cache"))
+    main = importlib.reload(app.main)
+    kept = tmp_path / main.TRASH_DIR / "1-1" / "x.mkv"
+    kept.parent.mkdir(parents=True)
+    main.trash[:] = [{"job_id": 1, "src": "x.mkv", "path": main.rel(kept), "until": 0}]
+    monkeypatch.setattr(main, "_tidy", lambda _d: main.trash.clear())  # Restore takes the entry out mid-purge
+    main.purge_trash()
+    # and a failed prune still lets the trash be purged
+    ran = []
+    def stop(_s):
+        raise KeyboardInterrupt
+    def prune_cache():
+        raise FileNotFoundError("vanished")
+    monkeypatch.setattr(main, "prune_cache", prune_cache)
+    monkeypatch.setattr(main, "purge_trash", lambda: ran.append(1))
+    monkeypatch.setattr(main.time, "sleep", stop)
+    with pytest.raises(KeyboardInterrupt):
+        main._prune_loop()
+    assert ran == [1]
+
+
+def _checking_job(root, cache, **extra):
+    """A finished encode whose check a restart cut short, saved the way a killed container leaves it."""
+    src, dst = root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep1-encoded.mkv"
+    settings = {"encoder": "libx264", "quality": 30, "preset": "veryfast", "max_height": 480,
+                "audio": {"mode": "copy", "kbps": 128}}
+    ff.encode(src, dst, settings, ff.probe(src), on_progress=lambda *a: None, set_proc=lambda p: None)
+    cache.mkdir()
+    job = {"id": 1, "src": "Show/S01/ep1.mkv", "dst": "Show/S01/ep1-encoded.mkv", "settings": settings,
+           "state": "running", "phase": "verifying", "src_key": ff.file_key(src), "progress": 1.0, "error": None,
+           "size_in": src.stat().st_size, "size_out": None, "estimate": None, "original_deleted": False,
+           "delete_original": True, "delete_bad_output": True, **extra}
+    (cache / "jobs.json").write_text(json.dumps([job]))
+    (cache / "queue.json").write_text(json.dumps({"paused": True}))
+    return src, dst
+
+
+def test_a_source_replaced_before_a_resumed_check_is_kept(clip, tmp_path, monkeypatch):
+    root = _media(clip, tmp_path, monkeypatch)
+    src, dst = _checking_job(root, tmp_path / "cache")
+    import app.main
+    main = importlib.reload(app.main)
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        _login(c)
+        os.utime(src, (1, 1))  # same pictures, so the check passes, but another file
+        c.post("/api/queue", json={"paused": False})
+        j = _poll(lambda: c.get("/api/jobs").json()[0], lambda j: j["state"] not in ("queued", "running"))
+        assert j["state"] == "done" and "changed while it was being encoded" in j["error"]
+        assert src.exists() and dst.exists() and not j["original_deleted"]
+
+
+def test_ffmpeg_breaking_mid_check_keeps_the_encode_and_late_cancel_is_refused(clip, tmp_path, monkeypatch):
+    root = _media(clip, tmp_path, monkeypatch)
+    src, dst = _checking_job(root, tmp_path / "cache", phase="replacing")  # restarted even later: checked again too
+    import app.main
+    main = importlib.reload(app.main)
+    from fastapi.testclient import TestClient
+    real = ff.check_output
+    def broken(*_a):
+        raise ff.ToolBroken("ffmpeg can't start: symbol lookup error")
+    monkeypatch.setattr(ff, "check_output", broken)
+    replacing, go = threading.Event(), threading.Event()
+    links = main._symlinks_to
+    monkeypatch.setattr(main, "_symlinks_to", lambda t: (replacing.set(), go.wait(30), links(t))[2])
+    with TestClient(main.app) as c:
+        _login(c)
+        c.post("/api/queue", json={"paused": False})
+        q = _poll(lambda: c.get("/api/queue").json(), lambda q: q["paused"] and q["reason"])
+        assert "symbol lookup error" in q["reason"]
+        assert c.get("/api/jobs").json()[0]["state"] == "queued" and dst.exists() and src.exists()
+        monkeypatch.setattr(ff, "check_output", real)
+        c.post("/api/queue", json={"paused": False})
+        assert replacing.wait(60)
+        assert c.delete("/api/jobs/1").status_code == 409  # the original is about to go
+        assert c.post("/api/jobs/1/pause", json={"on": True}).status_code == 409
+        go.set()
+        j = _poll(lambda: c.get("/api/jobs").json()[0], lambda j: j["state"] not in ("queued", "running"))
+        assert (j["state"], j["error"], j["original_deleted"]) == ("done", None, True) and dst.exists()
