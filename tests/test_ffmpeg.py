@@ -2207,6 +2207,28 @@ def _checking_job(root, cache, **extra):
     return src, dst
 
 
+def test_an_avi_longer_than_its_header_says_is_checked_and_replaced(clip, tmp_path, monkeypatch):
+    root = _media(clip, tmp_path, monkeypatch)
+    src = root / "Movies" / "short.avi"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 24, "-c:v", "mpeg4", "-q:v", 2, src)
+    data = bytearray(src.read_bytes())
+    for at in (data.index(b"avih") + 24, data.index(b"strh") + 40):  # the frame counts: 10 s of the 24
+        data[at:at + 4] = (250).to_bytes(4, "little")
+    src.write_bytes(data)
+    assert ff.probe(src)["duration"] == 10
+    import app.main
+    main = importlib.reload(app.main)
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        _login(c)
+        # its encode has a keyframe at 20 s, past the header's end, which is checked as after a seek
+        c.post("/api/jobs", json={"paths": ["Movies/short.avi"], "encoder": "libx264", "quality": 30,
+                                  "delete_original": True, "delete_bad_output": True})
+        j = _poll(lambda: c.get("/api/jobs").json()[0], lambda j: j["state"] not in ("queued", "running"))
+        assert (j["state"], j["error"], j["original_deleted"]) == ("done", None, True)
+        assert ff.probe(root / j["dst"])["duration"] == 24
+
+
 def test_a_source_replaced_before_a_resumed_check_is_kept(clip, tmp_path, monkeypatch):
     root = _media(clip, tmp_path, monkeypatch)
     src, dst = _checking_job(root, tmp_path / "cache")

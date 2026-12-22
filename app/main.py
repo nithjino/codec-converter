@@ -1547,7 +1547,8 @@ def _delete_original(job, src, dst, info):
             raise RuntimeError("it changed while it was being encoded, so the encode may be of the old file")
         got = ff.probe(dst)["duration"]
         hard = []
-        if abs(got - info["duration"]) > max(2.0, 0.01 * info["duration"]):
+        # only shorter is a loss: a longer one means the source's header understated it, and its frames are matched
+        if info["duration"] - got > max(2.0, 0.01 * info["duration"]):
             raise RuntimeError(f"output runs {got:.0f} s, source {info['duration']:.0f} s")
         if (n := src.stat().st_nlink - 1) > 0:
             hard = _other_links(src)
@@ -1727,7 +1728,8 @@ def _worker():
                 try:
                     keys = ff.check_output(src, info, dst, job["settings"])
                     started = time.monotonic()
-                    ff.verify(dst, info["duration"], job.get("thorough_check", False), keys)
+                    # the output's own length: an AVI's header can state less than the file holds
+                    ff.verify(dst, ff.quick_info(dst)["duration"], job.get("thorough_check", False), keys)
                     # this machine's real speed, for the page's time estimate; a short clip mostly times start-ups
                     if job.get("thorough_check") and info["duration"] >= 300:
                         w, h = ff.out_size(job["settings"], info)
