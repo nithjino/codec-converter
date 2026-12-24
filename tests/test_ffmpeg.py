@@ -923,6 +923,7 @@ def test_parallel_jobs_and_compressed_list(clip, tmp_path, monkeypatch):
     shutil.copy(root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep2.mkv")
     monkeypatch.setenv("PARALLEL_JOBS", "2")
     monkeypatch.setattr(ff, "GPU_DECODE", True)  # restored after: the test turns it off
+    monkeypatch.setattr(ff, "DEINTERLACE", False)  # and this on
     import app.main
     main = importlib.reload(app.main)
     both = threading.Barrier(2, timeout=20)  # breaks, failing the jobs, unless both encodes run at once
@@ -942,6 +943,11 @@ def test_parallel_jobs_and_compressed_list(clip, tmp_path, monkeypatch):
         assert c.post("/api/queue", json={"parallel": 1}).status_code == 200
         assert c.get("/api/queue").json()["gpu_decode"] and ff.GPU_DECODE  # on by default
         assert c.post("/api/queue", json={"gpu_decode": False}).json()["gpu_decode"] is False and not ff.GPU_DECODE
+        assert not c.get("/api/queue").json()["deinterlace"] and not ff.DEINTERLACE  # off until turned on
+        assert c.post("/api/queue", json={"deinterlace": True}).json()["deinterlace"] is True and ff.DEINTERLACE
+        ff.DEINTERLACE = False
+        main._load_totals()  # as at a restart: the choice is remembered
+        assert ff.DEINTERLACE
         busy, most = [], []
         def one_at_a_time(src, dst, *a, **k):
             busy.append(1)
@@ -1000,7 +1006,7 @@ def test_queue_pause_and_move_to_top(clip, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     with TestClient(main.app) as c:
         _login(c)
-        assert c.get("/api/queue").json() == {"paused": False, "reason": None, "parallel": 1, "gpu_decode": True, "audio_retry": None, "thorough_speed": None, "hours": "", "in_window": True,
+        assert c.get("/api/queue").json() == {"paused": False, "reason": None, "parallel": 1, "gpu_decode": True, "deinterlace": False, "audio_retry": None, "thorough_speed": None, "hours": "", "in_window": True,
                                               "left": None, "left_jobs": 0, "running_progress": None,
                                               "counts": dict.fromkeys(main.JOB_FILTERS, 0)}
         assert c.post("/api/queue", json={"paused": True}).json()["paused"]
@@ -1803,7 +1809,7 @@ def test_anime_model_imports_from_its_own_folder(clip, tmp_path, monkeypatch):
 
 def test_encode_retries_on_cpu_decode_when_filters_cant_reinit(tmp_path, monkeypatch):
     calls = []
-    def fake_cmd(src, dst, settings, info, gpu_decode=True):
+    def fake_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
         calls.append(gpu_decode)
         if gpu_decode:  # what ffmpeg says when the GPU decoder drops to the CPU under a VAAPI encoder
             return ["sh", "-c", "echo 'Error reinitializing filters!' >&2; exit 218"]
@@ -1853,6 +1859,7 @@ def test_damaged_audio_retries_with_chosen_codec(clip, tmp_path, monkeypatch):
     monkeypatch.setattr(ff, "encode", encode)
     monkeypatch.setattr(ff, "verify", verify)
     monkeypatch.setattr(ff, "check_output", lambda *a: [])  # the fake encode is one byte
+    monkeypatch.setattr(ff, "quick_info", lambda path: {"duration": 1.0})
     monkeypatch.setattr(main, "_check_size", lambda *a: None)
     from fastapi.testclient import TestClient
     with TestClient(main.app) as c:
@@ -2345,16 +2352,57 @@ def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):
     assert not src.exists() and (main.MEDIA_ROOT / saved[0]["path"]).read_bytes() == b"x"
 
 
-def test_rotated_and_interlaced_videos_are_refused(tmp_path):
+def test_rotated_and_interlaced_videos_are_refused_unless_deinterlaced(tmp_path, monkeypatch):
     def make(name, *args):
         subprocess.run(["ffmpeg", "-v", "error", *args, str(tmp_path / name)], check=True)
         return ff.probe(tmp_path / name)
     lavfi = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", "2"]
     plain = make("plain.mp4", *lavfi, "-c:v", "libx264", "-pix_fmt", "yuv420p")
     rotated = make("rotated.mp4", "-display_rotation", "90", "-i", str(tmp_path / "plain.mp4"), "-c", "copy")
-    interlaced = make("interlaced.ts", *lavfi, "-vf", "setfield=tff", "-c:v", "mpeg2video", "-flags", "+ildct+ilme")
+    mpeg2 = ["-c:v", "mpeg2video", "-q:v", "3", "-flags", "+ildct+ilme"]
+    # two moments woven into each frame, as an interlaced camera films
+    interlaced = make("interlaced.ts", *lavfi, "-vf", "scroll=h=0.02,tinterlace=interleave_top,setfield=tff", *mpeg2)
+    unflagged = make("unflagged.ts", *lavfi, "-vf", "scroll=h=0.02,tinterlace=interleave_top,setfield=prog",
+                     "-c:v", "mpeg2video", "-q:v", "3")
+    clean = make("clean.ts", *lavfi, "-vf", "setfield=tff", *mpeg2)  # flagged, but no comb lines
     s = {"encoder": "libx264", "quality": 24, "preset": "medium"}
-    assert ff.video_args(s, plain)
-    for info, why in ((rotated, "rotated"), (interlaced, "interlaced")):
+    assert ff.video_args(s, plain) and ff.video_args(s, clean)
+    for info, why in ((rotated, "rotated"), (interlaced, "interlaced"), (unflagged, "interlaced")):
         with pytest.raises(ValueError, match=why):
             ff.video_args(s, info)
+    assert ff.settings_key(s, plain) == ff.settings_key(s) != ff.settings_key(s, interlaced)
+    monkeypatch.setattr(ff, "DEINTERLACE", True)  # turned on in Settings
+    assert ff.DEINT not in str(ff.video_args(s, plain)) and ff.DEINT not in str(ff.video_args(s, clean))
+    for name, info in (("interlaced", interlaced), ("unflagged", unflagged)):
+        src, out = tmp_path / f"{name}.ts", tmp_path / f"{name}.mkv"
+        ff.encode(src, out, {**s, "audio": {"mode": "copy"}}, info, on_progress=lambda *a: None, set_proc=lambda p: None)
+        assert not ff._combed(out, 0, 1)
+        ff.check_timing(src, info, out)  # every frame kept, at its time
+        # the reference is deinterlaced too: against the combed source this scores far lower
+        clip = tmp_path / f"{name}_clip.mkv"
+        subprocess.run(ff._clip_cmd(src, info, 0, 1, s, clip), check=True)
+        assert ff.vmaf(src, info, 0, 1, clip, (320, 240)) > ff.vmaf(src, {**info, "interlaced": False}, 0, 1, clip, (320, 240)) + 5
+    with pytest.raises(ValueError, match="rotated"):
+        ff.video_args(s, rotated)
+
+
+def test_frames_timed_before_the_files_start_are_kept(tmp_path):
+    """A DVD rip cut at an open GOP: its first packet, which sets the file's start, is shown after the next two."""
+    whole, src, out = tmp_path / "whole.mkv", tmp_path / "src.mkv", tmp_path / "out.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", "4", "-c:v",
+                    "mpeg2video", "-bf", "2", "-g", "12", str(whole)], check=True)
+    key = [p for p in ff._packets(whole, "v:0")[0] if "K" in p["flags"]][2]
+    shift = int(key["pts"]) - 80
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(whole), "-c", "copy", "-copyts", "-avoid_negative_ts", "disabled",
+                    "-bsf:v", f"noise=drop=lt(pos\\,{key['pos']}),setts=pts=PTS-{shift}:dts=DTS-{shift}", str(src)],
+                   check=True)
+    data = bytearray(src.read_bytes())
+    data[data.index(b"\0\0\1\xb8") + 7] |= 0x40  # closed GOP, as on the discs: the decoder shows those two frames
+    src.write_bytes(data)
+    info = ff.probe(src)
+    pts = [int(p["pts"]) for p in ff._packets(src, "v:0")[0]]
+    assert min(pts) < pts[0] == info["start"] * 1000  # the file really is one of these
+    settings = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": {"mode": "copy"}}
+    ff.encode(src, out, settings, info, on_progress=lambda *a: None, set_proc=lambda p: None)
+    assert len(ff._packets(out, "v:0")[0]) == len(pts)
+    ff.check_timing(src, info, out)

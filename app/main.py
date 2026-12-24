@@ -322,7 +322,7 @@ def capabilities():
             # pixels per second a Thorough check decoded on this machine; None: not measured yet
             "thorough_speed": queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
-            "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "checks", "delete_bigger", "prefs_merge", "clear_keeps_trash",
+            "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "checks", "delete_bigger", "prefs_merge", "clear_keeps_trash",
                          *(["tonemap"] if ff.TONEMAP else []), *(["hdr_preview"] if ff.AVIF_STILLS else [])], "max_parallel": MAX_PARALLEL}
 
 
@@ -712,6 +712,7 @@ def _save_jobs():
 
 totals = {"before": 0, "after": 0}
 queue_state: dict = {"paused": False, "reason": None, "parallel": PARALLEL_JOBS, "gpu_decode": True,
+                     "deinterlace": False,  # off: it can leave artifacts, so interlaced videos are refused instead
                      "audio_retry": None,  # reason: why the queue paused itself
                      "thorough_speed": None}  # pixels/s the last Thorough check decoded, for the page's time estimate
 watches: list[dict] = []
@@ -744,6 +745,7 @@ def _load_totals():
     except (FileNotFoundError, ValueError):  # none yet, or corrupt: not paused
         pass
     ff.GPU_DECODE = queue_state["gpu_decode"]
+    ff.DEINTERLACE = queue_state["deinterlace"]
     try:
         totals.update(json.loads(TOTALS_FILE.read_text()))
     except FileNotFoundError:  # first start with totals: count what's already finished in the list
@@ -844,13 +846,14 @@ class QueueState(BaseModel):
     paused: bool | None = None
     parallel: int | None = Field(None, ge=1, le=MAX_PARALLEL)
     gpu_decode: bool | None = None
+    deinterlace: bool | None = None
     audio_retry: Literal["off", "opus", "aac"] | None = None  # re-encode the audio when copied audio is damaged
 
 
 @app.post("/api/queue")
 def set_queue(req: QueueState):
-    """Pause or resume starting jobs, set how many run at once and whether they decode on the GPU; a running job
-    always finishes as it started."""
+    """Pause or resume starting jobs, set how many run at once, whether they decode on the GPU and whether they
+    deinterlace; a running job always finishes as it started."""
     with _jobs_cv:
         if req.paused is not None:
             queue_state.update(paused=req.paused, reason=None)
@@ -858,6 +861,8 @@ def set_queue(req: QueueState):
             queue_state["parallel"] = req.parallel
         if req.gpu_decode is not None:
             queue_state["gpu_decode"] = ff.GPU_DECODE = req.gpu_decode
+        if req.deinterlace is not None:
+            queue_state["deinterlace"] = ff.DEINTERLACE = req.deinterlace
         if req.audio_retry is not None:
             queue_state["audio_retry"] = None if req.audio_retry == "off" else req.audio_retry
         _jobs_cv.notify_all()

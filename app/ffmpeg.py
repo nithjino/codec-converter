@@ -87,6 +87,7 @@ def run(args, timeout=None):
 
 
 GPU_DECODE = True  # decode sources on the GPU too; the app sets it from Settings
+DEINTERLACE = False  # encode interlaced video by removing its comb lines, instead of refusing it; also from Settings
 
 
 # Before each -i of a source: only the video's own cropping. ffmpeg also applies a MOV's clean-aperture crop, but only
@@ -164,6 +165,29 @@ def _seek(src, info, t):
     return pre, t - pre
 
 
+COMB_MIN = 96  # of 128: combed scenes reach 104-128, the finest drawn detail (cobwebs) 80
+
+
+def _combed(path, video_index, duration):
+    """True when moving things show comb lines: somewhere in 12 spots of 5 s, a 16x16 block is mostly lines that
+    stand out from both the line above and the one below. Measured, because the file's own flag is often wrong:
+    clean film flagged interlaced, or a DVD rip that starts progressive and turns interlaced later.
+    shortcut: sampled, so a short combed scene between the spots is missed; decode it all if that shows up."""
+    def lines(kernel, over):
+        return f"convolution=0m={kernel}:0mode=column:0rdiv=1,lut=c0=gt(val\\,{over})*255"
+    vf = (f"format=gray,split=3[a][b][c];[a]{lines('-1 1 0', 9)}[up];[b]{lines('0 1 -1', 9)}[down];"
+          f"[c]{lines('1 -3 4 -3 1', 54)}[both];[up][down]blend=all_mode=darken[l];[l][both]blend=all_mode=darken,"
+          "scale=iw/16:ih/16:flags=area,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-")
+
+    def peak(i):
+        r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{duration * (i + 0.5) / 12:.3f}", "-t", "5",
+                 "-i", str(path), "-map", f"0:{video_index}", "-vf", vf, "-fps_mode", "passthrough", "-f", "null", "-"],
+                timeout=300)
+        return max(map(float, re.findall(r"YMAX=([\d.]+)", r.stdout)), default=0)
+    with ThreadPoolExecutor(4) as ex:
+        return max(ex.map(peak, range(12))) > COMB_MIN
+
+
 def probe(path):
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", str(path)], timeout=60)
     if r.returncode != 0:
@@ -203,7 +227,9 @@ def probe(path):
         "tagged": TAG in data["format"].get("tags", {}),
         "dv_profile": next((sd["dv_profile"] for sd in video.get("side_data_list", []) if "dv_profile" in sd), None),
         "rotation": next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0),
-        "interlaced": video.get("field_order") in ("tt", "bb", "tb", "bt"),
+        # MPEG-2 (DVD, TV) can switch mid-file, and its flag tells only how it starts
+        "interlaced": (video.get("field_order") in ("tt", "bb", "tb", "bt") or video.get("codec_name") == "mpeg2video")
+                      and _combed(path, video["index"], duration),
         "audio": audio,
         "audio_bytes": None,  # all audio tracks' bytes; measured by measure_audio when a track has no bitrate
         "subs": [{"index": s["index"], "codec": s.get("codec_name"), "lang": s.get("tags", {}).get("language"),
@@ -398,6 +424,12 @@ def ten_bit(settings, info):
     return e["ten_bit"] and (info["ten_bit"] or (bool(settings.get("anime")) and e["codec"] != "H.264"))
 
 
+# Film on TV or DVD has its frames' lines spread over neighbouring frames: fieldmatch puts them back together, with
+# nothing lost. Frames it can't mend, such as ones from a video camera, it marks for bwdif, which rebuilds half the
+# lines. Its marks decide, never the file's flags, which are often wrong. One frame out per frame in, at its time.
+DEINT = "fieldmatch=combmatch=full:combpel=24,bwdif=mode=send_frame:deint=interlaced"
+
+
 def video_args(settings, info):
     """Encoder args for the video stream. settings: {encoder, quality, preset}."""
     name = settings["encoder"]
@@ -409,13 +441,16 @@ def video_args(settings, info):
     # VAAPI encodes drop the rotation without turning the picture, and VMAF can't compare a turned one
     if info.get("rotation"):
         raise ValueError("rotated video can't be encoded: the output could play sideways")
-    if info.get("interlaced"):  # encoders here mark every frame progressive, so players would show comb lines
-        raise ValueError("interlaced video can't be encoded: the output would show comb lines on movement")
+    # encoders here mark every frame progressive, so players would show the comb lines
+    if info.get("interlaced") and not DEINTERLACE:
+        raise ValueError("interlaced video can't be encoded: the output would show comb lines on movement. "
+                         "Deinterlace in Settings, Video, removes them")
     anime = settings.get("anime")
     ten = ten_bit(settings, info)
     crop = crop_of(settings)
     size = scaled_size(info, settings.get("max_height"), crop)
-    cut = [f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}"] if crop else []  # first: no work spent on the bars
+    cut = [f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}"] if crop else []  # early: no work spent on the bars
+    cut = [DEINT, *cut] if info.get("interlaced") else cut  # before the crop, which could shift the lines
     _, tm = tonemap_args(settings, info)
     cut += [tm] if tm else []  # tonemapped before scaling and the GPU upload: the tonemappers take CPU frames
     # Timestamps keep the source's own clock. Without it the encoder ticks at the stated frame rate, and a file that
@@ -501,10 +536,12 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
         sub_args += ["-attach", str(path), f"-metadata:s:t:{i}", f"mimetype=image/{kind}",
                      f"-metadata:s:t:{i}", f"filename={c['name'] or 'cover.' + kind.replace('jpeg', 'jpg')}"]
     tm_global, tm = tonemap_args(settings, info)
-    return ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_hw_input_args(settings["encoder"], gpu_decode and not tm),
+    gpu_decode = gpu_decode and not (tm or info.get("interlaced"))  # those filters take CPU frames
+    return ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_hw_input_args(settings["encoder"], gpu_decode),
             *tm_global, *SOURCE_IN, "-i", str(src),
             "-map", f"0:{info['video_index']}", *maps, "-map", "0:t?",
-            *video_args(settings, info), *audio_args(settings, info), *sub_args, "-c:t", "copy",
+            # passthrough: some DVD rips open with frames timed before the file's start, which ffmpeg otherwise drops
+            *video_args(settings, info), "-fps_mode", "passthrough", *audio_args(settings, info), *sub_args, "-c:t", "copy",
             "-metadata", f"{TAG}={settings['encoder']} q{settings.get('quality')}",
             "-max_muxing_queue_size", "4096",
             "-progress", "pipe:1", "-nostats", "-f", "matroska", str(dst)]
@@ -614,7 +651,7 @@ def file_key(path):
     return hashlib.sha1(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:16]
 
 
-def settings_key(settings):
+def settings_key(settings, info=None):
     v = {k: settings.get(k) for k in ("encoder", "quality", "preset", "max_height")}
     v["tb"] = "demux"  # caches from before -enc_time_base dropped frames on some files: never reuse them
     if settings.get("anime"):  # only when set, so caches made before the anime option keep their keys
@@ -623,6 +660,8 @@ def settings_key(settings):
         v["crop"] = settings["crop"]
     if settings.get("tonemap"):  # which tonemapper: another one is another picture
         v["tonemap"] = (TONEMAP or {}).get("name")
+    if info and info.get("interlaced"):  # never reuse what was measured with the comb lines left in
+        v["deint"] = DEINT
     return hashlib.sha1(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -699,7 +738,7 @@ def _clip_cmd(src, info, start, secs, settings, out):
     """Video-only encode of [start, start+secs) with the real settings."""
     pre, off = _seek(src, info, start)
     tm_global, tm = tonemap_args(settings, info)
-    return ["ffmpeg", "-hide_banner", "-v", "error", "-y", *_hw_input_args(settings["encoder"], not tm), *tm_global,
+    return ["ffmpeg", "-hide_banner", "-v", "error", "-y", *_hw_input_args(settings["encoder"], not (tm or info.get("interlaced"))), *tm_global,
             *SOURCE_IN, "-ss", str(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
             "-map", f"0:{info['video_index']}", *video_args(settings, info),
             "-an", "-sn", "-dn", "-f", "matroska", str(out)]
@@ -711,7 +750,7 @@ def _sample(src, info, t, settings, cache: Path, want_png: bool, hdr=False):
     The still is HDR10 AVIF when hdr (the screen shows HDR) and the encode kept HDR."""
     sdr_in = tonemaps(settings, info)
     hdr_out = hdr and AVIF_STILLS and info["hdr"] and not sdr_in
-    d = cache / settings_key(settings)
+    d = cache / settings_key(settings, info)
     mkv, size_f = d / f"s_{t:.3f}.mkv", d / f"s_{t:.3f}.size"
     png = d / (f"s_{t:.3f}_hdr.avif" if hdr_out else f"s_{t:.3f}.png")
     start = max(0.0, t - SAMPLE_SECONDS / 2)
@@ -833,6 +872,7 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     none, so the score is the compression's alone: the tonemap's own look is a choice, not damage."""
     w, h = crop[:2] if crop else (info["width"], info["height"])
     cut = f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}," if crop else ""
+    cut = f"{DEINT},{cut}" if info.get("interlaced") else cut  # as the encode was, so only the compression differs
     same = "settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
     dev, ref_tm = _tonemapper(TONEMAP["name"], info) if tonemap and info["hdr"] and TONEMAP else ([], None)
     norm = same if ref_tm else f"{_tonemap(info) + ',' if info['hdr'] else ''}{same}"
@@ -855,7 +895,7 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
     for the user's own settings share work.
     can_pass(result): stop once it's False even if every clip left scored 100; the result then covers only the clips
     scored, which stay cached. first: the clip to score first, the likeliest to settle that."""
-    d = cache / settings_key(settings)
+    d = cache / settings_key(settings, info)
     out = d / f"vmaf{SCORES}_{TUNE_CLIPS}.json"
     n = TUNE_CLIPS
     clips = [(max(0.0, info["duration"] * (i + 0.5) / n - SAMPLE_SECONDS / 2), SAMPLE_SECONDS) for i in range(n)]
@@ -946,7 +986,7 @@ def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: Tr
             "anime": base.get("anime"), "crop": base.get("crop"), "tonemap": base.get("tonemap")}
     # the default keeps the cache names from before rules
     rule_tag = "" if rule == "both" else f"_{rule}{gap:g}" if rule == "average" and gap is not None else f"_{rule}"
-    out = cache / f"tune{SCORES}_{settings_key({**base, 'quality': None})}_{target:g}{rule_tag}.json"
+    out = cache / f"tune{SCORES}_{settings_key({**base, 'quality': None}, info)}_{target:g}{rule_tag}.json"
     if _intact(out):
         return json.loads(out.read_text())
     qs = list(range(e["qmin"], e["qmax"] + 1, max(1, (e["qmax"] - e["qmin"]) // 50)))  # best quality first

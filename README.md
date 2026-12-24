@@ -66,7 +66,11 @@ Dolby Vision profile 5 files are refused. They have no HDR10 picture underneath,
 
 ## Other refused videos
 
-Interlaced videos, such as many TV recordings and DVDs, are refused because an encode would show comb lines on movement. Videos with a rotation tag, such as upright phone clips, are refused because an encode could play sideways.
+Interlaced videos, such as many TV recordings and DVDs, are refused because an encode would show comb lines on movement. The picture itself is checked for those lines, so clean video that is only flagged as interlaced is encoded.
+
+**Deinterlace interlaced videos** in Settings, Video, encodes them with the comb lines removed. It is off by default because it can leave artifacts, such as jagged edges, flicker or softer detail, and they can't be removed later. The VMAF score doesn't show them, since the encode is compared with the source deinterlaced the same way. Try it on a few files first: turn off **Delete original**, add them to the queue again, and watch the results. Don't use **Retry** for this, because a retried job still deletes the original if it was queued that way. ffmpeg's `fieldmatch` puts film frames back together where it can, and `bwdif` rebuilds only the frames that are still combed. The frame rate stays the same.
+
+Videos with a rotation tag, such as upright phone clips, are refused because an encode could play sideways.
 
 ## Output files
 

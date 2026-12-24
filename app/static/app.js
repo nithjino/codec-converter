@@ -254,13 +254,14 @@ async function loadCaps() {
   state.clips = caps.tune_clips;
   $("parallel-row").hidden = !state.features.includes("parallel");
   $("gpu-decode-row").hidden = !state.features.includes("gpu_decode");
+  $("deinterlace-row").hidden = !has("deinterlace");
   refreshWatches();
   $("audio-retry-row").hidden = !state.features.includes("audio_retry");
   $("parallel").replaceChildren(...Array.from({ length: caps.max_parallel || 1 }, (_, i) => el("option", { value: i + 1, textContent: i + 1 })));
   $("vmaf-target").value = store.vmafTarget || caps.vmaf_target;
   $("vmaf-rule-row").hidden = !has("vmaf_rule");
   $("anime-model-row").hidden = !has("anime_model");
-  $("prefs-tab-video").hidden = !["vmaf_rule", "tonemap", "crop", "anime_model"].some(has);
+  $("prefs-tab-video").hidden = !["vmaf_rule", "tonemap", "crop", "deinterlace", "anime_model"].some(has);
   $("prefs-tab-performance").hidden = !["parallel", "gpu_decode"].some(has);
   if ($("prefs").open) refreshAnimeModel();
   if (!caps.encoders.length) $("encoder").append(el("option", { textContent: "No working encoders found", disabled: true }));
@@ -1063,6 +1064,7 @@ async function refreshJobs() {
     state.parallel = q.parallel || 1;
     if (document.activeElement !== $("parallel")) $("parallel").value = state.parallel;
     $("gpu-decode").checked = q.gpu_decode !== false;
+    $("deinterlace").checked = q.deinterlace === true;
     if (document.activeElement !== $("audio-retry")) $("audio-retry").value = q.audio_retry || "off";
     $("queue-pause").textContent = q.paused ? "Resume all" : "Pause all";
     const hold = q.paused && q.reason ? `Paused because ${q.reason}\nRebuild or restart the container, then click Resume all.`
@@ -1483,6 +1485,10 @@ $("parallel").addEventListener("change", () => {
 });
 $("gpu-decode").addEventListener("change", () => {
   act("Couldn't change it", refreshJobs, "/api/queue", post({ gpu_decode: $("gpu-decode").checked }));
+});
+$("deinterlace").addEventListener("change", async () => {
+  await act("Couldn't change it", refreshJobs, "/api/queue", post({ deinterlace: $("deinterlace").checked }));
+  onSettingsChange(); // the open video may be encodable now, or no longer
 });
 $("audio-retry").addEventListener("change", () => {
   act("Couldn't change it", refreshJobs, "/api/queue", post({ audio_retry: $("audio-retry").value }));

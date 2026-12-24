@@ -296,6 +296,13 @@
               <small>Measured per file, so no bits go on letterbox bars. A short full-frame scene the measurement misses (such as IMAX shots) could be cut.</small>
             </span>
           </label>
+          <label class="check" id="deinterlace-row" hidden>
+            <input type="checkbox" id="deinterlace">
+            <span>Deinterlace interlaced videos
+              <small>Removes the comb lines that many TV recordings and DVDs show on movement. When this is off, those videos are refused and left as they are. Other videos are never touched. A change applies when the next job starts.</small>
+              <small class="bad">Deinterlacing can leave artifacts, such as jagged edges, flicker or softer detail, and they can't be removed later. Try it on a few files first: turn off Delete original, add the files to the queue again, and watch the results before you do the rest. Don't use Retry for this, because a retried job still deletes the original if it was queued that way. The VMAF score doesn't show these artifacts.</small>
+            </span>
+          </label>
           <label class="check" id="anime-model-row" hidden>
             <input type="checkbox" id="anime-model">
             <span>Detect animation with a local AI model
