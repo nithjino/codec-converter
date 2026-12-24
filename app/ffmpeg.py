@@ -140,25 +140,25 @@ def _stream_bitrate(s):
     return None
 
 
-def _seeks_land_late(path, video_index, duration, start):
-    """True when a fast seek lands on a later frame than asked. Some files (open-GOP x264 in old MKVs) index frames
-    the decoder can't start from, so it drops frames up to the next real keyframe, often seconds later."""
-    for t in (duration * 0.3, duration * 0.5, duration * 0.7):  # broken files are late at some points, not all
-        r = run(["ffmpeg", "-hide_banner", "-nostdin", "-copyts", "-ss", str(t), "-i", str(path), "-map", f"0:{video_index}",
-                 "-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"], timeout=60)
-        m = re.search(r"pts_time:([\d.]+)", r.stderr)
-        if not m or float(m[1]) - start - t > 0.25:  # good files land within a frame (<0.05 s)
-            return True
-    return False
+@functools.lru_cache(maxsize=4096)
+def _seek_lands_late(path, _key, video_index, start, t):
+    """True when a fast seek to t lands on a later frame. Some files (open-GOP x264 in old MKVs, some HEVC) index
+    frames the decoder can't start from, so it drops frames up to the next real keyframe, often seconds later.
+    _key: the file's file_key, so a replaced file is tested again."""
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-copyts", "-ss", str(t), "-i", path, "-map", f"0:{video_index}",
+             "-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"], timeout=60)
+    m = re.search(r"pts_time:([\d.]+)", r.stderr)
+    return not m or float(m[1]) - start - t > 0.25  # good seeks land within a frame (<0.05 s)
 
 
 SEEK_MARGIN = 20.0  # longer than the keyframe spacing of any real encode (x264's default is 10 s)
 
 
-def _seek(info, t):
-    """(seek to, then decode and drop) to start exactly at t. A file whose seeks land late seeks SEEK_MARGIN
-    earlier, so the decoder reaches a frame it can start from before t; other files seek straight to t."""
-    if info.get("seek_ok", True):
+def _seek(src, info, t):
+    """(seek to, then decode and drop) to start exactly at t. Where a seek lands late, it goes SEEK_MARGIN earlier,
+    so the decoder reaches a frame it can start from before t; elsewhere straight to t. Tested at t itself: a file
+    can have a few bad spots only."""
+    if t <= 0 or not _seek_lands_late(str(src), file_key(src), info["video_index"], info["start"], t):
         return t, 0.0
     pre = max(0.0, t - SEEK_MARGIN)
     return pre, t - pre
@@ -195,7 +195,6 @@ def probe(path):
         "fps": round(int(num) / int(den), 3) if num.isdigit() and den.isdigit() and int(den) else None,
         "video_index": video["index"],
         "video_codec": video.get("codec_name"),
-        "seek_ok": not _seeks_land_late(path, video["index"], duration, float(data["format"].get("start_time") or 0)),
         "pix_fmt": pix,
         "width": video.get("width"), "height": video.get("height"),
         "ten_bit": any(x in pix for x in ("10", "12")),
@@ -678,7 +677,7 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
     with _lock_for(out):
         if not out.exists():
             cache.mkdir(parents=True, exist_ok=True)
-            pre, off = _seek(info, t)
+            pre, off = _seek(src, info, t)
             _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *SOURCE_IN, "-ss", str(pre), "-i", str(src),
                                  *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}", "-frames:v", "1",
                                  "-vf", vf, *_still_out(info, hdr_out), str(out)], "still")
@@ -687,7 +686,7 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
 
 def _clip_cmd(src, info, start, secs, settings, out):
     """Video-only encode of [start, start+secs) with the real settings."""
-    pre, off = _seek(info, start)
+    pre, off = _seek(src, info, start)
     tm_global, tm = tonemap_args(settings, info)
     return ["ffmpeg", "-hide_banner", "-v", "error", "-y", *_hw_input_args(settings["encoder"], not tm), *tm_global,
             *SOURCE_IN, "-ss", str(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
@@ -760,7 +759,7 @@ def detect_crop(src, info, cache: Path):
         W, H = info["width"], info["height"]
 
         def box(t):
-            pre, off = _seek(info, t)
+            pre, off = _seek(src, info, t)
             r = run(["ffmpeg", "-hide_banner", "-nostdin", *SOURCE_IN, "-ss", str(pre), "-i", str(src),
                      *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}",
                      "-frames:v", str(CROP_FRAMES), "-vf", "cropdetect=round=2:reset=0:skip=0", "-f", "null", "-"],
@@ -827,7 +826,7 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     dev, ref_tm = _tonemapper(TONEMAP["name"], info) if tonemap and info["hdr"] and TONEMAP else ([], None)
     norm = same if ref_tm else f"{_tonemap(info) + ',' if info['hdr'] else ''}{same}"
     ref_norm = f"{ref_tm},{same}" if ref_tm else norm
-    pre, off = _seek(info, start)
+    pre, off = _seek(src, info, start)
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
              *SOURCE_IN, "-ss", str(pre), "-t", str(off + secs + 1), "-i", str(src),
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"

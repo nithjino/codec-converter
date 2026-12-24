@@ -384,7 +384,7 @@ def test_detect_and_preview_and_estimate(clip, tmp_path):
     info = ff.probe(path)
     assert info["duration"] == pytest.approx(20, abs=0.2) and len(info["audio"]) == 1
     assert 0 < info["video_bitrate"] <= info["bitrate"] and info["fps"] == 24  # no BPS tags: falls back to overall
-    assert info["seek_ok"]
+    assert ff._seek(path, info, 10.0) == (10.0, 0.0)
     s = {"encoder": "libx264", "quality": 28, "preset": "veryfast"}
     orig = ff.original_still(path, info, 10.0, tmp_path)
     png, nbytes, secs = ff.sample(path, info, 10.0, s, tmp_path)
@@ -460,13 +460,13 @@ def test_seeks_land_on_the_asked_frame(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(og), "-c", "copy", "-bsf:v", "filter_units=remove_types=6",
                     str(bad)], check=True)
     info = ff.probe(bad)
-    assert not info["seek_ok"]
+    assert ff._seek(bad, info, 20.0) == (20.0, 0.0)  # a real IDR: only the bad spots seek earlier
 
     def frame(*args):
         r = subprocess.run(["ffmpeg", "-v", "error", *args, "-frames:v", "1", "-f", "framemd5", "-"],
                            capture_output=True, text=True, check=True)
         return r.stdout.strip().splitlines()[-1].split(",")[-1]
-    pre, off = ff._seek(info, 18.0)
+    pre, off = ff._seek(bad, info, 18.0)
     assert frame("-ss", str(pre), "-i", str(bad), "-ss", str(off)) == frame("-i", str(bad), "-ss", "18")  # decoded from 0
     clip = tmp_path / "clip.mkv"
     ff._atomic_ffmpeg(clip, ff._clip_cmd(bad, info, 18.0, 4.0, {"encoder": "libx264", "quality": 30}, clip), "encode")
