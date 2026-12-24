@@ -1,3 +1,4 @@
+import functools
 import importlib
 import itertools
 import json
@@ -13,6 +14,10 @@ import pytest
 from fastapi import HTTPException
 
 from app import ffmpeg as ff
+
+# each app start asks these; the answers don't change during a run, and without a GPU they take half a minute
+for _detect in ("detect_encoders", "detect_tonemapper", "detect_avif"):
+    setattr(ff, _detect, functools.cache(getattr(ff, _detect)))
 
 
 def _poll(get, done):
@@ -1826,6 +1831,24 @@ def test_encode_retries_any_failure_on_cpu_decode(tmp_path, monkeypatch):
     assert calls == [False]
 
 
+def test_size_limit_retries_on_cpu_decode_once(phone, tmp_path, monkeypatch):
+    calls = []
+    def fake_run(args, *_a, **_k):
+        calls.append("-hwaccel" in args)
+        if args[-1] != "-":  # the second pass: over the limit the first time, so it encodes again
+            (tmp_path / ".f.mp4.partial").write_bytes(b"x" * (500_000 if len(calls) < 4 else 1000))
+        return (1, "decoder error") if calls[-1] else (0, "")
+    monkeypatch.setattr(ff, "_run_encode", fake_run)
+    monkeypatch.setattr(ff, "GPU_DECODE", True)
+    s = {"encoder": "libx264", "container": "mp4", "fit_bytes": 400_000, "preset": "medium"}
+    info = {**ff.probe(phone), "rotation": 0}  # a rotated one is never decoded on the GPU
+    assert ff.encode(phone, tmp_path / "f.mp4", s, info, lambda f: None, lambda p: None) == 1000
+    assert calls == [True, False, False, False, False]
+    calls.clear()  # the check failed after GPU decoding: the second encode must not decode the same way
+    ff.encode(phone, tmp_path / "f.mp4", s, info, lambda f: None, lambda p: None, gpu_decode=False)
+    assert not any(calls)
+
+
 def test_clip_encodes_retry_on_cpu_decode(tmp_path, monkeypatch):
     tries = []
     def clip_cmd(*_a, gpu_decode=True):
@@ -2605,6 +2628,13 @@ def test_quick_convert_upload_to_download(phone, tmp_path, monkeypatch):
         assert c.put("/api/quick?name=a.exe", content=b"x").status_code == 400
         r = c.put("/api/quick?name=a.mov", content=b"not a video")
         assert r.status_code == 400 and not list(main.QUICK_DIR.iterdir())  # nothing left behind
+        with monkeypatch.context() as m:
+            def hangs(_p):
+                raise subprocess.TimeoutExpired("ffprobe", 60)
+            m.setattr(main, "load", hangs)
+            with pytest.raises(subprocess.TimeoutExpired):
+                c.put("/api/quick?name=a.mov", content=b"x")
+        assert not list(main.QUICK_DIR.iterdir())
         path = c.put("/api/quick", params={"name": "../../My clip.MOV"}, content=phone.read_bytes()).json()["path"]
         assert re.fullmatch(r"@quick/[0-9a-f]{16}/_.._My clip.mov|@quick/[0-9a-f]{16}/[^/]*My clip.mov", path)
         assert main.media(path).resolve().parent.parent == main.QUICK_DIR
@@ -2756,3 +2786,68 @@ def test_sonarr_hook_queues_a_finished_import_at_once(clip, tmp_path, monkeypatc
         assert r.json() == {"watched_folders": 1}
         js = _poll(lambda: c.get("/api/jobs").json(), bool)
         assert [j["src"] for j in js] == ["Show/new.mkv"]
+
+
+def test_startup_cleanup_waits_for_the_saved_queue(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    main = _app(tmp_path, monkeypatch, LOGIN="off")
+    old = main.QUICK_DIR / "old"
+    old.mkdir(parents=True)
+    os.utime(old, (0, 0))  # its cleanup saves the queue, the trash and the watches
+    entry = {"job_id": 1, "src": "Show/a.mkv", "path": f"Show/{main.TRASH_DIR}/1-1/a.mkv", "until": time.time() + 9e5}
+    main.TRASH_FILE.write_text(json.dumps([entry]))
+    main.QUEUE_FILE.write_text(json.dumps({"paused": True}))
+    load = main._load_jobs
+    monkeypatch.setattr(main, "_load_jobs", lambda: (time.sleep(0.5), load()))  # a long queue takes a while to read
+    with TestClient(main.app):
+        _poll(old.exists, lambda there: not there)
+        assert main.trash == [entry] and main.queue_state["paused"]
+
+
+def test_restore_after_the_folder_was_renamed(tmp_path, monkeypatch):
+    main = _app(tmp_path, monkeypatch)
+    season = main.MEDIA_ROOT / "Show" / "Season 1"
+    season.mkdir(parents=True)
+    src = season / "a.mkv"
+    src.write_bytes(b"original")
+    job = {"id": 1, "src": main.rel(src), "dst": main.rel(src), "renamed": True, "state": "done",
+           "original_deleted": True, "trashed_until": None, "settings": {}}
+    main.jobs[:] = [job]
+    main._to_trash(job, src)
+    src.write_bytes(b"encode")
+    season.rename(season.with_name("Season 01"))
+    main.restore_original(1)
+    assert src.read_bytes() == b"original" and not main.trash and not job["renamed"]
+    assert (season.with_name("Season 01") / "a.mkv").read_bytes() == b"encode"
+
+
+def test_symlink_search_is_shared_and_rechecks_each_link(tmp_path, monkeypatch):
+    main = _app(tmp_path, monkeypatch)
+    show = main.MEDIA_ROOT / "Show"
+    show.mkdir(parents=True, exist_ok=True)
+    for n in "ab":
+        (show / f"{n}.mkv").write_bytes(b"x")
+        (show / f"{n}-link.mkv").symlink_to(show / f"{n}.mkv")
+    walks, walk = [], main._walk
+    monkeypatch.setattr(main, "_walk", lambda d: walks.append(d) or walk(d))
+    assert main._symlinks_to({show / "a.mkv"}) == [(show / "a-link.mkv", show / "a.mkv")]
+    (show / "b-link.mkv").unlink()  # gone since the search
+    assert main._symlinks_to({show / "b.mkv"}) == []
+    once = len(walks)
+    monkeypatch.setattr(main, "_links", (time.monotonic() - main.LINKS_SECONDS - 1, []))  # an hour later
+    assert main._symlinks_to({show / "a.mkv"}) and len(walks) == 2 * once
+
+
+def test_sonarr_calls_share_the_waiting_pass(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    main = _app(tmp_path, monkeypatch, LOGIN="off")
+    passes = []
+    monkeypatch.setattr(main, "_check_watches", lambda _now, ready: passes.append(ready))
+    with TestClient(main.app) as c:
+        with main._watch_lock:  # a pass is running
+            for i in range(24):
+                c.post("/api/hooks/new-files", json={"eventType": "Download", "episodeFile": {"path": f"/tv/{i}.mkv"}})
+        _poll(lambda: passes, bool)
+        assert passes == [{f"{i}.mkv" for i in range(24)}]
+        c.post("/api/hooks/new-files", content=b"")  # the next call starts a pass of its own
+        assert _poll(lambda: passes[1:], bool) == [set()]

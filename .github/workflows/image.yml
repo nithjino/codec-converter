@@ -18,5 +18,9 @@ jobs:
       - run: docker build -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
       - name: Start it and convert a video
         run: scripts/smoke-test.sh "$IMAGE:latest"
+      - name: Run the tests with the image's own ffmpeg
+        run: >
+          docker run --rm -v "$PWD/tests:/srv/tests:ro" "$IMAGE:latest"
+          sh -c "pip install -q pytest httpx && python -m pytest -q -p no:cacheprovider tests"
       - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - run: docker push --all-tags "$IMAGE"

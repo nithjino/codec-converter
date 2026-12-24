@@ -1576,7 +1576,7 @@ def encode(src, dst: Path, settings, info, on_progress, set_proc, gpu_decode=Tru
     stop_over: raise Outgrown once the file is clearly heading for more bytes than this."""
     with tempfile.TemporaryDirectory() as d:
         if settings.get("fit_bytes"):
-            return _encode_to_fit(src, dst, settings, info, on_progress, set_proc, Path(d) / "pass")
+            return _encode_to_fit(src, dst, settings, info, on_progress, set_proc, gpu_decode, Path(d) / "pass")
         covers = [] if is_mp4(settings) else save_covers(src, info, d)
         return _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers, stop_over)
 
@@ -1618,11 +1618,15 @@ def _finish(part, dst):
     return dst.stat().st_size
 
 
+def _decode_tries(settings, info, gpu_decode):
+    """Whether to decode on the GPU, for each try. GPU decoders fail in their own ways (one dropped to the CPU mid-file,
+    which a VAAPI encoder can't take), so whatever the error, the CPU gets a try before the job fails."""
+    return (True, False) if gpu_decode and gpu_decodes(settings, info) else (False,)
+
+
 def _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers, stop_over=None):
     part = partial_path(dst)
-    # GPU decoders fail in their own ways (one dropped to the CPU mid-file, which a VAAPI encoder can't take), so
-    # whatever the error, the CPU gets a try before the job fails
-    for on_gpu in (True, False) if gpu_decode and gpu_decodes(settings, info) else (False,):
+    for on_gpu in _decode_tries(settings, info, gpu_decode):
         rc, msg = _run_encode(encode_cmd(src, part, settings, info, on_gpu, covers), info, on_progress, set_proc,
                               part, stop_over)
         if rc == 0:
@@ -1636,19 +1640,24 @@ def _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers,
 FIT_TRIES = 3
 
 
-def _encode_to_fit(src, dst, settings, info, on_progress, set_proc, log):
+def _encode_to_fit(src, dst, settings, info, on_progress, set_proc, gpu_decode, log):
     """Two passes at the bitrate the size limit allows; again a little lower if the file still comes out over."""
     part, scale = partial_path(dst), 1.0
     for _ in range(FIT_TRIES):
         plan = fit(settings, info, scale)
         two = ["-passlogfile", str(log), "-pass"]
-        first = ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_input_args(src, plan, info, True), *video_args(plan, info),
-                 "-fps_mode", "passthrough", *two, "1", "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
-        cmd = encode_cmd(src, part, plan, info)
-        for n, args in enumerate((first, [*cmd[:-1], *two, "2", cmd[-1]])):
-            rc, msg = _run_encode(args, info, lambda f, n=n: on_progress((f + n) / 2), set_proc)
-            if rc != 0:
-                part.unlink(missing_ok=True)
+        for on_gpu in _decode_tries(settings, info, gpu_decode):
+            first = ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_input_args(src, plan, info, on_gpu), *video_args(plan, info),
+                     "-fps_mode", "passthrough", *two, "1", "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
+            cmd = encode_cmd(src, part, plan, info, on_gpu)
+            rc, msg = _run_encode(first, info, lambda f: on_progress(f / 2), set_proc)
+            if rc == 0:
+                rc, msg = _run_encode([*cmd[:-1], *two, "2", cmd[-1]], info, lambda f: on_progress((f + 1) / 2), set_proc)
+            if rc == 0:
+                gpu_decode = on_gpu  # a GPU that failed isn't tried again at the next size
+                break
+            part.unlink(missing_ok=True)
+            if not on_gpu:
                 raise _failed(rc, msg)
         if (size := part.stat().st_size) <= settings["fit_bytes"]:
             return _finish(part, dst)

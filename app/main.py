@@ -85,7 +85,6 @@ async def lifespan(_app):
     available[:] = [*ff.detect_encoders(), "copy"]
     ff.TONEMAP = ff.detect_tonemapper()
     ff.AVIF_STILLS = ff.detect_avif()
-    threading.Thread(target=_prune_loop, daemon=True).start()
     in_window(0, ENCODE_HOURS)  # a malformed ENCODE_HOURS fails at startup, not in the worker
     if not 1 <= PARALLEL_JOBS <= MAX_PARALLEL:
         raise RuntimeError(f"PARALLEL_JOBS must be 1 to {MAX_PARALLEL}")
@@ -96,6 +95,7 @@ async def lifespan(_app):
     _load_scans()
     with suppress(FileNotFoundError, ValueError):  # none yet, or corrupt: the page's defaults
         prefs.update(json.loads(PREFS_FILE.read_text()))
+    threading.Thread(target=_prune_loop, daemon=True).start()  # after the loads: it saves the queue, trash and watches
     for _ in range(MAX_PARALLEL):  # idle ones wait; queue_state["parallel"] says how many may run
         threading.Thread(target=_worker, daemon=True).start()
     threading.Thread(target=_scan_worker, daemon=True).start()
@@ -372,15 +372,15 @@ def with_crop(settings, src, info, cache):
 @app.get("/api/capabilities")
 def capabilities():
     return {"encoders": [{"name": n, **ff.ENCODERS[n]} for n in available],
-            "audio_codecs": list(ff.AUDIO_CODECS), "max_heights": ff.MAX_HEIGHTS, "libraries": libraries(),
+            "max_heights": ff.MAX_HEIGHTS, "libraries": libraries(),
             "vmaf_target": ff.VMAF_TARGET, "tune_clips": ff.TUNE_CLIPS, "trash_days": TRASH_DAYS,
             # {"name", "label", "fps4k"}: the tonemapper found at startup and its measured speed; None: none works
             "tonemap": ff.TONEMAP,
             # pixels per second a Thorough check decoded on this machine; None: not measured yet
             "thorough_speed": queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
-            "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "checks", "delete_bigger", "prefs_merge", "clear_keeps_trash",
-                         "mp4", "trim", "quick", "est_range", "goals",
+            "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "delete_bigger", "prefs_merge", "clear_keeps_trash",
+                         "mp4", "quick", "goals",
                          *(["fit", "motion"] if "libx264" in available else []),
                          *(["tonemap"] if ff.TONEMAP else []), *(["hdr_preview"] if ff.AVIF_STILLS else [])], "max_parallel": MAX_PARALLEL,
             "login": LOGIN, "quick_hours": QUICK_HOURS, "watch_minutes": WATCH_MINUTES}
@@ -476,8 +476,8 @@ _est_current: list = [None]
 Container = Literal["mkv", "mp4"]
 
 
-def _est_key(src, settings, info=None):
-    return ff.file_key(src), ff.settings_key(settings), (info or {}).get("clip")
+def _est_key(src, settings):
+    return ff.file_key(src), ff.settings_key(settings)
 
 
 def _run_estimate(key, src, info, settings, cache, times):
@@ -498,12 +498,10 @@ def _run_estimate(key, src, info, settings, cache, times):
 @app.get("/api/estimate")
 def get_estimate(path: str, encoder: str, quality: int | None = None, preset: str | None = None,
                  audio: str = "copy", kbps: int = 128, max_height: int | None = None, anime: bool = False,
-                 langs: str = "", crop: bool = False, tonemap: bool = False, container: Container = "mkv",
-                 start: float | None = None, end: float | None = None):
+                 langs: str = "", crop: bool = False, tonemap: bool = False, container: Container = "mkv"):
     src, info, cache = load(path)
     settings = with_crop(settings_from(encoder, quality, preset, audio, kbps, max_height, anime, langs, crop, tonemap,
                                        container), src, info, cache)
-    info = ff.trimmed(info, [start, end])
     more = {"losses": ff.mp4_losses(settings, info), "padded": ff.padded_size(settings, info),
             # stream indexes the output leaves in, so the page can mark the rest as dropped
             "kept": [t["index"] for t in itertools.chain(*ff.output_streams(settings, info))]}
@@ -512,7 +510,7 @@ def get_estimate(path: str, encoder: str, quality: int | None = None, preset: st
         return {**ff.estimate([(info["video_bitrate"] / 8, 1)], info, settings["audio"]), "done": 0, "of": 0,
                 "error": None, **more}
     times = ff.sample_times(info)
-    key = _est_key(src, settings, info)
+    key = _est_key(src, settings)
     with _est_lock:
         st = _estimates.setdefault(key, {"samples": {}, "running": False, "error": None})
         _est_current[0] = key
@@ -590,18 +588,16 @@ def _with_estimate(st, info, ok, target, rule, gap):
 @app.get("/api/tune")
 def get_tune(path: str, encoder: str, target: float | None = None, preset: str | None = None,
              max_height: int | None = None, anime: bool = False, crop: bool = False, rule: Rule = "both",
-             gap: float | None = None, tonemap: bool = False,
-             start: float | None = None, end: float | None = None):
+             gap: float | None = None, tonemap: bool = False):
     """Smallest-file quality for this file that meets the VMAF target, with this encoder, preset and size."""
     src, info, cache = load(path)
     base = with_crop(settings_from(encoder, None, preset, max_height=max_height, anime=anime, crop=crop,
                                    tonemap=tonemap),
                      src, info, cache)
-    info = ff.trimmed(info, [start, end])
     _measurable(encoder)
     t, g = _target(target), _gap(rule, gap)
     # one search per encoder at a time: the recommendation and Auto quality may use different encoders
-    st = _background(f"tune:{encoder}", (*_est_key(src, {**base, "quality": None}, info), t, rule, g),
+    st = _background(f"tune:{encoder}", (*_est_key(src, {**base, "quality": None}), t, rule, g),
                      lambda keep, step: ff.tune(src, info, base, cache, t, keep, step, rule, g))
     return _with_estimate(st, info, lambda r: r["quality"] is not None, t, rule, g)
 
@@ -609,17 +605,15 @@ def get_tune(path: str, encoder: str, target: float | None = None, preset: str |
 @app.get("/api/score")
 def get_score(path: str, encoder: str, quality: int | None = None, preset: str | None = None,
               max_height: int | None = None, target: float | None = None, anime: bool = False,
-              crop: bool = False, rule: Rule = "both", gap: float | None = None, tonemap: bool = False,
-             start: float | None = None, end: float | None = None):
+              crop: bool = False, rule: Rule = "both", gap: float | None = None, tonemap: bool = False):
     """VMAF of the user's current video settings on this file; target and rule only set the pass/fail it reports."""
     src, info, cache = load(path)
     settings = with_crop(settings_from(encoder, quality, preset, max_height=max_height, anime=anime, crop=crop,
                                        tonemap=tonemap),
                          src, info, cache)
-    info = ff.trimmed(info, [start, end])
     _measurable(encoder)
     t, g = _target(target), _gap(rule, gap)
-    st = _background("score", _est_key(src, settings, info),
+    st = _background("score", _est_key(src, settings),
                      lambda keep, step: ff.score(src, info, settings, cache, keep, step))
     return _with_estimate(st, info, lambda r: True, t, rule, g)
 
@@ -1392,7 +1386,8 @@ def cancel_job(job_id: int):
 
 @app.post("/api/jobs/{job_id}/restore")
 def restore_original(job_id: int):
-    """Put a trashed original back. An encode that took its name goes back to its -encoded name first.
+    """Put a trashed original back, in its old folder even if that was renamed or removed since. An encode that took its
+    name goes back to its -encoded name first, unless it's no longer there.
     shortcut: hardlinks and symlinks moved to the encode stay on it; restoring them would need their old names recorded."""
     with _jobs_cv:
         job = _job(job_id)
@@ -1409,8 +1404,10 @@ def restore_original(job_id: int):
             raise HTTPException(409, "the trashed original is missing (is its drive mounted?)")
         try:
             if job["renamed"]:
-                (media(job["dst"])).rename(back)
+                if (dst := media(job["dst"])).exists():
+                    dst.rename(back)
                 job.update(dst=rel(back), renamed=False)
+            src.parent.mkdir(parents=True, exist_ok=True)
             kept.rename(src)
         except OSError as e:
             raise RuntimeError(f"couldn't restore the original: {e}") from e
@@ -1530,9 +1527,8 @@ def _room_for(size: int):
 
 
 @app.put("/api/quick")
-async def upload(request: Request, name: str, goal: Goal | None = None, size_mb: float | None = None,
-                 start: float | None = None, end: float | None = None):
-    """Take a video as the request's body. With a goal, convert it at once."""
+async def upload(request: Request, name: str):
+    """Take a video as the request's body."""
     name = re.sub(r"[\x00-\x1f/\\]", "_", name).lstrip(".")
     stem, ext = os.path.splitext(name)
     stem = stem.encode()[:150].decode(errors="ignore") or "video"
@@ -1558,11 +1554,8 @@ async def upload(request: Request, name: str, goal: Goal | None = None, size_mb:
             await run_in_threadpool(load, path)
         except ValueError as e:
             raise HTTPException(400, f"ffmpeg can't read this as a video: {e}") from e
-        if goal is None:
-            return {"path": path}
-        req = QuickRequest(path=path, goal=goal, size_mb=size_mb, start=start, end=end)
-        return await run_in_threadpool(quick_convert, req)
-    except (ClientDisconnect, HTTPException, ValueError, OSError) as e:
+        return {"path": path}
+    except BaseException as e:  # whatever it was, an ffprobe timeout too: don't keep the file for a day
         shutil.rmtree(folder, ignore_errors=True)
         if isinstance(e, ClientDisconnect):  # upload cancelled: nobody is left to read this
             return Response(status_code=499)
@@ -1689,14 +1682,26 @@ def delete_watch(watch_id: int):
 _watch_lock = threading.Lock()  # the loop and Sonarr's calls: two passes at once would each queue the same files
 
 
-def _watch_pass(now: float | None = None, ready: set[str] | frozenset[str] = frozenset()):
+def _watch_pass():
+    with _watch_lock:
+        _check_watches(time.time(), set())
+
+
+_hook_names: set[str] | None = None  # files named by calls whose pass hasn't started yet; None: no pass is waiting
+_hook_lock = threading.Lock()
+
+
+def _hook_pass():
+    global _hook_names
+    with _watch_lock:
+        with _hook_lock:  # taken only now: calls that came while it waited are answered by this pass
+            names, _hook_names = _hook_names or set(), None
+        _check_watches(time.time(), names)
+
+
+def _check_watches(now, ready: set[str]):
     """Queue the new, settled videos of every watched folder. Our own encodes (tagged) are only remembered.
     ready: names of files known to be complete, which needn't settle first."""
-    with _watch_lock:
-        _check_watches(now or time.time(), ready)
-
-
-def _check_watches(now, ready):
     probed = False
     for w in list(watches):  # noqa: PERF101 - a copy: Remove can take a watch out from another thread mid-loop
         if w.get("paused"):  # watches saved before Stop existed have no "paused"
@@ -1748,6 +1753,7 @@ def _names_in(data) -> set[str]:
 @app.post("/api/hooks/new-files")
 async def new_files(request: Request):
     """Check the watched folders now instead of at the next interval. Files the body names are taken as complete."""
+    global _hook_names
     body = b""
     async for chunk in request.stream():
         body += chunk
@@ -1758,7 +1764,11 @@ async def new_files(request: Request):
     except ValueError:
         raise HTTPException(400, "not JSON") from None
     if not (isinstance(data, dict) and data.get("eventType") == "Test"):  # Sonarr's Test button names made-up files
-        threading.Thread(target=_watch_pass, kwargs={"ready": _names_in(data)}, daemon=True).start()
+        with _hook_lock:  # a season's import sends one call an episode: they share the pass that's still waiting
+            waiting = _hook_names is not None
+            _hook_names = (_hook_names or set()) | _names_in(data)
+        if not waiting:
+            threading.Thread(target=_hook_pass, daemon=True).start()
     return {"watched_folders": sum(not w.get("paused") for w in watches)}
 
 
@@ -1795,11 +1805,11 @@ def _auto_quality(job, src, info):
         # too close to call: sample more spots, which costs seconds, before encoding or skipping the whole file
         job["phase"] = "estimating"
         times = ff.sample_times(info)
-        for t in times[::-(-len(times) // MORE_SAMPLES)]:
+        for at in times[::-(-len(times) // MORE_SAMPLES)]:
             if job["state"] == "cancelled":
                 return
             with suppress(RuntimeError):  # a damaged spot: the others still count
-                samples.append(ff.sample_size(src, info, t, {**s, "quality": r["quality"]}, CACHE_ROOT / ff.file_key(src)))
+                samples.append(ff.sample_size(src, info, at, {**s, "quality": r["quality"]}, CACHE_ROOT / ff.file_key(src)))
         est = ff.estimate(samples, info, s["audio"])
     _set_estimate(job, est)
     job["phase"] = "encoding"
@@ -1884,15 +1894,29 @@ def _other_links(src: Path) -> list[Path]:
     return found
 
 
+LINKS_SECONDS = 3600
+_links: tuple[float, list[Path]] | None = None  # when the libraries were last searched for symlinks, and those found
+_links_lock = threading.Lock()  # two jobs finishing together share one search
+
+
+def _library_links() -> list[Path]:
+    """Every symlink in the libraries. shortcut: remembered for LINKS_SECONDS, because a search can take minutes on a
+    big library, so a link made since then is missed and left pointing at nothing; watch the folders if that shows up."""
+    global _links
+    with _links_lock:
+        now = time.monotonic()
+        if _links is None or now - _links[0] > LINKS_SECONDS:
+            _links = now, [Path(e.path) for n in libraries() for e in _walk(MEDIA_ROOT / n) if e.is_symlink()]
+        return _links[1]
+
+
 def _symlinks_to(targets: set[Path]) -> list[tuple[Path, Path]]:
-    """(link, target) for each symlink in the libraries that leads to one of targets, directly or through other
-    links. shortcut: walks every library each time an original is deleted; index the links if that gets slow."""
+    """(link, target) for each symlink in the libraries that leads to one of targets, directly or through other links."""
     found = []
-    for n in libraries():
-        for e in _walk(MEDIA_ROOT / n):  # skips the trash folder too
-            with suppress(OSError, RuntimeError):  # a broken or looping link
-                if e.is_symlink() and (t := (p := Path(e.path)).resolve()) in targets:
-                    found.append((p, t))
+    for p in _library_links():
+        with suppress(OSError, RuntimeError):  # a broken or looping link
+            if p.is_symlink() and (t := p.resolve()) in targets:
+                found.append((p, t))
     return found
 
 

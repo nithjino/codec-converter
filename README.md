@@ -137,7 +137,7 @@ An encode that comes out bigger than the original never replaces it. **Delete en
 - it is smaller than the source
 - the source hasn't changed since its encode started.
 
-The encode is saved to disk before the original is touched. Otherwise the original stays, and the job says why. Other hardlinks to the original, and symlinks to it inside the libraries, are pointed at the encode.
+The encode is saved to disk before the original is touched. Otherwise the original stays, and the job says why. Other hardlinks to the original, and symlinks to it inside the libraries, are pointed at the encode. The libraries are searched for symlinks at most once an hour, so one made since the last search is missed and stops working.
 
 Two more options go with it, both off by default:
 

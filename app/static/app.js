@@ -867,7 +867,7 @@ async function playMotion() {
   state.motion = true;
   $("motion").setAttribute("aria-pressed", "true");
   $("motion").lastElementChild.textContent = "Stop";
-  const { audio, kbps, langs, container, start, end, ...video } = settings();
+  const { audio, kbps, langs, container, ...video } = settings();
   const at = { path: state.file, t: state.t };
   const urls = [`/api/clip/original?${qs({ ...at, ...tonemapParam() })}`, `/api/clip/encoded?${qs({ ...at, ...video })}`];
   hideClips();
