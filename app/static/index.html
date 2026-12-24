@@ -26,6 +26,8 @@
     <symbol id="i-info" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M12 11v5m0-9v.5"/></symbol>
     <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
     <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
     <symbol id="i-help" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M9 9a3 3 0 1 1 4 2.83q-1 .5-1 2M12 17v.2"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -38,11 +40,12 @@
       Codec Converter
     </h1>
     <div class="header-actions">
+      <button id="quick-open" aria-label="Quick convert" title="Convert a video from this device and download the result" aria-haspopup="dialog" hidden><svg aria-hidden="true" class="icon"><use href="#i-swap"/></svg> <span>Quick convert</span> <span id="quick-count" class="count" hidden></span></button>
       <button id="scans-toggle" aria-label="Scans" aria-controls="scans" aria-expanded="false" hidden><svg aria-hidden="true" class="icon"><use href="#i-savings"/></svg> <span>Scans</span> <span id="scans-count" class="count" hidden></span></button>
       <button id="watched-toggle" aria-label="Watched folders" aria-controls="watched" aria-expanded="false" hidden><svg aria-hidden="true" class="icon"><use href="#i-eye"/></svg> <span>Watched</span> <span id="watched-count" class="count" hidden></span></button>
       <button id="queue-toggle" aria-label="Queue" aria-controls="queue" aria-expanded="false"><svg aria-hidden="true" class="icon"><use href="#i-queue"/></svg> <span>Queue</span> <span id="queue-count" class="count" hidden></span></button>
       <button id="prefs-open" class="quiet" aria-label="Settings" title="Settings" aria-haspopup="dialog"><svg aria-hidden="true" class="icon"><use href="#i-gear"/></svg></button>
-      <form method="post" action="/logout"><button class="quiet" title="Sign out" aria-label="Sign out"><svg aria-hidden="true" class="icon"><use href="#i-exit"/></svg> <span>Sign out</span></button></form>
+      <form method="post" action="/logout" id="logout"><button class="quiet" title="Sign out" aria-label="Sign out"><svg aria-hidden="true" class="icon"><use href="#i-exit"/></svg> <span>Sign out</span></button></form>
     </div>
   </header>
 
@@ -88,6 +91,7 @@
           <button data-view="slider"><svg aria-hidden="true" class="icon"><use href="#i-compare"/></svg> Slider</button>
           <button data-view="stacked"><svg aria-hidden="true" class="icon"><use href="#i-stack"/></svg> Stacked</button>
         </div>
+        <button id="motion" aria-pressed="false" title="Play this moment on both sides, in step" hidden><svg aria-hidden="true" class="icon"><use href="#i-play"/></svg> <span>Play</span></button>
         <div id="zoombar" class="segments" role="group" aria-label="Zoom">
           <button data-z="fit" aria-pressed="true">Fit</button>
           <button data-z="1" aria-pressed="false">100%</button>
@@ -100,12 +104,12 @@
       <div class="panels" id="panels">
         <figure>
           <figcaption><span>Original</span></figcaption>
-          <div class="frame" tabindex="0"><img id="orig" alt="Original frame" draggable="false"><span class="status"></span>
+          <div class="frame" tabindex="0"><img id="orig" alt="Original frame" draggable="false"><video id="orig-clip" muted playsinline hidden aria-label="Original, playing"></video><span class="status"></span>
             <input type="range" id="split" min="0" max="100" value="50" aria-label="Slider: original on the left, encode on the right"></div>
         </figure>
         <figure>
           <figcaption><span>Encoded <span id="enc-label"></span></span></figcaption>
-          <div class="frame" tabindex="0"><img id="enc" alt="Encoded frame" draggable="false"><span class="status"></span></div>
+          <div class="frame" tabindex="0"><img id="enc" alt="Encoded frame" draggable="false"><video id="enc-clip" muted playsinline hidden aria-label="Encode, playing"></video><span class="status"></span></div>
         </figure>
       </div>
       <div class="strip-head">
@@ -121,6 +125,19 @@
     <div class="encoding-body">
       <h2><svg aria-hidden="true" class="icon"><use href="#i-sliders"/></svg> Encoding</h2>
       <form id="settings" autocomplete="off">
+        <div id="goal-row" class="field" hidden>
+          <label for="goal">What it's for</label>
+          <select id="goal"></select>
+          <small id="goal-hint"></small>
+          <div class="preset-actions">
+            <button type="button" class="quiet" id="preset-save-open">Save as preset</button>
+            <button type="button" class="quiet" id="preset-delete" hidden>Delete preset</button>
+          </div>
+          <div id="preset-save" hidden>
+            <input type="text" id="preset-name" maxlength="40" placeholder="Preset name" aria-label="Preset name">
+            <button type="button" id="preset-save-ok">Save</button>
+          </div>
+        </div>
         <label>Encoder <select id="encoder"></select></label>
         <label id="preset-wrap" hidden>Preset <select id="preset"></select></label>
         <div class="quality">
@@ -136,6 +153,9 @@
         </div>
         <label class="target" title="VMAF compares the encode with the original (0-100). 95 ≈ can't tell them apart; 93 ≈ only on close inspection; 90 and below looks softer. Lower = smaller files. How clip scores count is set by the VMAF pass rule in Settings.">Target VMAF
           <input type="number" id="vmaf-target" min="50" max="99" step="0.5" inputmode="decimal">
+        </label>
+        <label class="option" id="container-row" hidden title="MP4 plays on phones, in browsers and in editors. MKV holds every kind of track, which MP4 can't.">Format
+          <select id="container"><option value="mkv">MKV</option><option value="mp4">MP4</option></select>
         </label>
         <label class="option">Resolution <select id="max-height"><option value="">Source</option></select></label>
         <label class="option" title="Anime and other animation band in flat colour, so they're encoded in 10-bit (x265 and x264 also get animation tuning). Auto decides from the folder or file name, or with the local model if it's on in Settings, per file when you queue a folder.">Content
@@ -158,6 +178,12 @@
             <option>256</option><option>384</option><option>512</option>
           </select>
         </label>
+        <label class="option" id="fit-row" hidden title="Makes a file no bigger than this. It is encoded in H.264 on the CPU, in two passes, with one audio track.">Size limit
+          <input type="number" id="fit-mb" min="0.1" step="any" inputmode="decimal" placeholder="None (MB)">
+        </label>
+        <div class="option trim" id="trim-row" role="group" aria-label="Trim" hidden title="Keep only part of the video. Times like 1:30 or 0:01:30.5.">Trim
+          <span><input type="text" id="trim-start" placeholder="Start" aria-label="Trim start"> <input type="text" id="trim-end" placeholder="End" aria-label="Trim end"></span>
+        </div>
       </form>
       <section id="recommend" hidden>
         <h3><svg aria-hidden="true" class="icon"><use href="#i-bolt"/></svg> Recommendation</h3>
@@ -370,6 +396,58 @@
       </div>
     </form>
   </dialog>
+  <dialog id="quick" aria-labelledby="quick-title">
+    <div class="quick-head">
+      <h2 id="quick-title" class="dialog-title">Quick convert</h2>
+      <button type="button" class="quiet" id="quick-close" aria-label="Close" title="Close"><svg aria-hidden="true" class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <section id="quick-pick">
+      <label id="quick-drop"><svg aria-hidden="true" class="icon"><use href="#i-swap"/></svg>
+        <strong>Drop a video here, or choose one</strong>
+        <small>It stays on your server and is deleted after <span id="quick-hours">24</span> hours without use.</small>
+        <input type="file" id="quick-file" accept="video/*,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.vob">
+      </label>
+    </section>
+    <section id="quick-upload" hidden>
+      <p class="quick-name"></p>
+      <progress id="quick-upload-bar" max="1" value="0" aria-label="Upload"></progress>
+      <p id="quick-upload-status" class="muted" aria-live="polite"></p>
+      <div class="dialog-actions"><button type="button" id="quick-upload-cancel">Cancel</button></div>
+    </section>
+    <form id="quick-goals" hidden>
+      <p class="quick-name"></p>
+      <p id="quick-meta" class="muted"></p>
+      <fieldset><legend>What is it for?</legend>
+        <div id="quick-goal-list"></div>
+      </fieldset>
+      <div id="quick-size" hidden>
+        <span class="segments" role="group" aria-label="Common limits">
+          <button type="button" data-mb="10">10 MB</button><button type="button" data-mb="25">25 MB</button><button type="button" data-mb="50">50 MB</button>
+        </span>
+        <label>or <input type="number" id="quick-mb" min="0.1" step="any" value="10" inputmode="decimal" aria-label="Size limit in MB"> MB</label>
+      </div>
+      <div id="quick-trim" class="trim" role="group" aria-label="Trim">Trim <span><input type="text" id="quick-start" placeholder="Start, like 0:05" aria-label="Trim start"> <input type="text" id="quick-end" placeholder="End, like 1:30" aria-label="Trim end"></span></div>
+      <p id="quick-error" class="bad" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" id="quick-other">Other video</button>
+        <button type="button" id="quick-compare">Compare first</button>
+        <button class="primary" id="quick-go">Convert</button>
+      </div>
+    </form>
+    <section id="quick-job" hidden>
+      <p class="quick-name"></p>
+      <progress id="quick-job-bar" max="1" aria-label="Conversion"></progress>
+      <p id="quick-job-status" aria-live="polite"></p>
+      <video id="quick-result" controls playsinline hidden></video>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" id="quick-cancel">Cancel</button>
+        <button type="button" id="quick-again" hidden>Convert it another way</button>
+        <button type="button" id="quick-next" hidden>Other video</button>
+        <a id="quick-download" class="button primary" hidden>Download</a>
+      </div>
+    </section>
+  </dialog>
+  <div id="drop-hint" hidden><strong>Drop to convert</strong></div>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <form method="dialog">
       <p id="confirm-title" class="dialog-title"></p>
@@ -387,7 +465,7 @@
     <div class="queue-head">
       <h2>Queue</h2>
       <span class="queue-actions">
-        <button type="button" id="queue-pause" class="quiet" title="Stop starting new jobs; a running job finishes">Pause all</button>
+        <button type="button" id="queue-pause" class="quiet" title="Stop starting new jobs from the library; a running job finishes">Pause all</button>
         <button type="button" id="queue-retry" class="quiet" title="Queue every failed job again">Retry failed</button>
         <button type="button" id="queue-copy" class="quiet" title="Copy the jobs shown: each path, and its error if it has one">Copy</button>
         <button type="button" id="queue-clear" class="quiet">Clear</button>

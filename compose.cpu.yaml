@@ -1,0 +1,5 @@
+# No GPU: encodes on the CPU. In .env: COMPOSE_FILE=compose.yaml:compose.cpu.yaml
+services:
+  codec:
+    devices: !reset []
+    group_add: !reset []

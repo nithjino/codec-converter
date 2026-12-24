@@ -1,6 +1,6 @@
 # Codec Converter
 
-A web page for shrinking movies and shows with ffmpeg. It shows what an encode will look like and how big it will be, then encodes files or whole folders in a queue.
+A web page for shrinking movies and shows with ffmpeg. It shows what an encode will look like and how big it will be, then encodes files or whole folders in a queue. It also converts single videos you drop on the page.
 
 ![The compare view: a 2.21 GB film estimated at 707 MB with HEVC on the GPU, VMAF 95.3, the original and the encode under a slider](screenshots/compare.webp)
 
@@ -9,6 +9,23 @@ A web page for shrinking movies and shows with ffmpeg. It shows what an encode w
 Pick a library and a video on the left. Change the settings under **Encoding** on the right. The middle shows the estimated size, the savings and the quality score, above the original and the encode side by side. **File details** lists the tracks and how much of the file is video and audio. **Add to queue** queues the open video, and the **+** beside a file or folder queues it without opening it. Both show a confirmation first.
 
 On a phone, the tabs at the bottom switch between Library, Preview and Encoding.
+
+## Quick convert
+
+Click **Quick convert** in the header, or drop a video anywhere on the page. Choose what it's for, then download the result:
+
+- **Plays anywhere** makes an MP4 with H.264 and AAC, up to 1080p. If the picture already qualifies, it is copied and not re-encoded. HDR becomes SDR.
+- **Smaller, looks the same** makes an HEVC MP4 at the smallest size that reaches the target quality.
+- **Fit a size limit** makes an MP4 under the MB you choose, such as 10 or 25 for a chat. It encodes in H.264 on the CPU in two passes, and lowers the resolution when the limit is tight.
+- **Change to MP4 only** copies the picture bit for bit, so it takes seconds.
+
+You can trim the video first, except when only changing it to MP4. **Compare first** opens it in the preview.
+
+The video is uploaded to your own server and nowhere else. The upload and its results are deleted after 24 hours without use. An upload needs free disk space of twice its size plus 2 GB. A quick convert goes ahead of everything in the queue. If every encode slot is busy, it takes the next one that frees up. It also runs while the queue is paused and outside `ENCODE_HOURS`, and **Hold all**, **Retry failed** and **Clear** leave it alone. The result has no GPS location in it.
+
+## Goals and presets
+
+**What it's for**, at the top of Encoding, fills in the settings for the open video with one choice. The goals are the same as in Quick convert, and you can change any setting afterwards. **Save as preset** keeps your current settings under a name, on every device.
 
 ## Encoders
 
@@ -32,16 +49,22 @@ A new rule applies at once to the open video. Jobs already in the queue and watc
 
 The recommendation has two goals. **For speed**, the default, uses the GPU: AV1, or HEVC where the RX 7000's AV1 encoder would pad the picture, as it does at 1080p. **For quality** uses SVT-AV1 or x265 on the CPU. Its files are about 30% smaller at the same score, but a film can take hours. The queue confirmation says whether a job runs on the GPU or the CPU.
 
-**Auto**, next to Quality, measures each queued file and encodes it at the smallest quality that reaches the target. It skips a file if the encode would save less than 10%. It fails a file if no quality reaches the target.
+**Auto**, next to Quality, measures each queued file and encodes it at the smallest quality that reaches the target. It skips a file if the encode would save less than 10%. When a file is too close to that line to call, it samples up to 12 more places first. It fails a file if no quality reaches the target.
 
 ## Preview
 
 The preview shows the original and the encode either stacked or under a slider you drag. The browser remembers which. There are 10 frames per 30 minutes of video, and at least 3. Zoom is synced between both sides: scroll to zoom, drag to pan, or double-click for 100%.
 
-The size estimate encodes 4 seconds at each frame and scales up to the full length. Copied audio counts at the source's bitrate, and re-encoded audio counts at the bitrate you chose.
+**Play** plays 4 seconds from the chosen frame on both sides, in step. Zoom, pan and the slider work while it plays. Browsers can't play every codec, so both clips are converted to H.264 at a quality high enough to show the encode's own flaws.
+
+The size estimate encodes 4 seconds at each frame and scales up to the full length. Copied audio counts at the source's bitrate, and re-encoded audio counts at the bitrate you chose. **Likely** is the range the real size should fall in. It held for 81% of 4,603 finished encodes.
 
 ## Encoding options
 
+- **Format** is MKV or MP4. MP4 plays on phones, in browsers and in video editors. It can't hold picture subtitles, subtitle styling, attached fonts or cover art. Audio it can't hold becomes AAC. The page says what the open video would lose, and a video that would lose something always keeps its original.
+- **Keep the video as it is**, under Encoder, copies the picture without encoding. Use it to change MKV to MP4, or to change only the audio.
+- **Size limit** encodes to at most that many MB per file, the same way as Quick convert. It keeps one audio track and no subtitles, so it never deletes the original.
+- **Trim** keeps part of the open video, such as 1:30 to 4:00. The original is always kept.
 - **Resolution** scales down to 2160p, 1440p, 1080p, 720p or 480p, and never up. Previews of a smaller encode are scaled back to the source size, the way a player shows them.
 - **Content** is Auto, Animation or Live Action. Animation is encoded in 10-bit, even from an 8-bit source, because flat colour bands in 8-bit. H.264 is the exception, since few players play 10-bit H.264. libx265 also gets the settings from [kokomins' anime guide](https://kokomins.wordpress.com/2019/10/10/anime-encoding-guide-for-x265-and-why-to-never-use-flac/). Auto decides from the path, such as a folder named "anime" or a fansub name like `[Group] Title - 01.mkv`. **Detect animation with a local AI model** in Settings, Video, also checks the picture with OpenAI's CLIP model. It downloads about 240 MB once and runs on the CPU, and nothing is uploaded.
 - **Audio** is copied by default, or re-encoded to Opus or AAC. Copied Blu-ray PCM becomes lossless FLAC, since MKV can't hold it. The recommendation turns FLAC, PCM and ALAC into Opus, because those tracks carry no Atmos or DTS:X. It still copies TrueHD and DTS-HD MA.
@@ -64,17 +87,17 @@ On a screen and browser that show HDR, the preview shows HDR frames. Otherwise b
 
 Dolby Vision profile 5 files are refused. They have no HDR10 picture underneath, so an encode would play green and purple.
 
-## Other refused videos
+## Interlaced and rotated videos
 
 Interlaced videos, such as many TV recordings and DVDs, are refused because an encode would show comb lines on movement. The picture itself is checked for those lines, so clean video that is only flagged as interlaced is encoded.
 
 **Deinterlace interlaced videos** in Settings, Video, encodes them with the comb lines removed. It is off by default because it can leave artifacts, such as jagged edges, flicker or softer detail, and they can't be removed later. The VMAF score doesn't show them, since the encode is compared with the source deinterlaced the same way. Try it on a few files first: turn off **Delete original**, add them to the queue again, and watch the results. Don't use **Retry** for this, because a retried job still deletes the original if it was queued that way. ffmpeg's `fieldmatch` puts film frames back together where it can, and `bwdif` rebuilds only the frames that are still combed. The frame rate stays the same.
 
-Videos with a rotation tag, such as upright phone clips, are refused because an encode could play sideways.
+Videos with a rotation tag, such as upright phone clips, are turned while encoding, so they play upright everywhere. They are decoded on the CPU.
 
 ## Output files
 
-The encode goes next to the original, so `Movie.mkv` becomes `Movie-encoded.mkv`. An **Output folder** in Settings, Output, puts encodes under that folder at the same path as the source instead. An existing encode is never overwritten. Every encode carries a `CODEC_CONVERTER` tag, and a tagged file is never encoded again. While encoding, the file is a hidden `.partial` file, so media servers don't pick it up half-written.
+The encode goes next to the original, so `Movie.mkv` becomes `Movie-encoded.mkv`, or `.mp4` with that format. An **Output folder** in Settings, Output, puts encodes under that folder at the same path as the source instead. An existing encode is never overwritten. Every encode carries a `CODEC_CONVERTER` tag, and a tagged file is never encoded again. While encoding, the file is a hidden `.partial` file, so media servers don't pick it up half-written.
 
 ## Checks on every encode
 
@@ -93,7 +116,7 @@ If the encode or a check fails while the source was decoded on the GPU, the file
 
 **Delete encoded file if verification fails** removes an encode that fails a check. **Damaged audio** re-encodes a file with Opus or AAC audio when the only fault is broken audio copied from the source.
 
-An encode that comes out bigger than the original never replaces it. **Delete encodes that come out bigger than the original**, on by default in Settings, Output, deletes it and marks the job skipped.
+An encode that comes out bigger than the original never replaces it. **Delete encodes that come out bigger than the original**, on by default in Settings, Output, deletes it and marks the job skipped. From halfway through, the encode is stopped as soon as it is clearly going to be bigger, which saves the rest of the time.
 
 ## Deleting originals
 
@@ -109,7 +132,7 @@ The encode is saved to disk before the original is touched. Otherwise the origin
 Two more options go with it, both off by default:
 
 - **Keep deleted originals in a trash folder** moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, so clearing the queue keeps that job. It is deleted for good after `TRASH_DAYS`, 7 by default.
-- **Give the encode the original's name** renames `Movie-encoded.mkv` to `Movie.mkv`, so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
+- **Give the encode the original's name** renames `Movie-encoded.mkv` to `Movie.mkv` (or `Movie.mp4`), so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
 
 ## Queue
 
@@ -120,7 +143,7 @@ The queue survives restarts. An encode cut off by a restart starts over.
   <img src="screenshots/queue.webp" width="49%" alt="The queue after one encode: 2.21 GB became 509 MB, 77% saved">
 </p>
 
-- **Pause all** stops new jobs from starting. **Top** moves a job to the front, and **Hold** skips it until you **Release** it.
+- **Pause all** stops new jobs from starting, except quick converts. **Top** moves a job to the front, and **Hold** skips it until you **Release** it.
 - **Pause** on a running job freezes it, and **Resume** carries on from the same frame.
 - `ENCODE_HOURS` in `.env` starts jobs only in those hours, such as `1-8` or `22-6`, by the container's clock. Set `TZ` for local time.
 - **Encodes at once** in Settings, Performance, runs 1 to 4 jobs together. It starts from `PARALLEL_JOBS` in `.env`. RX 7000 cards have two encoders, so 2 finishes about 1.8 times sooner there. More than that gains nothing.
@@ -130,19 +153,58 @@ The queue survives restarts. An encode cut off by a restart starts over.
 
 **Find savings**, above the file list, ranks the videos in a folder by how much an encode would likely save. It reads each file's details without encoding, so it is a rough guide. Queue with Auto to measure each file. Scans run in the background and are listed under **Scans**.
 
-When you queue a folder, the confirmation offers **Queue + watch** and **Watch only**. A watched folder is checked every 30 minutes, and new videos are queued with the same settings. A file must stay unchanged for 10 minutes first, so downloads can finish. **Watched** in the header lists the folders, where you can stop, start or remove each one.
+When you queue a folder, the confirmation offers **Queue + watch** and **Watch only**. A watched folder is checked every 30 minutes, or as often as `WATCH_MINUTES` says, and new videos are queued with the same settings. A file must stay unchanged for 10 minutes first, so downloads can finish. **Watched** in the header lists the folders, where you can stop, start or remove each one.
+
+## Scripts, phones, Sonarr and Radarr
+
+Set `API_TOKEN` in `.env` to at least 16 characters. `openssl rand -hex 24` makes a good one. Requests can then send it as `Authorization: Bearer <token>`, as `X-Api-Key`, or as the password of basic authentication. It works for `/api/` only.
+
+**Sonarr and Radarr.** Watch the folder here first. In Sonarr or Radarr, add a **Webhook** connection for *On File Import* and *On File Upgrade*, with the URL `http://<host-ip>:8090/api/hooks/new-files`, the method POST, any user name and the token as the password. New files are then queued as soon as they are imported, without the wait for the next check.
+
+**A script or a phone shortcut** converts a video in four requests:
+
+```bash
+API=http://<host-ip>:8090/api AUTH="Authorization: Bearer <token>"
+curl -H "$AUTH" -T clip.mov "$API/quick?name=clip.mov"                      # {"path": "@quick/..."}
+curl -H "$AUTH" --json '{"path": "@quick/...", "goal": "size", "size_mb": 10}' "$API/quick/convert"   # {"job": 12}
+curl -H "$AUTH" "$API/jobs/12"                                              # repeat until "state" is "done"
+curl -H "$AUTH" -OJ "$API/jobs/12/download"
+```
+
+The goals are `play`, `small`, `size` and `mp4`. `start` and `end` trim, in seconds.
 
 ## Run with Docker
 
+On Linux, make a folder for the app and run the setup script in it:
+
 ```bash
-cp .env.example .env   # then set MOUNTS_DIR, LIBRARIES, PUID/PGID, RENDER_GID, APP_USER/APP_PASSWORD
-mkdir -p cache         # so Docker doesn't create it as root
+mkdir codec-converter && cd codec-converter
+curl -fsSLO https://raw.githubusercontent.com/nithjino/codec-converter/main/setup.sh
+sh setup.sh
+docker compose up -d
+```
+
+The script asks where your videos are and what to sign in with. It finds the GPU and the user and group IDs itself, and writes `.env`. Each folder inside the one you name becomes a library. Every other setting is explained in [.env.example](.env.example).
+
+Open `http://<host-ip>:8090` from any machine on the LAN. To update, run `docker compose pull && docker compose up -d`.
+
+| GPU | What it needs |
+|---|---|
+| AMD, Intel | Nothing more. The drivers are in the image. |
+| NVIDIA | The driver and [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) on the host. The script then adds `compose.nvidia.yaml`. |
+| None | Nothing more. The script adds `compose.cpu.yaml`, and encodes run on the CPU. |
+
+Only AMD has been tested on real hardware so far.
+
+### From source
+
+```bash
+git clone https://github.com/nithjino/codec-converter && cd codec-converter
+./setup.sh
 docker compose up -d --build
 ```
 
-Open `http://<host-ip>:<PORT>` from any machine on the LAN.
-
-The page files in `app/static` are mounted from the checkout, so a change there shows after a browser refresh. A change to the Python code needs `docker compose up -d --build`, which restarts a running encode from 0%. Pause the queue and let the current job finish first.
+In a checkout, `compose.override.yaml` builds the image from the source. The page files in `app/static` are mounted from the checkout, so a change there shows after a browser refresh. A change to the Python code needs `docker compose up -d --build`, which restarts a running encode from 0%. Pause the queue and let the current job finish first.
 
 Check that the container sees the GPU:
 
@@ -150,7 +212,7 @@ Check that the container sees the GPU:
 docker compose exec codec vainfo
 ```
 
-The image is Fedora 44 with RPM Fusion's ffmpeg 8, which includes VMAF. `mesa-va-drivers-freeworld` adds H.264 and HEVC GPU encoding, and `mesa-vulkan-drivers` lets the GPU tonemap HDR. Nothing is installed on the host.
+The image is Fedora 44 with RPM Fusion's ffmpeg 8, which includes VMAF. `mesa-va-drivers-freeworld` adds H.264 and HEVC GPU encoding on AMD, `intel-media-driver` and `intel-vpl-gpu-rt` do so on Intel, and `mesa-vulkan-drivers` lets the GPU tonemap HDR. Nothing is installed on the host.
 
 ## Develop and test
 
@@ -164,7 +226,8 @@ On a Mac, run `brew install ffmpeg python` first. Homebrew's ffmpeg has VideoToo
 
 ## Notes
 
-- **Login.** The sign-in page checks `APP_USER` and `APP_PASSWORD`, and the app won't start without them. A session lasts 30 days, but a restart signs you out. After 10 wrong passwords in a minute, sign-in pauses for a minute. The app uses plain HTTP, so keep it on your LAN.
+- **Login.** The sign-in page checks `APP_USER` and `APP_PASSWORD`, and the app won't start without them unless `LOGIN=off`. A session lasts 30 days, but a restart signs you out. After 10 wrong passwords in a minute, sign-in pauses for a minute. The app uses plain HTTP, so keep it on your LAN.
+- **No login.** `LOGIN=off` in `.env` removes the sign-in page. Anyone who can reach the port can then queue encodes and delete originals, so use it only on a network you trust, or behind a proxy that signs people in. Changes sent by other websites you have open are still refused.
 - **Notifications.** Set `NOTIFY_URL` to an ntfy topic, a Discord webhook or a Gotify URL. You get a message when an encode fails, when an original is kept because a check failed, and when the queue empties.
 - **Settings.** They are saved on the server in `CACHE_DIR/prefs.json`, so they are the same on every device and survive rebuilds.
 - **Cache.** Preview clips are deleted once measured. Folders unused for 7 days are deleted, then the oldest ones until the cache is under `CACHE_MAX_GB`, 5 by default.

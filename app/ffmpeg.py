@@ -1,4 +1,5 @@
 """Everything that talks to ffmpeg/ffprobe: probing, encoder detection, arg building, stills, encoding."""
+import bisect
 import errno
 import functools
 import hashlib
@@ -7,6 +8,7 @@ import json
 import os
 import re
 import signal
+import statistics
 import subprocess
 import tempfile
 import threading
@@ -59,6 +61,8 @@ ENCODERS = {
     "libsvtav1": _enc("AV1", "cpu", "-crf", 0, 63, 32, [str(i) for i in range(13, -1, -1)], "6",
                      preset_labels=_SVT_LABELS),
     "libx264": _enc("H.264", "cpu", "-crf", 0, 51, 21, _X26X_PRESETS, "medium", anime=["-tune", "animation"]),
+    # not an encoder: the video goes over bit for bit, to change only the container, the audio or the tracks
+    "copy": _enc("Unchanged", "copy", "", 0, 0, 0),
 }
 
 
@@ -99,6 +103,8 @@ def _hw_input_args(enc, decode=True):
     """The encoder's GPU device and, when GPU_DECODE is on, GPU decoding. A source the GPU can't decode (10-bit H.264,
     MPEG-4, VC-1 on AMD) ffmpeg decodes on the CPU by itself, and video_args' filters take either kind of frame."""
     decode = decode and GPU_DECODE
+    if enc == "copy":
+        return []
     if ENCODERS[enc]["kind"] == "vaapi":
         return ["-init_hw_device", f"vaapi=va:{VAAPI_DEVICE}", "-filter_hw_device", "va",
                 *(["-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi"] if decode else [])]
@@ -219,6 +225,9 @@ def probe(path):
              for s in streams if s["codec_type"] == "audio"]
     bitrate = round(size * 8 / duration)
     num, _, den = (video.get("avg_frame_rate") or "0/1").partition("/")
+    rotation = next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0)
+    # as it's shown: ffmpeg turns the picture before any filter sees it, so every size here is the upright one
+    width, height = (video.get("height"), video.get("width")) if rotation % 180 else (video.get("width"), video.get("height"))
     return {
         "duration": duration,
         "size": size,
@@ -229,13 +238,13 @@ def probe(path):
         "video_index": video["index"],
         "video_codec": video.get("codec_name"),
         "pix_fmt": pix,
-        "width": video.get("width"), "height": video.get("height"),
+        "width": width, "height": height,
         "ten_bit": any(x in pix for x in ("10", "12")),
         "hdr": trc in ("smpte2084", "arib-std-b67"),
         "color": {k: video.get(k) for k in ("color_primaries", "color_transfer", "color_space")},
-        "tagged": TAG in data["format"].get("tags", {}),
+        **_ours(data),
         "dv_profile": next((sd["dv_profile"] for sd in video.get("side_data_list", []) if "dv_profile" in sd), None),
-        "rotation": next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0),
+        "rotation": rotation,
         # MPEG-2 (DVD, TV) can switch mid-file, and its flag tells only how it starts
         "interlaced": (video.get("field_order") in ("tt", "bb", "tb", "bt") or video.get("codec_name") == "mpeg2video")
                       and _combed(path, video["index"], duration),
@@ -260,6 +269,14 @@ def _chapters(data):
 
 # Global tag on every output: once an encode takes the original's name, it's the only sign it's already ours.
 TAG = "CODEC_CONVERTER"
+
+
+def _ours(data):
+    """tagged: an encode of ours, never encoded again. remuxed: we only copied its video, so it still can be."""
+    v = data["format"].get("tags", {}).get(TAG)
+    return {"tagged": v is not None and not v.startswith("copy"), "remuxed": v is not None and v.startswith("copy")}
+
+
 TARGET_BPP = 0.05  # shortcut: one bits/pixel/frame guess for VMAF≈95 on all content; Auto measures the real number per file
 
 
@@ -283,7 +300,7 @@ def quick_info(path):
     return {"codec": video.get("codec_name"), "width": video.get("width") or 0, "height": video.get("height") or 0,
             "fps": fps, "duration": duration, "size": size, "bitrate": round(size * 8 / duration),
             "audio_bits": sum(_stream_bitrate(s) or 0 for s in streams if s["codec_type"] == "audio"),
-            "tagged": TAG in data["format"].get("tags", {})}
+            **_ours(data)}
 
 
 def likely_saving(q):
@@ -309,6 +326,38 @@ def kept_streams(info, langs):
     audio = [a for a in info["audio"] if _lang_ok(a.get("lang"), langs)] or info["audio"]
     subs = [s for s in subs if len(subs) == 1 or s.get("forced") or _lang_ok(s.get("lang"), langs)]
     return audio, subs
+
+
+MP4_VIDEO = ("h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video")
+MP4_AUDIO = ("aac", "ac3", "eac3", "mp3", "alac", "opus", "flac")  # copied into MP4; others become AAC
+MP4_SUBS = ("subrip", "ass", "ssa", "mov_text", "webvtt", "text")  # text only: MP4 can't hold picture subtitles
+
+
+def is_mp4(settings):
+    return settings.get("container") == "mp4"
+
+
+def output_streams(settings, info):
+    """(audio, subs) the output will have: what Keep languages keeps, less what its container can't hold. A size
+    limit leaves room for one audio track and no subtitles."""
+    audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
+    if settings.get("fit_bytes"):
+        return audio[:1], []
+    return audio, [s for s in subs if s["codec"] in MP4_SUBS] if is_mp4(settings) else subs
+
+
+def mp4_losses(settings, info):
+    """What an MP4 made with these settings can't carry over from this file, in words. Nothing for MKV."""
+    if not is_mp4(settings):
+        return []
+    audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
+    copied = (settings.get("audio") or {}).get("mode", "copy") == "copy"
+    odd = sorted({a["codec"] for a in audio if copied and a["codec"] not in MP4_AUDIO})
+    return [what for what, lost in (
+        ("picture subtitles", any(s["codec"] not in MP4_SUBS for s in subs)),
+        ("subtitle styling", any(s["codec"] in ("ass", "ssa") for s in subs)),
+        ("attached fonts", info.get("attachments")), ("cover art", info.get("covers")),
+        (f"{', '.join(odd)} audio (converted to AAC)", odd)) if lost]
 
 
 # Best size-for-quality first. On real films (RX 7800 XT) av1_vaapi q80 and hevc_vaapi q24 both average
@@ -367,7 +416,7 @@ def recommend(info, available, anime=False, goal="speed", crop=None):
     if big and all((a["codec"] or "").startswith(("flac", "alac", "pcm_")) for a in big):
         # no Atmos/DTS:X to lose in these, so Opus is transparent at a fraction of the size (common on anime BDs)
         ch = max(a["channels"] or 2 for a in info["audio"])
-        audio, kbps = "opus", 192 if ch <= 2 else 384 if ch <= 6 else 512
+        audio, kbps = "opus", track_kbps(ch)
         why.append(f"Audio to Opus {kbps} kbps per track: the {', '.join(sorted({a['codec'] for a in big}))} tracks are "
                    "lossless but carry no Atmos/DTS:X, and Opus at this rate sounds the same at a fraction of the size.")
     elif big_bytes > 0.25 * info["size"]:
@@ -385,20 +434,29 @@ def screenshot_times(duration):
     return [round(duration * (i + 0.5) / n, 3) for i in range(n)]
 
 
+def sample_times(info):
+    """screenshot_times, inside the part a trim keeps."""
+    at = info["clip"][0] if info.get("clip") else 0
+    return [round(at + t, 3) for t in screenshot_times(length(info))]
+
+
 # ---------- arg building ----------
 
 MAX_HEIGHTS = [2160, 1440, 1080, 720, 480]
+FIT_HEIGHTS = [*MAX_HEIGHTS, 360, 240]  # a size limit may need less than the page offers
 
 
 def scaled_size(info, max_height, crop=None):
     """(w, h) to downscale to, keeping aspect with even dims; None if no downscale is needed. A cropped picture
-    shrinks by the factor that fits the whole frame in max_height, so "Max 1080p" stays a 1080p-class picture."""
-    if not max_height or info["height"] <= max_height:
+    shrinks by the factor that fits the whole frame in max_height, so "Max 1080p" stays a 1080p-class picture. An
+    upright picture is measured by its width: an upright 1080p phone clip is 1080 wide."""
+    side = min(info["width"], info["height"])
+    if not max_height or side <= max_height:
         return None
-    if max_height not in MAX_HEIGHTS:
+    if max_height not in FIT_HEIGHTS:
         raise ValueError(f"bad max_height {max_height}")
     w, h = crop[:2] if crop else (info["width"], info["height"])
-    return round(w * max_height / info["height"] / 2) * 2, round(h * max_height / info["height"] / 2) * 2
+    return round(w * max_height / side / 2) * 2, round(h * max_height / side / 2) * 2
 
 
 def crop_of(settings):
@@ -430,6 +488,8 @@ def ten_bit(settings, info):
     """Whether the encode is 10-bit. 10-bit anime from an 8-bit source: no banding in flat colour. Not H.264: few
     devices play 10-bit H.264."""
     e = ENCODERS[settings["encoder"]]
+    if e["kind"] == "copy":
+        return info["ten_bit"]
     return e["ten_bit"] and (info["ten_bit"] or (bool(settings.get("anime")) and e["codec"] != "H.264"))
 
 
@@ -443,15 +503,18 @@ def video_args(settings, info):
     """Encoder args for the video stream. settings: {encoder, quality, preset}."""
     name = settings["encoder"]
     e = ENCODERS[name]
+    if e["kind"] == "copy":
+        if is_mp4(settings) and info["video_codec"] not in MP4_VIDEO:
+            raise ValueError(f"MP4 can't hold {info['video_codec']} video as it is; choose an encoder to convert it")
+        if info.get("clip"):
+            raise ValueError("a trim can only start on any frame if the video is re-encoded; choose an encoder")
+        return ["-c:v", "copy"]
     # Profile 5 has no HDR10 picture underneath: without its Dolby Vision metadata, which encodes drop, it plays
     # green and purple, and VMAF can't tell because it decodes the source without the metadata too
     if info.get("dv_profile") == 5:
         raise ValueError("Dolby Vision profile 5 can't be re-encoded: the output would show green and purple colours")
-    # VAAPI encodes drop the rotation without turning the picture, and VMAF can't compare a turned one
-    if info.get("rotation"):
-        raise ValueError("rotated video can't be encoded: the output could play sideways")
     # encoders here mark every frame progressive, so players would show the comb lines
-    if info.get("interlaced") and not DEINTERLACE:
+    if info.get("interlaced") and not (DEINTERLACE or settings.get("deinterlace")):
         raise ValueError("interlaced video can't be encoded: the output would show comb lines on movement. "
                          "Deinterlace in Settings, Video, removes them")
     anime = settings.get("anime")
@@ -486,7 +549,8 @@ def video_args(settings, info):
     q = int(settings.get("quality", e["qdef"]))
     if not e["qmin"] <= q <= e["qmax"]:
         raise ValueError(f"quality {q} out of range for {name}")
-    args += ["-c:v", name, *e["extra"], *(e["anime"] if anime else []), e["qflag"], str(q)]
+    rate = [e["qflag"], str(q)] if not settings.get("video_kbps") else ["-b:v", f"{settings['video_kbps']}k"]
+    args += ["-c:v", name, *e["extra"], *(e["anime"] if anime else []), *rate]
     preset = settings.get("preset") or e["pdef"]
     if e["presets"]:
         if preset not in e["presets"]:
@@ -515,12 +579,19 @@ def audio_retry_settings(settings, info, codec):
     return {**settings, "audio": {**a, "mode": codec, "kbps": kbps}}
 
 
+def track_kbps(channels):
+    """A bitrate at which Opus or AAC sounds like the original."""
+    return 192 if channels <= 2 else 384 if channels <= 6 else 512
+
+
 def audio_args(settings, info):
     a = settings.get("audio") or {"mode": "copy"}
     if a.get("mode", "copy") == "copy":
         args = ["-c:a", "copy"]
         for i, t in enumerate(kept_streams(info, a.get("langs"))[0]):
-            if t.get("codec") == "pcm_bluray":  # MKV can't hold it; FLAC keeps every sample
+            if is_mp4(settings) and t["codec"] not in MP4_AUDIO:
+                args += [f"-c:a:{i}", "aac", f"-b:a:{i}", f"{track_kbps(t.get('channels') or 2)}k"]
+            elif t.get("codec") == "pcm_bluray":  # MKV can't hold it; FLAC keeps every sample
                 args += [f"-c:a:{i}", "flac"]
         return args
     codec = AUDIO_CODECS[a["mode"]]
@@ -530,34 +601,114 @@ def audio_args(settings, info):
     args = ["-c:a", codec, "-b:a", f"{kbps}k"]
     if codec == "libopus":  # libopus rejects "5.1(side)" etc; normalise layouts it can map
         args += ["-af", "aformat=channel_layouts=7.1|5.1|stereo|mono"]
+    if a.get("stereo"):
+        args += ["-ac", "2"]
     return args
 
 
 def gpu_decodes(settings, info):
-    """Whether an encode decodes its source on the GPU; the tonemappers and the deinterlacer take CPU frames."""
-    return GPU_DECODE and not (tonemaps(settings, info) or info.get("interlaced"))
+    """Whether an encode decodes its source on the GPU; the tonemappers, the deinterlacer and the filter that turns a
+    rotated picture upright take CPU frames."""
+    return (GPU_DECODE and settings.get("encoder") != "copy"
+            and not (tonemaps(settings, info) or info.get("interlaced") or info.get("rotation")))
+
+
+def trimmed(info, trim):
+    """info for only [start, end] seconds of the file (either may be None), as info["clip"] = (start, seconds)."""
+    if not trim or not any(trim):
+        return info
+    start, end = max(0.0, trim[0] or 0.0), min(trim[1] or info["duration"], info["duration"])
+    if not end - start >= 0.5:  # also rejects NaN
+        raise ValueError(f"the trim must end after it starts, inside the video's {info['duration']:.1f} s")
+    return {**info, "clip": (start, end - start)}
+
+
+def length(info):
+    """Seconds of video the output will have."""
+    return info["clip"][1] if info.get("clip") else info["duration"]
+
+
+def _input_args(src, settings, info, gpu_decode):
+    """Everything up to the video's -map: devices, decoding, the source, and the part of it a trim keeps."""
+    copy = settings["encoder"] == "copy"
+    seek, cut = [], []
+    if info.get("clip"):
+        start, secs = info["clip"]
+        # always a second early, then cut on the way out: copied audio starts wherever the seek lands, so cut only on
+        # the way in, it would play up to a keyframe's length of sound before the first picture
+        pre = _seek(src, info, max(0.0, start - 1))[0]
+        seek, cut = ["-ss", str(pre)], ["-ss", str(start - pre), "-t", str(secs), "-map_chapters", "-1"]
+    return [*_hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)),
+            *tonemap_args(settings, info)[0], *([] if copy else SOURCE_IN), *seek, "-i", str(src), *cut,
+            "-map", f"0:{info['video_index']}"]
+
+
+# Where phones write where a clip was filmed. Dropped from files made to be sent to someone
+_LOCATION = ("location", "location-eng", "com.apple.quicktime.location.ISO6709")
 
 
 def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
     """covers: the files save_covers made of info["covers"], attached after the source's own attachments."""
-    audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
+    audio, subs = output_streams(settings, info)
+    copy, mp4 = settings["encoder"] == "copy", is_mp4(settings)
     sub_args = []
-    for i, s in enumerate(subs):  # mov_text (mp4) can't go into mkv as-is
-        sub_args += [f"-c:s:{i}", "srt" if s["codec"] == "mov_text" else "copy"]
+    for i, s in enumerate(subs):  # mov_text (mp4) can't go into mkv as-is, and is the only kind that goes into mp4
+        sub_args += [f"-c:s:{i}", "mov_text" if mp4 else "srt" if s["codec"] == "mov_text" else "copy"]
     maps = [x for s in (*audio, *subs) for x in ("-map", f"0:{s['index']}")]
     for i, (path, c) in enumerate(zip(covers, info.get("covers", [])), info.get("attachments", 0)):
         kind = {"mjpeg": "jpeg"}.get(c["codec"], c["codec"]) or "jpeg"  # None: a format ffmpeg can't name
         sub_args += ["-attach", str(path), f"-metadata:s:t:{i}", f"mimetype=image/{kind}",
                      f"-metadata:s:t:{i}", f"filename={c['name'] or 'cover.' + kind.replace('jpeg', 'jpg')}"]
-    return ["ffmpeg", "-hide_banner", "-nostdin", "-y",
-            *_hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)),
-            *tonemap_args(settings, info)[0], *SOURCE_IN, "-i", str(src),
-            "-map", f"0:{info['video_index']}", *maps, "-map", "0:t?",
+    out = (info["video_codec"] if copy else {"HEVC": "hevc"}.get(ENCODERS[settings["encoder"]]["codec"]))
+    # GPU drivers write stream headers that differ from the ones ffmpeg keeps, and hvc1 keeps only ffmpeg's: the picture
+    # broke on AMD. extract_extradata hands MP4 the driver's own
+    bsf = ["-bsf:v", "extract_extradata"] if mp4 and out == "hevc" and not copy else []
+    # faststart: a browser can play it before it's all there. use_metadata_tags: else MP4 drops our tag
+    fmt = [*(["-tag:v", "hvc1"] if out == "hevc" else []),  # Apple players refuse HEVC under its other name
+           "-movflags", "+faststart+use_metadata_tags", "-f", "mp4"] if mp4 else ["-f", "matroska"]
+    # an encode of ours that's only copied stays marked as an encode
+    tag = [] if copy and info.get("tagged") else ["-metadata", f"{TAG}={settings['encoder']} q{settings.get('quality')}"]
+    return ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_input_args(src, settings, info, gpu_decode),
+            *maps, *([] if mp4 else ["-map", "0:t?"]),
             # passthrough: some DVD rips open with frames timed before the file's start, which ffmpeg otherwise drops
-            *video_args(settings, info), "-fps_mode", "passthrough", *audio_args(settings, info), *sub_args, "-c:t", "copy",
-            "-metadata", f"{TAG}={settings['encoder']} q{settings.get('quality')}",
-            "-max_muxing_queue_size", "4096",
-            "-progress", "pipe:1", "-nostats", "-f", "matroska", str(dst)]
+            *video_args(settings, info), *([] if copy else ["-fps_mode", "passthrough"]),
+            *audio_args(settings, info), *sub_args, "-c:t", "copy", *tag,
+            *(x for k in _LOCATION if settings.get("no_location") for x in ("-metadata", f"{k}=")),
+            "-max_muxing_queue_size", "4096", *bsf,
+            "-progress", "pipe:1", "-nostats", *fmt, str(dst)]
+
+
+# ---------- fitting a size limit ----------
+
+FIT_AUDIO = (128, 96, 64, 48)  # kbps, stereo AAC: the most that takes no more than a sixth of the limit
+FIT_BPP = 0.045  # bits per pixel per frame under which H.264 falls apart: then a smaller picture looks better
+FIT_MIN_KBPS = 60
+
+
+def fit(settings, info, scale=1.0):
+    """settings with the video bitrate, resolution and audio that make a file of settings["fit_bytes"]. scale: under
+    1 when a first try came out over."""
+    secs = length(info)
+    total = settings["fit_bytes"] * 8 / 1000 / secs * 0.97 * scale  # 3% for the container
+    audio = output_streams(settings, info)[0]
+    a_kbps = next((k for k in FIT_AUDIO if k <= total / 6), FIT_AUDIO[-1]) if audio else 0
+    kbps = round(total - a_kbps)
+    if kbps < FIT_MIN_KBPS:
+        fits = settings["fit_bytes"] * 8 / 1000 * 0.97 / (FIT_MIN_KBPS + a_kbps)
+        raise ValueError(f"{settings['fit_bytes'] / 1e6:g} MB is too small for {secs:.0f} s of video. Trim it to under "
+                         f"{fits:.0f} s or allow a bigger file")
+    height = settings.get("max_height")
+    most = round(1.5 * info["video_bitrate"] / 1000 * scale)  # more than the source has adds bytes, not detail
+    if info["video_bitrate"] and most < kbps:
+        kbps = max(most, FIT_MIN_KBPS)
+    else:
+        sizes = [height, *(h for h in FIT_HEIGHTS if h < min(info["width"], info["height"], height or 10**6))]
+        def bpp(h):
+            w, h = out_size({**settings, "max_height": h}, info)
+            return kbps * 1000 / (w * h * (info["fps"] or 24))
+        height = next((h for h in sizes if bpp(h) >= FIT_BPP), sizes[-1])
+    return {**settings, "video_kbps": kbps, "max_height": height,
+            "audio": {**(settings.get("audio") or {}), "mode": "aac", "kbps": a_kbps or 128, "stereo": True}}
 
 
 # ---------- stills & samples ----------
@@ -675,6 +826,8 @@ def settings_key(settings, info=None):
         v["tonemap"] = (TONEMAP or {}).get("name")
     if info and info.get("interlaced"):  # never reuse what was measured with the comb lines left in
         v["deint"] = DEINT
+    if info and info.get("clip"):  # a trim is measured on its own stretch of the file
+        v["clip"] = info["clip"]
     return hashlib.sha1(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -808,6 +961,47 @@ def sample_size(src, info, t, settings, cache: Path):
     return _sample(src, info, t, settings, cache, want_png=False)[1:]
 
 
+def motion(src, info, t, settings, cache: Path, tonemap=False):
+    """The seconds around t as a video any browser plays: H.264, close enough to lossless that what you see is the
+    encode's own work. settings None: the source's side. Both sides go through the same filters and come out the same
+    size with the same frames, so they play in step. HDR is always tonemapped here."""
+    start = max(0.0, t - SAMPLE_SECONDS / 2)
+    secs = min(SAMPLE_SECONDS, info["duration"] - start)
+    sdr_in = bool(settings) and tonemaps(settings, info)
+    d = cache / settings_key(settings, info) if settings else cache
+    tm = TONEMAP if tonemap and info["hdr"] and not settings else None
+    out = d / f"motion_{t:.3f}{'_tm-' + tm['name'] if tm else ''}.mp4"
+    with _lock_for(out):
+        if out.exists():
+            return out
+        d.mkdir(parents=True, exist_ok=True)
+        dev, vf = [], display_filter(info, upscale_to=info if settings else None, crop=crop_of(settings or {}),
+                                     sdr_in=sdr_in).removesuffix("format=rgb24")
+        clip = d / f"motion_{t:.3f}.mkv"
+        try:
+            if settings:
+                _encode_clip(src, info, start, secs, settings, clip, "preview encode")
+                source = ["-i", str(clip)]
+            else:
+                pre, off = _seek(src, info, start)
+                source = [*SOURCE_IN, "-ss", str(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
+                          "-map", f"0:{info['video_index']}"]
+                if tm:
+                    dev, chain = _tonemapper(tm["name"], info)
+                    vf = f"{chain},"
+            color = SDR_TAGS if info["hdr"] else [x for flag, k in (
+                ("-color_primaries", "color_primaries"), ("-color_trc", "color_transfer"), ("-colorspace", "color_space"))
+                if info["color"].get(k) not in (None, "unknown") for x in (flag, info["color"][k])]
+            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *source, "-vf",
+                                 f"{vf}crop=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,format=yuv420p", "-c:v", "libx264",
+                                 "-preset", "ultrafast", "-crf", "12", *color, "-fps_mode", "passthrough",
+                                 "-enc_time_base", "demux", "-an", "-sn", "-dn", "-movflags", "+faststart", str(out)],
+                           "preview clip")
+        finally:
+            clip.unlink(missing_ok=True)
+    return out
+
+
 # ---------- black bars ----------
 
 CROP_POINTS, CROP_FRAMES = 40, 3
@@ -921,7 +1115,9 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
     d = cache / settings_key(settings, info)
     out = d / f"vmaf{SCORES}_{TUNE_CLIPS}.json"
     n = TUNE_CLIPS
-    clips = [(max(0.0, info["duration"] * (i + 0.5) / n - SAMPLE_SECONDS / 2), SAMPLE_SECONDS) for i in range(n)]
+    at, dur = info.get("clip") or (0.0, info["duration"])
+    one = min(SAMPLE_SECONDS, dur)
+    clips = [(at + min(max(0.0, dur * (i + 0.5) / n - one / 2), dur - one), one) for i in range(n)]
     size = out_size(settings, info)
     with _lock_for(out):
         if _intact(out):
@@ -932,7 +1128,7 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
         def result(left=0):
             worst = min(scores)
             return {"vmaf": round((sum(scores) + 100 * left) / (len(scores) + left), 2), "worst": round(worst, 2),
-                    "worst_clip": order[scores.index(worst)], "bytes": sizes, "secs": [SAMPLE_SECONDS] * len(sizes)}
+                    "worst_clip": order[scores.index(worst)], "bytes": sizes, "secs": [one] * len(sizes)}
         for step, i in enumerate(order, 1):
             start, secs = clips[i]
             if not keep_going():
@@ -1040,26 +1236,36 @@ def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: Tr
     return res
 
 
+RANGE = 1.3  # standard errors: on 4,603 finished encodes of real shows, 81% came out inside this range
+
+
 def estimate(samples, info, audio_settings):
-    """samples: list of (bytes, seconds). Returns sizes in bytes; audio None when a copied track has no bitrate."""
-    video = None
+    """samples: list of (bytes, seconds). Returns sizes in bytes; audio None when a copied track has no bitrate.
+    low and high: where the total lands about 4 times in 5, from how much the samples differ; None with under 3."""
+    secs = length(info)
+    video = spread = None
     if samples:
-        video = sum(b for b, _ in samples) / sum(s for _, s in samples) * info["duration"]
+        video = sum(b for b, _ in samples) / sum(s for _, s in samples) * secs
+    if len(samples) > 2:
+        rates = [b / s for b, s in samples]
+        spread = RANGE * statistics.stdev(rates) / len(rates) ** 0.5 * secs
     a = audio_settings or {"mode": "copy"}
     kept, _ = kept_streams(info, a.get("langs"))
     if a.get("mode", "copy") == "copy":
         rates = [s["bitrate"] for s in kept]
         if None not in rates:
-            audio = sum(rates) / 8 * info["duration"]
+            audio = sum(rates) / 8 * secs
         elif info.get("audio_bytes") is not None:
             # shortcut: assumes equal-size tracks; measure per track if estimates drift
-            audio = info["audio_bytes"] * len(kept) / len(info["audio"])
+            audio = info["audio_bytes"] * len(kept) / len(info["audio"]) * secs / info["duration"]
         else:
             audio = None
     else:
-        audio = int(a.get("kbps", 128)) * 1000 / 8 * len(kept) * info["duration"]
+        audio = int(a.get("kbps", 128)) * 1000 / 8 * len(kept) * secs
     total = video + (audio or 0) if video is not None else None
-    return {"video": video, "audio": audio, "total": total, "source": info["size"]}
+    return {"video": video, "audio": audio, "total": total, "source": info["size"],
+            "low": max(0, total - spread) if spread is not None else None,
+            "high": total + spread if spread is not None else None}
 
 
 # ---------- full encode ----------
@@ -1214,8 +1420,9 @@ def verify(path, duration, thorough=False, keys=None):
 def _plan_streams(settings, info):
     """How many streams of each kind the encode should have: one video, the audio and subtitles Keep languages
     keeps, and every attachment, cover art included."""
-    audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
-    return {"video": 1, "audio": len(audio), "subtitle": len(subs), "attachment": info.get("attachments", 0) + len(info.get("covers", []))}
+    audio, subs = output_streams(settings, info)
+    return {"video": 1, "audio": len(audio), "subtitle": len(subs),
+            "attachment": 0 if is_mp4(settings) else info.get("attachments", 0) + len(info.get("covers", []))}
 
 
 _HDR10 = ("Mastering display metadata", "Content light level metadata")
@@ -1246,13 +1453,23 @@ def check_output(src, info, dst, settings):
         diff = ", ".join(f"{got[k]} {k} (expected {want[k]})" for k in want if got[k] != want[k])
         raise RuntimeError(f"the output has {diff}")
     chapters = _chapters(data)
-    want = [max(0.0, c - info["start"]) for c in info["chapters"]]  # ffmpeg moves the timeline, chapters too, to 0
+    # ffmpeg moves the timeline, chapters too, to 0; a trim has none
+    want = [] if info.get("clip") else [max(0.0, c - info["start"]) for c in info["chapters"]]
     if len(chapters) != len(want) or any(abs(a - b) > 0.001 for a, b in zip(chapters, want)):
         raise RuntimeError(f"the output has {len(chapters)} chapters where the source has {len(info['chapters'])}, "
                            "or they start at other times")
     v = next(s for s in streams if s["codec_type"] == "video")
     pix = v.get("pix_fmt", "")
-    if (ten := ten_bit(settings, info)) != any(x in pix for x in ("10", "12")) or not (
+    copy = settings["encoder"] == "copy"
+    side = {k: x for sd in v.get("side_data_list", []) for k, x in sd.items()}
+    if (turn := side.get("rotation", 0)) != (info.get("rotation", 0) if copy else 0):  # an encode is already upright
+        raise RuntimeError(f"the output is turned by {turn} degrees, so it would play sideways")
+    if copy and side.get("dv_profile") != info.get("dv_profile"):
+        raise RuntimeError("the output lost its Dolby Vision data")
+    if copy and (v.get("codec_name"), pix) != (info["video_codec"], info["pix_fmt"]):
+        raise RuntimeError(f"the output's video is {v.get('codec_name')} {pix}, not the source's")
+    ten = ten_bit(settings, info)
+    if not copy and ten != any(x in pix for x in ("10", "12")) or not (
             "420" in pix or pix in ("nv12", "p010le")):
         raise RuntimeError(f"the output's video is {pix}; planned {'10' if ten else '8'}-bit 4:2:0")
     tags = {k: v.get(k) for k in ("color_primaries", "color_transfer", "color_space")}
@@ -1260,7 +1477,7 @@ def check_output(src, info, dst, settings):
         want_tags, want_hdr10 = {k: "bt709" for k in tags}, set()
     else:
         known = {k: x for k, x in info["color"].items() if x not in (None, "unknown")}
-        want_tags = known if ten else {}  # 8-bit encodes are written untagged, which players read as BT.709
+        want_tags = known if copy or ten else {}  # 8-bit encodes are written untagged, which players read as BT.709
         want_hdr10 = _hdr10_data(src, str(info["video_index"])) if info["hdr"] else set()
     if bad := {k: tags.get(k) for k, x in want_tags.items() if tags.get(k) != x}:
         raise RuntimeError(f"the output's colours are tagged {bad}, planned {want_tags}")
@@ -1277,10 +1494,19 @@ def check_timing(src, info, dst):
     Returns the output's keyframes."""
     def times(packets, tb):
         # sources timed only by decode timestamps (AVI) have no pts; their dts is the frame's slot
-        ts = sorted(Fraction(int(p.get("pts", p.get("dts")))) * tb for p in packets if "pts" in p or "dts" in p)
-        # closer than the output's clock can show (1 ms in MKV): it gives both the same time
-        return ts, sum(y - x < b_tb for x, y in itertools.pairwise(ts))
-    def mismatch(a, a_same):
+        return sorted(Fraction(int(p.get("pts", p.get("dts")))) * tb for p in packets if "pts" in p or "dts" in p)
+    def same(ts):  # closer than the output's clock can show (1 ms in MKV): it gives both the same time
+        return sum(y - x < b_tb for x, y in itertools.pairwise(ts))
+    def mismatch(a):
+        if not (clip := info.get("clip")):
+            return differs(a)
+        # a trim keeps the frames inside it; which side of a cut the frame on it falls depends on rounding
+        first, last = (bisect.bisect_left(a, Fraction(info["start"] + t)) for t in (clip[0], sum(clip)))
+        if abs(last - first - len(b)) > 1:
+            return f"the output has {len(b)} frames, the source {last - first} in the part kept"
+        return min((differs(a[i:i + len(b)]) for i in (first, first - 1, first + 1) if i >= 0), key=bool)
+    def differs(a):
+        a_same = same(a)
         if len(a) != len(b):
             return f"the output has {len(b)} frames, the source {len(a)}"
         if b_same > a_same:
@@ -1291,14 +1517,17 @@ def check_timing(src, info, dst):
         return ""
     a_pk, a_tb = _packets(src, str(info["video_index"]))
     b_pk, b_tb = _packets(dst, "v:0")
-    b, b_same = times(b_pk, b_tb)
+    b = times(b_pk, b_tb)
+    b_same = same(b)
     tick = max(a_tb, b_tb)
+    if info.get("clip") and b and b[0] > 0.25:
+        raise RuntimeError(f"the output's picture starts {float(b[0]):.1f} s after its sound")
     # Packets aren't always pictures, nor stamped with their picture's time (AVI's dropped-frame packets, MP4's
     # discarded ones, two packets on one time): then match the frames the source decodes to, at the times the encode
     # gave them. A full decode, so only when the packets don't match.
-    if err := mismatch(*times(a_pk, a_tb)):
+    if err := mismatch(times(a_pk, a_tb)):
         frames, damage = _decoded_frames(src, info)
-        if err := mismatch(*times(frames, a_tb)):
+        if err := mismatch(times(frames, a_tb)):
             raise RuntimeError(err + (f"; the source itself has decode errors: {damage[-300:]}" if damage else ""))
     return _keyframes(b_pk, b_tb)
 
@@ -1337,38 +1566,92 @@ def save_covers(src, info, folder):
     return out
 
 
-def encode(src, dst: Path, settings, info, on_progress, set_proc, gpu_decode=True):
+class Outgrown(Exception):
+    """The encode was stopped: it was heading for a file no smaller than the original."""
+
+
+def encode(src, dst: Path, settings, info, on_progress, set_proc, gpu_decode=True, stop_over=None):
     """Encode to a hidden .partial file next to dst; renamed only on success. Raises on failure.
-    Hidden + non-video extension so Jellyfin/Plex scans never pick up a half-written file."""
+    Hidden + non-video extension so Jellyfin/Plex scans never pick up a half-written file.
+    stop_over: raise Outgrown once the file is clearly heading for more bytes than this."""
     with tempfile.TemporaryDirectory() as d:
-        return _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, save_covers(src, info, d))
+        if settings.get("fit_bytes"):
+            return _encode_to_fit(src, dst, settings, info, on_progress, set_proc, Path(d) / "pass")
+        covers = [] if is_mp4(settings) else save_covers(src, info, d)
+        return _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers, stop_over)
 
 
-def _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers):
-    part = partial_path(dst)
-    # GPU decoders fail in their own ways (one dropped to the CPU mid-file, which a VAAPI encoder can't take), so
-    # whatever the error, the CPU gets a try before the job fails
-    for on_gpu in (True, False) if gpu_decode and gpu_decodes(settings, info) else (False,):
-        with tempfile.TemporaryFile("w+", errors="replace") as err:
-            proc = subprocess.Popen(encode_cmd(src, part, settings, info, on_gpu, covers), stdout=subprocess.PIPE,
-                                    stderr=err, text=True, errors="replace")
-            set_proc(proc)
-            assert proc.stdout is not None  # stdout=PIPE above
-            for line in proc.stdout:
-                if line.startswith("out_time_us="):
-                    us = line.split("=", 1)[1].strip()
-                    if us.isdigit():
-                        on_progress(min(1.0, int(us) / 1e6 / info["duration"]))
-            rc = proc.wait()
-            if rc == 0:
-                break
-            part.unlink(missing_ok=True)
-            err.seek(0)
-            msg = err.read()
-        if not on_gpu:
-            raise RuntimeError(_stderr(["ffmpeg"], rc, msg).strip()[-800:] or f"ffmpeg exited {rc}")
+def _run_encode(args, info, on_progress, set_proc, part=None, stop_over=None):
+    """Runs one ffmpeg with -progress. (exit code, stderr)."""
+    with tempfile.TemporaryFile("w+", errors="replace") as err:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err, text=True, errors="replace")
+        set_proc(proc)
+        assert proc.stdout is not None  # stdout=PIPE above
+        for line in proc.stdout:
+            if line.startswith("out_time_us="):
+                us = line.split("=", 1)[1].strip()
+                if us.isdigit():
+                    done = min(1.0, int(us) / 1e6 / length(info))
+                    on_progress(done)
+                    # from halfway, and allowing the rest a quarter fewer bytes a minute: a loud opening and quiet
+                    # credits must not stop an encode that would have come out smaller
+                    if stop_over and part and 0.5 <= done < 1 and (
+                            size := part.stat().st_size) * (1 + 0.75 * (1 - done) / done) >= stop_over:
+                        proc.kill()
+                        proc.wait()
+                        part.unlink(missing_ok=True)
+                        raise Outgrown(f"stopped at {done:.0%}: heading for about {size / done / stop_over - 1:.0%} bigger "
+                                       "than the original")
+        rc = proc.wait()
+        err.seek(0)
+        return rc, err.read()
+
+
+def _failed(rc, msg):
+    return RuntimeError(_stderr(["ffmpeg"], rc, msg).strip()[-800:] or f"ffmpeg exited {rc}")
+
+
+def _finish(part, dst):
     sync(part)  # on the disk before it has its name, and the name before the original can go
     part.replace(dst)
     sync(dst.parent)
     return dst.stat().st_size
 
+
+def _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers, stop_over=None):
+    part = partial_path(dst)
+    # GPU decoders fail in their own ways (one dropped to the CPU mid-file, which a VAAPI encoder can't take), so
+    # whatever the error, the CPU gets a try before the job fails
+    for on_gpu in (True, False) if gpu_decode and gpu_decodes(settings, info) else (False,):
+        rc, msg = _run_encode(encode_cmd(src, part, settings, info, on_gpu, covers), info, on_progress, set_proc,
+                              part, stop_over)
+        if rc == 0:
+            break
+        part.unlink(missing_ok=True)
+        if not on_gpu:
+            raise _failed(rc, msg)
+    return _finish(part, dst)
+
+
+FIT_TRIES = 3
+
+
+def _encode_to_fit(src, dst, settings, info, on_progress, set_proc, log):
+    """Two passes at the bitrate the size limit allows; again a little lower if the file still comes out over."""
+    part, scale = partial_path(dst), 1.0
+    for _ in range(FIT_TRIES):
+        plan = fit(settings, info, scale)
+        two = ["-passlogfile", str(log), "-pass"]
+        first = ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_input_args(src, plan, info, True), *video_args(plan, info),
+                 "-fps_mode", "passthrough", *two, "1", "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
+        cmd = encode_cmd(src, part, plan, info)
+        for n, args in enumerate((first, [*cmd[:-1], *two, "2", cmd[-1]])):
+            rc, msg = _run_encode(args, info, lambda f, n=n: on_progress((f + n) / 2), set_proc)
+            if rc != 0:
+                part.unlink(missing_ok=True)
+                raise _failed(rc, msg)
+        if (size := part.stat().st_size) <= settings["fit_bytes"]:
+            return _finish(part, dst)
+        scale *= settings["fit_bytes"] / size * 0.97
+    part.unlink(missing_ok=True)
+    raise RuntimeError(f"couldn't get it under {settings['fit_bytes'] / 1e6:g} MB; allow a bigger file or trim it")

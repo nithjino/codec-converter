@@ -1,14 +1,19 @@
+# For AMD and Intel GPUs. ./setup.sh writes the .env, and adds compose.nvidia.yaml or compose.cpu.yaml where needed.
 services:
   codec:
-    build: .
+    image: ghcr.io/nithjino/codec-converter:latest
     ports: ["${PORT:-8090}:8080"]
     user: "${PUID:-1000}:${PGID:-1000}"   # encoded files owned by you, not root
     devices: ["/dev/dri:/dev/dri"]
     group_add: ["${RENDER_GID:?set RENDER_GID in .env}"]
     environment:
       LIBRARIES: ${LIBRARIES:-}
-      APP_USER: ${APP_USER:?set APP_USER in .env}
-      APP_PASSWORD: ${APP_PASSWORD:?set APP_PASSWORD in .env}
+      APP_USER: ${APP_USER?set APP_USER in .env}      # the app won't start if it is empty, unless LOGIN=off
+      APP_PASSWORD: ${APP_PASSWORD?set APP_PASSWORD in .env}
+      LOGIN: ${LOGIN:-on}
+      API_TOKEN: ${API_TOKEN:-}
+      WATCH_MINUTES: ${WATCH_MINUTES:-30}
+      VAAPI_DEVICE: ${VAAPI_DEVICE:-/dev/dri/renderD128}
       CACHE_MAX_GB: ${CACHE_MAX_GB:-5}
       VMAF_TARGET: ${VMAF_TARGET:-95}
       ENCODE_HOURS: ${ENCODE_HOURS:-}
@@ -25,6 +30,4 @@ services:
         bind:
           propagation: rslave
       - ${CACHE_DIR:-./cache}:/cache
-      # UI files served live from the checkout: a UI change is a git pull + browser refresh, no restart mid-encode
-      - ./app/static:/srv/app/static:ro
     restart: always

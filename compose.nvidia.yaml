@@ -1,0 +1,11 @@
+# NVIDIA: needs the driver and nvidia-container-toolkit on the host. In .env: COMPOSE_FILE=compose.yaml:compose.nvidia.yaml
+services:
+  codec:
+    devices: !reset []
+    group_add: !reset []
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility,graphics   # video: NVENC; graphics: Vulkan, to tonemap HDR
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]

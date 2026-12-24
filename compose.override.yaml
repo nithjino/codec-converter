@@ -1,0 +1,7 @@
+# Docker Compose adds this file by itself when COMPOSE_FILE isn't set: in a checkout, the image is built from source.
+services:
+  codec:
+    build: .
+    volumes:
+      # UI files served live from the checkout: a UI change is a git pull + browser refresh, no restart mid-encode
+      - ./app/static:/srv/app/static:ro

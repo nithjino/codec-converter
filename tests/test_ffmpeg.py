@@ -1320,7 +1320,7 @@ def test_symlinks_follow_the_encode(clip, tmp_path, monkeypatch):
     (movies / "out.mkv").symlink_to(tmp_path / "outside.mkv")
     # a queued folder's links become the files they point to; one outside the libraries is left out
     assert main._videos_under(movies) == [src]
-    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.rel(dst)}
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.rel(dst), "settings": {}}
     main._delete_original(job, src, dst, ff.probe(src))
     assert job["original_deleted"] and job["error"] is None and not src.exists()
     for name in ("abs", "rel", "chain"):
@@ -1328,7 +1328,7 @@ def test_symlinks_follow_the_encode(clip, tmp_path, monkeypatch):
         assert (movies / f"{name}.mkv").resolve() == dst, name
     assert os.path.isabs(os.readlink(movies / "abs.mkv")) and not os.path.isabs(os.readlink(movies / "rel.mkv"))
     # a job queued under a link's own name keeps it: deleting the link would free nothing
-    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.rel(dst)}
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.rel(dst), "settings": {}}
     main._delete_original(job, movies / "abs.mkv", dst, ff.probe(dst))
     assert not job["original_deleted"] and "symlink" in job["error"] and (movies / "abs.mkv").is_symlink()
 
@@ -2410,13 +2410,12 @@ def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):
     assert not src.exists() and (main.MEDIA_ROOT / saved[0]["path"]).read_bytes() == b"x"
 
 
-def test_rotated_and_interlaced_videos_are_refused_unless_deinterlaced(tmp_path, monkeypatch):
+def test_interlaced_videos_are_refused_unless_deinterlaced(tmp_path, monkeypatch):
     def make(name, *args):
         subprocess.run(["ffmpeg", "-v", "error", *args, str(tmp_path / name)], check=True)
         return ff.probe(tmp_path / name)
     lavfi = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", "2"]
     plain = make("plain.mp4", *lavfi, "-c:v", "libx264", "-pix_fmt", "yuv420p")
-    rotated = make("rotated.mp4", "-display_rotation", "90", "-i", str(tmp_path / "plain.mp4"), "-c", "copy")
     mpeg2 = ["-c:v", "mpeg2video", "-q:v", "3", "-flags", "+ildct+ilme"]
     # two moments woven into each frame, as an interlaced camera films
     interlaced = make("interlaced.ts", *lavfi, "-vf", "scroll=h=0.02,tinterlace=interleave_top,setfield=tff", *mpeg2)
@@ -2425,7 +2424,7 @@ def test_rotated_and_interlaced_videos_are_refused_unless_deinterlaced(tmp_path,
     clean = make("clean.ts", *lavfi, "-vf", "setfield=tff", *mpeg2)  # flagged, but no comb lines
     s = {"encoder": "libx264", "quality": 24, "preset": "medium"}
     assert ff.video_args(s, plain) and ff.video_args(s, clean)
-    for info, why in ((rotated, "rotated"), (interlaced, "interlaced"), (unflagged, "interlaced")):
+    for info, why in ((interlaced, "interlaced"), (unflagged, "interlaced")):
         with pytest.raises(ValueError, match=why):
             ff.video_args(s, info)
     assert ff.settings_key(s, plain) == ff.settings_key(s) != ff.settings_key(s, interlaced)
@@ -2440,8 +2439,6 @@ def test_rotated_and_interlaced_videos_are_refused_unless_deinterlaced(tmp_path,
         clip = tmp_path / f"{name}_clip.mkv"
         subprocess.run(ff._clip_cmd(src, info, 0, 1, s, clip), check=True)
         assert ff.vmaf(src, info, 0, 1, clip, (320, 240)) > ff.vmaf(src, {**info, "interlaced": False}, 0, 1, clip, (320, 240)) + 5
-    with pytest.raises(ValueError, match="rotated"):
-        ff.video_args(s, rotated)
 
 
 def test_frames_timed_before_the_files_start_are_kept(tmp_path):
@@ -2464,3 +2461,298 @@ def test_frames_timed_before_the_files_start_are_kept(tmp_path):
     ff.encode(src, out, settings, info, on_progress=lambda *a: None, set_proc=lambda p: None)
     assert len(ff._packets(out, "v:0")[0]) == len(pts)
     ff.check_timing(src, info, out)
+
+
+# ---------- MP4, copies, rotation, trims, size limits ----------
+
+@pytest.fixture(scope="module")
+def phone(tmp_path_factory):
+    """A 6 s upright phone clip: stored sideways with a rotation tag, AAC audio, and where it was filmed."""
+    d = tmp_path_factory.mktemp("phone")
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:d=6,noise=alls=20:allf=t", "-f", "lavfi", "-i", "sine=d=6",
+            "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(d / "flat.mov"))
+    _ffmpeg("-display_rotation:v:0", "90", "-i", str(d / "flat.mov"), "-c", "copy", "-metadata", "location=+37.1-122.1/",
+            str(d / "phone.mov"))
+    return d / "phone.mov"
+
+
+def _made(src, dst, settings, trim=None):
+    """Encode and run every check; the output's probe."""
+    s = {"quality": 30, "preset": "ultrafast", "audio": {"mode": "copy", "langs": []}, **settings}
+    info = ff.trimmed(ff.probe(src), trim)
+    ff.encode(src, dst, s, info, lambda _p: None, lambda _p: None)
+    ff.verify(dst, ff.quick_info(dst)["duration"], keys=ff.check_output(src, info, dst, s))
+    return ff.probe(dst)
+
+
+@pytest.mark.parametrize("container", ["mkv", "mp4"])
+def test_upright_phone_clips_encode_upright_and_copies_keep_the_tag(phone, tmp_path, container):
+    info = ff.probe(phone)
+    assert (info["width"], info["height"]) == (360, 640)
+    assert not ff.gpu_decodes({"encoder": "libx264"}, info)  # the filter that turns it takes CPU frames
+    out = _made(phone, tmp_path / f"e.{container}", {"encoder": "libx264", "container": container})
+    assert (out["width"], out["height"], out["rotation"], out["tagged"]) == (360, 640, 0, True)
+    out = _made(phone, tmp_path / f"c.{container}", {"encoder": "copy", "quality": 0, "container": container})
+    assert out["rotation"] == info["rotation"] and out["remuxed"] and not out["tagged"]  # so it can still be encoded
+    assert ff.scaled_size({**info, "width": 1080, "height": 1920}, 1080) is None  # upright 1080p is 1080p
+    assert ff.scaled_size({**info, "width": 1080, "height": 1920}, 720) == (720, 1280)
+
+
+def test_mp4_converts_what_it_cannot_hold_and_says_so(tmp_path):
+    srt = tmp_path / "s.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n")
+    src = tmp_path / "a.mkv"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=4", "-f", "lavfi", "-i", "sine=d=4", "-i", str(srt), "-map", "0",
+            "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "pcm_s16le", "-c:s", "ass", "-attach", str(srt),
+            "-metadata:s:t", "mimetype=text/plain", str(src))
+    s = {"encoder": "libx265", "container": "mp4"}
+    out = _made(src, tmp_path / "a.mp4", s)
+    assert [a["codec"] for a in out["audio"]] == ["aac"] and [x["codec"] for x in out["subs"]] == ["mov_text"]
+    assert ff.mp4_losses(s, ff.probe(src)) == ["subtitle styling", "attached fonts", "pcm_s16le audio (converted to AAC)"]
+    assert ff.mp4_losses({**s, "container": "mkv"}, ff.probe(src)) == []
+    tag = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_tag_string", "-select_streams", "v", "-of",
+                          "csv=p=0", str(tmp_path / "a.mp4")], capture_output=True, text=True, check=True).stdout.strip()
+    assert tag == "hvc1"  # Apple players refuse hev1
+    with pytest.raises(ValueError, match="can't hold vp8"):
+        ff.video_args({"encoder": "copy", "container": "mp4"}, {**ff.probe(src), "video_codec": "vp8"})
+
+
+@pytest.mark.parametrize("container", ["mkv", "mp4"])
+def test_trim_keeps_exactly_its_frames(clip, phone, tmp_path, container):
+    dst = tmp_path / f"t.{container}"
+    out = _made(phone, dst, {"encoder": "libx264", "container": container}, [1.5, 4.0])
+    assert out["duration"] == pytest.approx(2.5, abs=0.15)  # copied audio starts with the picture, not at a keyframe
+    info = ff.trimmed(ff.probe(phone), [1.5, 4.5])  # the wrong part: caught
+    with pytest.raises(RuntimeError, match="frames"):
+        ff.check_timing(phone, info, dst)
+    for bad in ([4, 3], [100, None]):
+        with pytest.raises(ValueError, match="trim"):
+            ff.trimmed(info, bad)
+    with pytest.raises(ValueError, match="re-encoded"):
+        ff.video_args({"encoder": "copy"}, info)
+
+
+def test_size_limit_is_kept(phone, tmp_path):
+    s = {"encoder": "libx264", "container": "mp4", "fit_bytes": 400_000, "preset": "medium"}
+    _made(phone, tmp_path / "f.mp4", s)
+    assert 250_000 < (tmp_path / "f.mp4").stat().st_size <= 400_000
+    info = ff.probe(phone)
+    small = ff.fit({**s, "fit_bytes": 120_000}, {**info, "width": 1920, "height": 1080})
+    assert small["max_height"] < 480 and small["audio"]["stereo"]
+    big = ff.fit({**s, "fit_bytes": 10**9}, info)  # no bloating: about the source's own bitrate
+    assert big["video_kbps"] <= 1.5 * info["video_bitrate"] / 1000 + 1 and big["max_height"] is None
+    with pytest.raises(ValueError, match="too small for 6 s"):
+        ff.fit({**s, "fit_bytes": 20_000}, info)
+
+
+def test_estimate_range_and_stopping_an_encode_that_outgrows(phone, tmp_path):
+    e = ff.estimate([(100, 1), (110, 1), (90, 1)], HDR_INFO, {"mode": "opus", "kbps": 128})
+    assert e["low"] < e["total"] < e["high"] and e["high"] - e["total"] == pytest.approx(ff.RANGE * 10 / 3**0.5 * 100)
+    assert ff.estimate([(100, 1)], HDR_INFO, None)["low"] is None
+    dst, seen = tmp_path / "x.mkv", []
+    s = {"encoder": "libx264", "quality": 5, "preset": "ultrafast", "audio": {"mode": "copy"}}
+    long = tmp_path / "long.mkv"
+    _ffmpeg("-stream_loop", "19", "-i", str(phone), "-c", "copy", str(long))
+    with pytest.raises(ff.Outgrown, match="bigger"):
+        ff.encode(long, dst, s, ff.probe(long), seen.append, lambda _p: None, stop_over=1_000_000)
+    assert not list(tmp_path.glob("*x.mkv*")) and 0.5 <= seen[-1] < 0.95
+
+
+def test_motion_clips_match_frame_for_frame(phone, tmp_path):
+    info = ff.probe(phone)
+    a = ff.motion(phone, info, 3.0, None, tmp_path)
+    b = ff.motion(phone, info, 3.0, {"encoder": "libx264", "quality": 40, "preset": "ultrafast", "max_height": 240}, tmp_path)
+    pa, pb = ff.probe(a), ff.probe(b)
+    assert (pa["width"], pa["height"]) == (pb["width"], pb["height"]) == (360, 640)  # scaled back up, so they line up
+    assert len(ff._packets(a, "v:0")[0]) == len(ff._packets(b, "v:0")[0]) == 120
+    assert not list(tmp_path.rglob("*.mkv"))
+
+
+# ---------- goals, quick convert, token, hook, no login ----------
+
+def _app(tmp_path, monkeypatch, **env):
+    for k, v in {"MEDIA_ROOT": tmp_path / "m", "LIBRARIES": "", "CACHE_ROOT": tmp_path / "cache", "APP_USER": "admin",
+                 "APP_PASSWORD": "test", **env}.items():
+        monkeypatch.setenv(k, str(v))
+    (tmp_path / "m" / "Show").mkdir(parents=True, exist_ok=True)
+    import app.main
+    return importlib.reload(app.main)
+
+
+def test_goal_settings(tmp_path, monkeypatch):
+    main = _app(tmp_path, monkeypatch)
+    main.available[:] = ["hevc_vaapi", "h264_vaapi", "libx264", "copy"]
+    info = {"video_codec": "h264", "pix_fmt": "yuv420p", "width": 1920, "height": 1080, "interlaced": False, "hdr": False,
+            "audio": [{"codec": "aac", "channels": 2}]}
+    assert main.goal_settings("play", info) == {"container": "mp4", "audio": "copy", "encoder": "copy"}
+    four_k = main.goal_settings("play", {**info, "width": 3840, "height": 2160, "audio": [{"codec": "dts", "channels": 6}]})
+    assert four_k == {"container": "mp4", "audio": "aac", "kbps": 384, "encoder": "h264_vaapi", "max_height": 1080}
+    assert main.goal_settings("play", {**info, "interlaced": True})["deinterlace"]
+    assert main.goal_settings("small", info)["encoder"] == "hevc_vaapi"
+    monkeypatch.setattr(ff, "TONEMAP", None)
+    with pytest.raises(ValueError, match="tonemap"):
+        main.goal_settings("play", {**info, "hdr": True, "pix_fmt": "yuv420p10le"})
+    with pytest.raises(ValueError, match="vp8"):
+        main.goal_settings("mp4", {**info, "video_codec": "vp8"})
+
+
+def test_quick_convert_upload_to_download(phone, tmp_path, monkeypatch):
+    main = _app(tmp_path, monkeypatch)
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        assert c.put("/api/quick?name=a.mov", content=b"x").status_code == 401
+        _login(c)
+        assert c.put("/api/quick?name=a.exe", content=b"x").status_code == 400
+        r = c.put("/api/quick?name=a.mov", content=b"not a video")
+        assert r.status_code == 400 and not list(main.QUICK_DIR.iterdir())  # nothing left behind
+        path = c.put("/api/quick", params={"name": "../../My clip.MOV"}, content=phone.read_bytes()).json()["path"]
+        assert re.fullmatch(r"@quick/[0-9a-f]{16}/_.._My clip.mov|@quick/[0-9a-f]{16}/[^/]*My clip.mov", path)
+        assert main.media(path).resolve().parent.parent == main.QUICK_DIR
+        assert c.get("/api/probe", params={"path": path}).json()["goals"]["play"]["encoder"] == "copy"
+        for bad in ("@quick/../jobs.json", "@quick/../../etc/passwd", "@quick/"):
+            assert c.get("/api/probe", params={"path": bad}).status_code == 403
+        bad = c.post("/api/quick/convert", json={"path": path, "goal": "size", "size_mb": 0.01})
+        assert bad.status_code == 400 and "too small" in bad.json()["detail"]
+        c.post("/api/queue", json={"paused": True})  # the library's pause doesn't hold these
+        ids = [c.post("/api/quick/convert", json={"path": path, **g}).json()["job"] for g in (
+            {"goal": "play"}, {"goal": "size", "size_mb": 0.4, "start": 1, "end": 5})]
+        jobs = [_poll(lambda i=i: c.get(f"/api/jobs/{i}").json(), lambda j: j["state"] in ("done", "failed", "skipped")) for i in ids]
+        assert [j["state"] for j in jobs] == ["done", "done"], [j["error"] for j in jobs]
+        r = c.get(f"/api/jobs/{ids[1]}/download")
+        assert r.status_code == 200 and len(r.content) <= 400_000 and "My%20clip.mp4" in r.headers["content-disposition"]
+        assert c.get(f"/api/jobs/{ids[0]}/download?inline=1", headers={"Range": "bytes=0-9"}).status_code == 206
+        tags = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags", "-of", "json",
+                               str(main.media(jobs[0]["dst"]))], capture_output=True, text=True, check=True).stdout
+        assert "37.1" not in tags and "CODEC_CONVERTER" in tags  # where it was filmed isn't sent along
+        assert c.get("/api/totals").json()["before"] == 0
+        main.prune_cache(time.time() + 30 * 86400)
+        assert main.media(path).exists()  # not a preview: only purge_quick may take it
+        main.purge_quick()
+        assert main.media(path).exists()
+        main.purge_quick(time.time() + main.QUICK_HOURS * 3600 + 60)
+        assert not main.media(path).exists() and c.get("/api/jobs").json() == []
+
+
+def test_quick_jobs_take_the_next_free_slot_even_when_paused(tmp_path, monkeypatch):
+    main = _app(tmp_path, monkeypatch, ENCODE_HOURS="", PARALLEL_JOBS="2")
+    job = lambda i, state="queued", quick=False: {"id": i, "state": state, "quick": quick, "dst": str(i)}
+    pick = lambda *js: (main.jobs.__setitem__(slice(None), js), (main._next_job() or {}).get("id"))[1]
+    assert pick(job(1, "running"), job(2, "running"), job(3), job(4, quick=True)) is None  # no slot free
+    assert pick(job(1, "running"), job(3), job(4, quick=True)) == 4  # the next one is its, wherever it is in line
+    assert pick(job(1, "running", True), job(3)) == 3
+    for stop in (lambda: main.queue_state.update(paused=True), lambda: monkeypatch.setattr(main, "_may_start", lambda: False)):
+        stop()  # paused, then outside ENCODE_HOURS
+        assert pick(job(1), job(2, quick=True), job(3, quick=True)) == 2
+        assert pick(job(1)) is None
+
+
+def test_bulk_actions_leave_quick_converts_alone(tmp_path, monkeypatch):
+    main = _app(tmp_path, monkeypatch)
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        _login(c)
+        main.queue_state.update(paused=True)
+        with main._jobs_cv:  # held quick converts, so no worker starts them
+            main.jobs[:] = [{"id": i, "state": s, "quick": q, "src": f"{'@quick/a' if q else 'Show'}/{i}.mkv", "dst": str(i),
+                             "size_in": 1, "progress": 0} for i, (s, q) in enumerate(
+                [("queued", False), ("held", True), ("failed", True), ("done", True), ("done", False), ("skipped", False)])]
+        states = lambda: {j["id"]: j["state"] for j in main.jobs}
+        assert c.post("/api/jobs/hold", json={"on": False}).json() == {"changed": 0}
+        assert c.post("/api/jobs/retry-failed").json() == {"retried": 0, "missing": 0}
+        assert c.delete("/api/jobs?which=completed").json()["ok"] and states() == {0: "queued", 1: "held", 2: "failed", 3: "done"}
+        assert c.delete("/api/jobs?which=all").json()["ok"] and states() == {1: "held", 2: "failed", 3: "done"}
+        assert c.delete("/api/jobs/3").json()["ok"] and 3 not in states()  # one by one still works
+
+
+def test_a_broken_ffmpeg_fails_a_quick_convert_instead_of_looping(phone, tmp_path, monkeypatch):
+    main = _app(tmp_path, monkeypatch)
+    from fastapi.testclient import TestClient
+    runs = []
+    def broken(*a, **k):
+        runs.append(1)
+        raise ff.ToolBroken("ffmpeg can't start")
+    monkeypatch.setattr(main.ff, "encode", broken)
+    with TestClient(main.app) as c:
+        _login(c)
+        c.post("/api/queue", json={"paused": True})
+        path = c.put("/api/quick?name=a.mov", content=phone.read_bytes()).json()["path"]
+        i = c.post("/api/quick/convert", json={"path": path, "goal": "play"}).json()["job"]
+        j = _poll(lambda: c.get(f"/api/jobs/{i}").json(), lambda j: j["state"] not in ("queued", "running"))
+        time.sleep(0.5)
+        assert j["state"] == "failed" and "can't start" in j["error"] and len(runs) == 1
+
+
+def test_mp4_never_replaces_an_original_it_cannot_hold(clip, tmp_path, monkeypatch):
+    main = _app(tmp_path, monkeypatch)
+    from fastapi.testclient import TestClient
+    show = tmp_path / "m" / "Show"
+    srt = tmp_path / "s.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n")
+    _ffmpeg("-i", str(clip[1]), "-i", str(srt), "-map", "0", "-map", "1", "-c", "copy", "-c:s", "ass", str(show / "ass.mkv"))
+    shutil.copy(clip[1], show / "plain.mkv")
+    req = {"paths": ["Show"], "encoder": "libx264", "quality": 40, "preset": "ultrafast", "container": "mp4", "audio": "aac",
+           "delete_original": True, "rename": True}
+    with TestClient(main.app) as c:
+        _login(c)
+        assert c.post("/api/jobs", json={**req, "paths": ["Show/plain.mkv"], "end": 2}).status_code == 400  # a part
+        assert c.post("/api/jobs", json={**req, "fit_mb": 5}).status_code == 400
+        c.post("/api/jobs", json=req)
+        js = _poll(lambda: c.get("/api/jobs").json(), lambda js: all(j["state"] not in ("queued", "running") for j in js))
+    by = {j["src"]: j for j in js}
+    assert by["Show/plain.mkv"]["original_deleted"] and (show / "plain.mp4").exists(), by["Show/plain.mkv"]["error"]
+    assert "subtitle styling" in by["Show/ass.mkv"]["error"] and (show / "ass.mkv").exists()
+
+
+def test_api_token(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    token = "0123456789abcdef"
+    main = _app(tmp_path, monkeypatch, API_TOKEN=token)
+    with TestClient(main.app) as c:
+        for ok in ({"headers": {"Authorization": f"Bearer {token}"}}, {"headers": {"X-Api-Key": token}}, {"auth": ("x", token)}):
+            assert c.get("/api/queue", **ok).status_code == 200
+        for bad in ({"headers": {"Authorization": "Bearer nope"}}, {"headers": {"Authorization": "Basic !!"}}, {"auth": ("x", "")}, {}):
+            assert c.get("/api/queue", **bad).status_code == 401
+        assert "login" in str(c.get("/", headers={"X-Api-Key": token}).url)  # the API only
+    main = _app(tmp_path, monkeypatch, API_TOKEN="")
+    with TestClient(main.app) as c:
+        assert c.get("/api/queue", headers={"Authorization": "Bearer "}).status_code == 401
+    with pytest.raises(RuntimeError, match="16 characters"), TestClient(_app(tmp_path, monkeypatch, API_TOKEN="short").app):
+        pass
+
+
+def test_login_off(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    main = _app(tmp_path, monkeypatch, LOGIN="off", APP_USER="", APP_PASSWORD="")
+    with TestClient(main.app) as c:
+        assert c.get("/", follow_redirects=False).status_code == 200
+        assert c.get("/login", follow_redirects=False).headers["location"] == "/"
+        assert c.get("/api/capabilities").json()["login"] is False
+        assert c.delete("/api/totals", headers={"Origin": "http://testserver"}).status_code == 200
+        assert c.delete("/api/totals", headers={"Origin": "http://evil.example"}).status_code == 401  # another website
+        assert c.delete("/api/totals", headers={"Origin": "null"}).status_code == 401
+        proxied = {"Origin": "https://codec.example", "Sec-Fetch-Site": "same-origin"}  # a proxy that changes Host
+        assert c.delete("/api/totals", headers=proxied).status_code == 200
+        assert c.delete("/api/totals", headers={**proxied, "Sec-Fetch-Site": "cross-site"}).status_code == 401
+    with pytest.raises(RuntimeError, match="must be set"), TestClient(  # a typo never opens it up
+            _app(tmp_path, monkeypatch, LOGIN="offf", APP_USER="", APP_PASSWORD="").app):
+        pass
+
+
+def test_sonarr_hook_queues_a_finished_import_at_once(clip, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    main = _app(tmp_path, monkeypatch)
+    assert main._names_in({"series": {"path": "/tv/Show"}, "episodeFile": {"relativePath": "S01/ep.mkv", "path": "C:\\tv\\ep.mkv"},
+                           "episodeFiles": [{"path": "/tv/b.mkv"}]}) == {"Show", "ep.mkv", "b.mkv"}
+    with TestClient(main.app) as c:
+        _login(c)
+        c.post("/api/queue", json={"paused": True})
+        c.post("/api/watches", json={"paths": ["Show"], "encoder": "libx264", "quality": 30})
+        shutil.copy(clip[1], tmp_path / "m" / "Show" / "new.mkv")  # just written, so a normal pass waits for it to settle
+        main._watch_pass()
+        assert c.get("/api/jobs").json() == []
+        assert c.post("/api/hooks/new-files", content=b"{").status_code == 400
+        c.post("/api/hooks/new-files", json={"eventType": "Test", "episodeFile": {"path": "/tv/new.mkv"}})
+        r = c.post("/api/hooks/new-files", json={"eventType": "Download", "episodeFile": {"path": "/tv/new.mkv"}})
+        assert r.json() == {"watched_folders": 1}
+        js = _poll(lambda: c.get("/api/jobs").json(), bool)
+        assert [j["src"] for j in js] == ["Show/new.mkv"]

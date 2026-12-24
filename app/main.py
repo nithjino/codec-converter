@@ -1,4 +1,6 @@
 """Web API + encode queue."""
+import base64
+import binascii
 import collections
 import itertools
 import json
@@ -14,10 +16,11 @@ import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import (
     FileResponse,
@@ -28,6 +31,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.requests import ClientDisconnect
 
 from . import detect
 from . import ffmpeg as ff
@@ -59,6 +63,14 @@ NOTIFY_URL = os.environ.get("NOTIFY_URL", "").strip()
 ANIME_MODEL_DIR = CACHE_ROOT / "anime-model"
 APP_USER = os.environ.get("APP_USER", "")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+# "off": no sign-in page, so anyone who can reach the port can use the app. Anything else keeps it, typos included
+LOGIN = os.environ.get("LOGIN", "").strip().lower() != "off"
+# For scripts, phone shortcuts, Sonarr and Radarr: sent as a Bearer token, an X-Api-Key header or a Basic password
+API_TOKEN = os.environ.get("API_TOKEN", "").strip()
+# Files dropped on the page to convert and download, each in its own folder; jobs and the page call them @quick/...
+QUICK = "@quick/"
+QUICK_DIR = CACHE_ROOT / "quick"
+QUICK_HOURS = 24
 
 available: list[str] = []
 detector = detect.Detector(ANIME_MODEL_DIR)
@@ -66,9 +78,11 @@ detector = detect.Detector(ANIME_MODEL_DIR)
 
 @asynccontextmanager
 async def lifespan(_app):
-    if not APP_USER or not APP_PASSWORD:  # fail closed: never serve the media libraries without a login
-        raise RuntimeError("APP_USER and APP_PASSWORD must be set")
-    available[:] = ff.detect_encoders()
+    if LOGIN and not (APP_USER and APP_PASSWORD):  # fail closed: no login only when it's asked for
+        raise RuntimeError("APP_USER and APP_PASSWORD must be set (or LOGIN=off, to use the app without signing in)")
+    if API_TOKEN and len(API_TOKEN) < 16:  # guessable: nothing slows down wrong tries at it
+        raise RuntimeError("API_TOKEN must be at least 16 characters, for example from: openssl rand -hex 24")
+    available[:] = [*ff.detect_encoders(), "copy"]
     ff.TONEMAP = ff.detect_tonemapper()
     ff.AVIF_STILLS = ff.detect_avif()
     threading.Thread(target=_prune_loop, daemon=True).start()
@@ -112,7 +126,31 @@ def _credentials_ok(user: str, password: str) -> bool:
     return ok_user & ok_password
 
 
+def _token_ok(request: Request) -> bool:
+    if not API_TOKEN or not request.url.path.startswith("/api/"):
+        return False
+    kind, _, value = request.headers.get("authorization", "").partition(" ")
+    if kind.lower() == "basic":
+        try:
+            value = base64.b64decode(value).decode().partition(":")[2]
+        except (binascii.Error, UnicodeDecodeError):
+            return False
+    return secrets.compare_digest((value or request.headers.get("x-api-key", "")).encode(), API_TOKEN.encode())
+
+
+def _from_our_page(request: Request) -> bool:
+    """With no login there's no cookie to keep other websites out: a page elsewhere, open in a browser on this network,
+    could send changes here. Browsers say where such a request comes from; scripts and apps say nothing."""
+    origin = request.headers.get("origin")
+    return (request.method in ("GET", "HEAD") or not origin
+            or request.headers.get("sec-fetch-site") == "same-origin"  # over HTTPS, where a proxy may have changed Host
+            # shortcut: a site whose DNS is switched to this address passes (DNS rebinding); a list of allowed hosts stops it
+            or urllib.parse.urlsplit(origin).netloc == request.headers.get("host"))
+
+
 def _signed_in(request: Request) -> bool:
+    if not LOGIN:
+        return _from_our_page(request)
     token = request.cookies.get(SESSION_COOKIE, "")
     expires = _sessions.get(token)
     if expires and expires < time.time():
@@ -124,7 +162,7 @@ def _signed_in(request: Request) -> bool:
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     """Everything except the login page needs a session: page, API calls and images."""
-    if request.url.path in ("/login", "/favicon.svg") or _signed_in(request):
+    if request.url.path in ("/login", "/favicon.svg") or _signed_in(request) or _token_ok(request):
         r = await call_next(request)
         if not request.url.path.startswith("/api/"):  # page, app.js, css: revalidate each load, never run stale code
             r.headers["Cache-Control"] = "no-cache"
@@ -194,10 +232,11 @@ def prune_cache(now: float | None = None):
     if not CACHE_ROOT.is_dir():
         return
     # ages first: deleting anything below would bump a folder's mtime and make it look freshly used
-    dirs = [(now - d.stat().st_mtime, d) for d in CACHE_ROOT.iterdir() if d.is_dir() and d != ANIME_MODEL_DIR]
-    for f in CACHE_ROOT.rglob("*.mkv"):  # sample clips left by a crash (normally deleted right away)
-        if now - f.stat().st_mtime > 3600:
-            f.unlink(missing_ok=True)
+    dirs = [(now - d.stat().st_mtime, d) for d in CACHE_ROOT.iterdir() if d.is_dir() and d not in (ANIME_MODEL_DIR, QUICK_DIR)]
+    for _, d in dirs:
+        for f in d.rglob("*.mkv"):  # sample clips left by a crash (normally deleted right away)
+            if now - f.stat().st_mtime > 3600:
+                f.unlink(missing_ok=True)
     kept = []
     for age, d in dirs:
         if age > 7 * 86400:
@@ -214,7 +253,7 @@ def prune_cache(now: float | None = None):
 
 def _prune_loop():
     while True:
-        for task in (prune_cache, purge_trash):  # apart, so a preview file vanishing mid-scan never holds up the trash
+        for task in (prune_cache, purge_trash, purge_quick):  # apart, so a preview file vanishing mid-scan never holds up the trash
             try:
                 task()
             except Exception as e:  # noqa: BLE001 - logged; the loop must keep running, so it's tried again next hour
@@ -235,7 +274,14 @@ def _in_library(p: Path, root: Path = MEDIA_ROOT, names: list[str] | None = None
 
 def safe_path(rel: str, root: Path = MEDIA_ROOT, names: list[str] | None = None) -> Path:
     """Resolve a browser-supplied path; it must stay inside one library (blocks .., symlink escapes
-    and the other drives that share the mount)."""
+    and the other drives that share the mount), or be a quick convert's own file."""
+    if rel.startswith(QUICK):
+        p = media(rel).resolve()
+        if not p.is_relative_to(QUICK_DIR) or len(p.relative_to(QUICK_DIR).parts) != 2:
+            raise HTTPException(403, "path outside the media libraries")
+        if not p.is_file():
+            raise HTTPException(404, "that upload is gone: they are kept for a day")
+        return p
     p = (root / rel.lstrip("/")).resolve()
     if not _in_library(p, root, names):
         raise HTTPException(403, "path outside the media libraries")
@@ -245,12 +291,20 @@ def safe_path(rel: str, root: Path = MEDIA_ROOT, names: list[str] | None = None)
 
 
 def rel(p: Path) -> str:
+    if p.is_relative_to(QUICK_DIR):
+        return f"{QUICK}{p.relative_to(QUICK_DIR)}"
     return str(p.relative_to(MEDIA_ROOT))
 
 
-def encoded_path(src: Path) -> Path:
-    """Output sits next to the original: Movie (2009).mkv -> Movie (2009)-encoded.mkv"""
-    return src.with_name(src.stem + ENCODED_SUFFIX + ".mkv")
+def media(path: str) -> Path:
+    """The file a job's or the page's path stands for: rel's reverse."""
+    return QUICK_DIR / path.removeprefix(QUICK) if path.startswith(QUICK) else MEDIA_ROOT / path
+
+
+def encoded_path(src: Path, ext: str = ".mkv", trim=None) -> Path:
+    """Output sits next to the original: Movie (2009).mkv -> Movie (2009)-encoded.mkv. A trim's name says which part."""
+    part = "" if not trim else "-" + "-".join("end" if t is None else f"{t:g}s" for t in (trim[0] or 0, trim[1]))
+    return src.with_name(src.stem + part + ENCODED_SUFFIX + ext)
 
 
 _probe_cache: dict[str, dict] = {}
@@ -266,6 +320,8 @@ def load(rel_path: str):
     cache = CACHE_ROOT / key
     if cache.exists():
         os.utime(cache)  # mark as recently used so pruning evicts other files first
+    if rel_path.startswith(QUICK):
+        os.utime(src.parent)
     return src, _probe_cache[key], cache
 
 
@@ -279,7 +335,7 @@ def parse_langs(langs: str) -> list[str]:
 
 def settings_from(encoder: str, quality: int | None, preset: str | None, audio: str = "copy", kbps: int = 128,
                   max_height: int | None = None, anime: bool = False, langs: str = "", crop: bool = False,
-                  tonemap: bool = False):
+                  tonemap: bool = False, container: str = "mkv"):
     if encoder not in available:
         raise HTTPException(400, f"encoder {encoder!r} not available")
     e = ff.ENCODERS[encoder]
@@ -290,7 +346,8 @@ def settings_from(encoder: str, quality: int | None, preset: str | None, audio: 
     return {"encoder": encoder, "quality": e["qdef"] if quality is None else quality,
             "preset": preset or e["pdef"], "max_height": max_height,
             "audio": {"mode": audio, "kbps": kbps, "langs": parse_langs(langs)},
-            "anime": anime, "crop": crop, **({"tonemap": True} if tonemap else {})}  # only when set: old cache keys stay
+            "anime": anime, "crop": crop, **({"tonemap": True} if tonemap else {}),  # only when set: old cache keys stay
+            **({"container": "mp4"} if container == "mp4" else {})}
 
 
 def detect_anime(src, info, cache) -> bool:
@@ -323,7 +380,10 @@ def capabilities():
             "thorough_speed": queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
             "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "checks", "delete_bigger", "prefs_merge", "clear_keeps_trash",
-                         *(["tonemap"] if ff.TONEMAP else []), *(["hdr_preview"] if ff.AVIF_STILLS else [])], "max_parallel": MAX_PARALLEL}
+                         "mp4", "trim", "quick", "est_range", "goals",
+                         *(["fit", "motion"] if "libx264" in available else []),
+                         *(["tonemap"] if ff.TONEMAP else []), *(["hdr_preview"] if ff.AVIF_STILLS else [])], "max_parallel": MAX_PARALLEL,
+            "login": LOGIN, "quick_hours": QUICK_HOURS, "watch_minutes": WATCH_MINUTES}
 
 
 @app.get("/api/browse")
@@ -367,7 +427,7 @@ def probe(path: str, crop: bool = False):
     src, info, cache = load(path)
     anime = ff.looks_like_anime(path) or detect_anime(src, info, cache)
     box = ff.detect_crop(src, info, cache) if crop else None  # only asked for: the first time takes a few seconds
-    return {**info, "crop": box, "times": ff.screenshot_times(info["duration"]), "anime": anime,
+    return {**info, "goals": goals(info), "crop": box, "times": ff.screenshot_times(info["duration"]), "anime": anime,
             "recommended": {goal: ff.recommend(info, available, anime, goal, box) for goal in ("speed", "quality")}}
 
 
@@ -389,6 +449,21 @@ def still_encoded(path: str, t: float, encoder: str, quality: int | None = None,
     return FileResponse(png, headers={"X-Sample-Bytes": str(nbytes), "X-Sample-Seconds": str(secs)})
 
 
+@app.get("/api/clip/original")
+def clip_original(path: str, t: float, tonemap: bool = False):
+    src, info, cache = load(path)
+    return FileResponse(ff.motion(src, info, t, None, cache, tonemap))
+
+
+@app.get("/api/clip/encoded")
+def clip_encoded(path: str, t: float, encoder: str, quality: int | None = None, preset: str | None = None,
+                 max_height: int | None = None, anime: bool = False, crop: bool = False, tonemap: bool = False):
+    src, info, cache = load(path)
+    settings = with_crop(settings_from(encoder, quality, preset, max_height=max_height, anime=anime, crop=crop,
+                                       tonemap=tonemap), src, info, cache)
+    return FileResponse(ff.motion(src, info, t, settings, cache))
+
+
 # ---------- size estimate ----------
 # Samples for one (file, video settings) are encoded in the background. Only the most recently
 # requested estimate keeps running, so dragging the quality slider doesn't pile up work.
@@ -396,6 +471,13 @@ def still_encoded(path: str, t: float, encoder: str, quality: int | None = None,
 _estimates: dict[tuple, dict] = {}
 _est_lock = threading.Lock()
 _est_current: list = [None]
+
+
+Container = Literal["mkv", "mp4"]
+
+
+def _est_key(src, settings, info=None):
+    return ff.file_key(src), ff.settings_key(settings), (info or {}).get("clip")
 
 
 def _run_estimate(key, src, info, settings, cache, times):
@@ -416,12 +498,21 @@ def _run_estimate(key, src, info, settings, cache, times):
 @app.get("/api/estimate")
 def get_estimate(path: str, encoder: str, quality: int | None = None, preset: str | None = None,
                  audio: str = "copy", kbps: int = 128, max_height: int | None = None, anime: bool = False,
-                 langs: str = "", crop: bool = False, tonemap: bool = False):
+                 langs: str = "", crop: bool = False, tonemap: bool = False, container: Container = "mkv",
+                 start: float | None = None, end: float | None = None):
     src, info, cache = load(path)
-    settings = with_crop(settings_from(encoder, quality, preset, audio, kbps, max_height, anime, langs, crop, tonemap),
-                         src, info, cache)
-    times = ff.screenshot_times(info["duration"])
-    key = (ff.file_key(src), ff.settings_key(settings))
+    settings = with_crop(settings_from(encoder, quality, preset, audio, kbps, max_height, anime, langs, crop, tonemap,
+                                       container), src, info, cache)
+    info = ff.trimmed(info, [start, end])
+    more = {"losses": ff.mp4_losses(settings, info), "padded": ff.padded_size(settings, info),
+            # stream indexes the output leaves in, so the page can mark the rest as dropped
+            "kept": [t["index"] for t in itertools.chain(*ff.output_streams(settings, info))]}
+    if encoder == "copy":  # nothing to sample: the video's bytes are the source's
+        ff.video_args(settings, info)  # says why when it can't be copied like this
+        return {**ff.estimate([(info["video_bitrate"] / 8, 1)], info, settings["audio"]), "done": 0, "of": 0,
+                "error": None, **more}
+    times = ff.sample_times(info)
+    key = _est_key(src, settings, info)
     with _est_lock:
         st = _estimates.setdefault(key, {"samples": {}, "running": False, "error": None})
         _est_current[0] = key
@@ -432,10 +523,7 @@ def get_estimate(path: str, encoder: str, quality: int | None = None, preset: st
         if st["error"]:
             _estimates.pop(key)  # reported once below; the next request tries again (done samples are on disk)
     return {**ff.estimate(list(st["samples"].values()), info, settings["audio"]),
-            "done": len(st["samples"]), "of": len(times), "error": st["error"],
-            "padded": ff.padded_size(settings, info),
-            # stream indexes Keep languages leaves in, so the page can mark the rest as dropped
-            "kept": [t["index"] for t in itertools.chain(*ff.kept_streams(info, settings["audio"]["langs"]))]}
+            "done": len(st["samples"]), "of": len(times), "error": st["error"], **more}
 
 
 # ---------- VMAF: quality search and score of the current settings ----------
@@ -486,6 +574,11 @@ def _target(target):
         raise HTTPException(400, str(e))
 
 
+def _measurable(encoder):
+    if encoder == "copy":
+        raise HTTPException(400, "the video isn't re-encoded, so there is no quality to measure")
+
+
 def _with_estimate(st, info, ok, target, rule, gap):
     r = st["result"]
     est = ff.estimate(list(zip(r["bytes"], r["secs"])), info, {"mode": "copy"}) if r and ok(r) else None
@@ -497,15 +590,18 @@ def _with_estimate(st, info, ok, target, rule, gap):
 @app.get("/api/tune")
 def get_tune(path: str, encoder: str, target: float | None = None, preset: str | None = None,
              max_height: int | None = None, anime: bool = False, crop: bool = False, rule: Rule = "both",
-             gap: float | None = None, tonemap: bool = False):
+             gap: float | None = None, tonemap: bool = False,
+             start: float | None = None, end: float | None = None):
     """Smallest-file quality for this file that meets the VMAF target, with this encoder, preset and size."""
     src, info, cache = load(path)
     base = with_crop(settings_from(encoder, None, preset, max_height=max_height, anime=anime, crop=crop,
                                    tonemap=tonemap),
                      src, info, cache)
+    info = ff.trimmed(info, [start, end])
+    _measurable(encoder)
     t, g = _target(target), _gap(rule, gap)
     # one search per encoder at a time: the recommendation and Auto quality may use different encoders
-    st = _background(f"tune:{encoder}", (ff.file_key(src), ff.settings_key({**base, "quality": None}), t, rule, g),
+    st = _background(f"tune:{encoder}", (*_est_key(src, {**base, "quality": None}, info), t, rule, g),
                      lambda keep, step: ff.tune(src, info, base, cache, t, keep, step, rule, g))
     return _with_estimate(st, info, lambda r: r["quality"] is not None, t, rule, g)
 
@@ -513,14 +609,17 @@ def get_tune(path: str, encoder: str, target: float | None = None, preset: str |
 @app.get("/api/score")
 def get_score(path: str, encoder: str, quality: int | None = None, preset: str | None = None,
               max_height: int | None = None, target: float | None = None, anime: bool = False,
-              crop: bool = False, rule: Rule = "both", gap: float | None = None, tonemap: bool = False):
+              crop: bool = False, rule: Rule = "both", gap: float | None = None, tonemap: bool = False,
+             start: float | None = None, end: float | None = None):
     """VMAF of the user's current video settings on this file; target and rule only set the pass/fail it reports."""
     src, info, cache = load(path)
     settings = with_crop(settings_from(encoder, quality, preset, max_height=max_height, anime=anime, crop=crop,
                                        tonemap=tonemap),
                          src, info, cache)
+    info = ff.trimmed(info, [start, end])
+    _measurable(encoder)
     t, g = _target(target), _gap(rule, gap)
-    st = _background("score", (ff.file_key(src), ff.settings_key(settings)),
+    st = _background("score", _est_key(src, settings, info),
                      lambda keep, step: ff.score(src, info, settings, cache, keep, step))
     return _with_estimate(st, info, lambda r: True, t, rule, g)
 
@@ -567,7 +666,7 @@ def _load_scans():
 def _scan(d: Path, keep_going, on_step):
     """The videos under d ranked by likely saving (top 200), and the same totalled per first subfolder of d
     (a show, when d is a shows library); files already encoded next to them are left out."""
-    files = [f for f in _videos_under(d) if not encoded_path(f).exists()]
+    files = [f for f in _videos_under(d) if not any(encoded_path(f, x).exists() for x in (".mkv", ".mp4"))]
     found, groups, unreadable = [], {}, 0
     for i, f in enumerate(files):
         if not keep_going():
@@ -735,6 +834,8 @@ def _may_start() -> bool:
 
 
 def _count(job):
+    if job.get("quick"):  # a file someone converted to send, not library space saved
+        return
     totals["before"] += job["size_in"]
     totals["after"] += job["size_out"]
 
@@ -805,9 +906,10 @@ def _time_left():
     shortcut: assumes the queue keeps encoding at the running jobs' combined bytes/s and skips Auto's ~1 min
     measuring; per-file durations would need a probe each."""
     with _jobs_cv:
-        runs = [j for j in jobs if j["state"] == "running" and j.get("eta") is not None]
-        running = sum(j["state"] == "running" for j in jobs)
-        waiting = [j["size_in"] for j in jobs if j["state"] == "queued"]
+        library = [j for j in jobs if not j.get("quick")]  # a quick convert's speed says nothing about the queue's
+        runs = [j for j in library if j["state"] == "running" and j.get("eta") is not None]
+        running = sum(j["state"] == "running" for j in library)
+        waiting = [j["size_in"] for j in library if j["state"] == "queued"]
     if not runs:
         return None, 0
     left = [j["size_in"] * (1 - j["progress"]) for j in runs]
@@ -881,15 +983,16 @@ def _load_jobs():
         return
     for j in loaded:
         for k, v in (("relinked", []), ("rename", False), ("trash", False), ("renamed", False), ("trashed_until", None),
-                     ("delete_bigger", True), ("src_key", None)):
+                     ("delete_bigger", True), ("src_key", None), ("quick", False), ("allow_bigger", False),
+                     ("est_range", None)):
             j.setdefault(k, v)  # saved by a version without it
         if j["state"] == "running":  # interrupted by the restart: it starts over, so its half-written file is useless
             j.update(state="queued", progress=0.0, paused=False, speed=None, eta=None, check_only=False)
             try:  # deleted now, not when it reruns: it may be cancelled or skipped first and linger, hidden
-                ff.partial_path(MEDIA_ROOT / j["dst"]).unlink(missing_ok=True)
+                ff.partial_path(media(j["dst"])).unlink(missing_ok=True)
                 # cut short while checking its finished encode, original untouched: check that file, don't encode again
-                j["check_only"] = (j.get("phase") in ("verifying", "replacing") and (MEDIA_ROOT / j["dst"]).exists()
-                                   and ff.file_key(MEDIA_ROOT / j["src"]) == j.get("src_key"))
+                j["check_only"] = (j.get("phase") in ("verifying", "replacing") and (media(j["dst"])).exists()
+                                   and ff.file_key(media(j["src"])) == j.get("src_key"))
             except OSError as e:  # e.g. its drive isn't mounted: never stop the app starting
                 print(f"couldn't tidy up job {j['id']}: {e}", flush=True)
     with _jobs_cv:
@@ -919,10 +1022,16 @@ class JobRequest(BaseModel):
     tonemap: bool = False  # HDR files are tonemapped to SDR; SDR files are encoded as usual
     langs: str = ""  # keep only these audio/subtitle languages, e.g. "eng, jpn"; empty: all tracks
     crop: bool = False  # cut off black bars, measured per file when the job starts
+    container: Container = "mkv"
+    fit_mb: float | None = Field(None, gt=0, le=1e6)  # make a file no bigger than this, whatever quality that allows
+    start: float | None = Field(None, ge=0)  # keep only this part of the video, in seconds
+    end: float | None = Field(None, gt=0)
+    deinterlace: bool = False  # even with Deinterlace off in Settings
     watch_only: bool = False  # a watch that leaves the folder's current videos alone and queues only new ones
 
 
 WAITING = ("queued", "running", "held")  # jobs not finished: a file in one of these isn't queued again
+MORE_SAMPLES = 12  # at most, for an Auto job whose estimate is too close to call
 AUTO_MIN_SAVING = 0.10  # Auto jobs that would save less than this are skipped: the file is already efficient
 
 
@@ -974,15 +1083,56 @@ def _videos_under(p: Path, bad: list[str] | None = None):
     return list(dict.fromkeys(found))  # a link and its file in the same folder: one job
 
 
-@app.post("/api/jobs")
-def add_jobs(req: JobRequest):
+def _job_settings(req: JobRequest) -> dict:
+    """The encode settings a request asks for, checked."""
     settings = settings_from(req.encoder, req.quality, req.preset, req.audio, req.kbps, req.max_height,
-                             langs=req.langs, crop=req.crop, tonemap=req.tonemap)
+                             langs=req.langs, crop=req.crop, tonemap=req.tonemap, container=req.container)
     if req.tonemap and not ff.TONEMAP:
         raise HTTPException(400, "this machine can't tonemap HDR to SDR")
-    if req.auto_target is not None:
+    if req.fit_mb is not None:
+        if "libx264" not in available:
+            raise HTTPException(400, "a size limit needs the libx264 encoder, which doesn't work here")
+        e = ff.ENCODERS["libx264"]  # two passes hit a size; the GPU encoders can only aim near it
+        settings |= {"encoder": "libx264", "quality": e["qdef"], "preset": e["pdef"], "fit_bytes": int(req.fit_mb * 1e6)}
+    elif req.auto_target is not None:
+        _measurable(req.encoder)
         settings |= {"quality": None, "auto_target": _target(req.auto_target),  # quality is set per file
                      "auto_rule": req.vmaf_rule, "auto_gap": _gap(req.vmaf_rule, req.vmaf_gap)}
+    if req.start or req.end:
+        settings["trim"] = [req.start, req.end]
+    if req.deinterlace:
+        settings["deinterlace"] = True
+    return settings
+
+
+def _new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
+    est = _estimates.get(_est_key(src, settings)) if not settings.get("trim") else None
+    job = {"id": None, "src": rel(src), "dst": rel(dst),  # id: given when it joins the queue
+           "settings": settings, "state": "queued", "progress": 0.0, "error": None,
+           "size_in": src.stat().st_size, "size_out": None, "estimate": None, "est_range": None,
+           # filled in later by Auto; created now so a job never gains keys while being serialised
+           "phase": None, "step": 0, "vmaf": None,
+           "delete_original": req.delete_original, "delete_bad_output": req.delete_bad_output,
+           "thorough_check": req.thorough_check, "delete_bigger": req.delete_bigger,
+           # a copied video is as big as it was, and a file for sending may need more bytes to play everywhere
+           "allow_bigger": settings["encoder"] == "copy" or "fit_bytes" in settings, "quick": False,
+           "src_key": None,  # the source's size and time when its encode starts
+           "original_deleted": False, "relinked": [],
+           "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
+           "paused": False, "speed": None, "eta": None}
+    if est and est["samples"]:
+        _set_estimate(job, ff.estimate(list(est["samples"].values()), _probe_cache[ff.file_key(src)], settings["audio"]))
+    return job
+
+
+def _set_estimate(job, est):
+    job["estimate"] = est["total"]
+    job["est_range"] = None if est["low"] is None else [round(est["low"]), round(est["high"])]
+
+
+@app.post("/api/jobs")
+def add_jobs(req: JobRequest):
+    settings = _job_settings(req)
     out = safe_path(req.output) if req.output else None
     if out and not out.is_dir():
         raise HTTPException(400, "output folder is not a directory")
@@ -990,6 +1140,11 @@ def add_jobs(req: JobRequest):
         raise HTTPException(400, "renaming or trashing the original needs delete_original")
     if req.rename and out:
         raise HTTPException(400, "the encode can only take the original's name when it's saved next to it")
+    if (trim := settings.get("trim")) and not (len(req.paths) == 1 and safe_path(req.paths[0]).is_file()):
+        raise HTTPException(400, "a trim is for one file at a time")
+    if req.delete_original and (trim or req.fit_mb):  # both leave out part of the original
+        raise HTTPException(400, "a trimmed or size-limited copy can't replace the original: turn off Delete original")
+    ext = f".{req.container}"
     added, already_encoded, bad_names = [], 0, []
     # walked before taking the lock: a big library takes a while, and Pause, Cancel and the workers wait on it
     walked = {p: _videos_under(safe_path(p), bad_names) for p in req.paths}
@@ -1001,28 +1156,14 @@ def add_jobs(req: JobRequest):
             src = rel(f)
             if src in active:
                 continue
-            dst = out / rel(encoded_path(f)) if out else encoded_path(f)
+            dst = encoded_path(f, ext, trim)
+            dst = out / rel(dst) if out else dst
             if dst.exists():  # the worker would only skip it; leave it out instead of filling the queue
                 already_encoded += 1
                 continue
             # None: the worker asks the local model, which needs the file probed first
             anime = ff.looks_like_anime(src) or (None if detector.ready() else False)
-            s = {**settings, "anime": anime if req.anime is None else req.anime}
-            est = _estimates.get((ff.file_key(f), ff.settings_key(s)))
-            job = {"id": None, "src": src, "dst": rel(dst),  # id: given when it joins the queue
-                   "settings": s, "state": "queued", "progress": 0.0, "error": None,
-                   "size_in": f.stat().st_size, "size_out": None, "estimate": None,
-                   # filled in later by Auto; created now so a job never gains keys while being serialised
-                   "phase": None, "step": 0, "vmaf": None,
-                   "delete_original": req.delete_original, "delete_bad_output": req.delete_bad_output,
-                   "thorough_check": req.thorough_check, "delete_bigger": req.delete_bigger,
-                   "src_key": None,  # the source's size and time when its encode starts
-                   "original_deleted": False, "relinked": [],
-                   "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
-                   "paused": False, "speed": None, "eta": None}
-            if est and est["samples"]:
-                job["estimate"] = ff.estimate(list(est["samples"].values()),
-                                              _probe_cache[ff.file_key(f)], s["audio"])["total"]
+            job = _new_job(f, dst, {**settings, "anime": anime if req.anime is None else req.anime}, req)
             active.add(src)
             new.append(job)
     with _jobs_cv:
@@ -1050,12 +1191,34 @@ def list_jobs(show: str = "all", q: str = "", limit: int | None = None):
         return Response(json.dumps(shown[:limit]), media_type="application/json", headers={"X-Total": str(len(shown))})
 
 
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: int):
+    return _job(job_id)
+
+
+@app.get("/api/jobs/{job_id}/download")
+def download(job_id: int, inline: bool = False):
+    """A finished job's file; inline: to play on the page."""
+    job = _job(job_id)
+    if job["state"] != "done":
+        raise HTTPException(409, "this job has no finished file")
+    p = media(job["dst"])
+    if not p.is_file():
+        raise HTTPException(404, "the file is gone")
+    name = p.name
+    if job.get("quick"):
+        os.utime(p.parent)  # still in use: kept another day
+        name = Path(job["src"]).stem + p.suffix
+    return FileResponse(p, filename=name, content_disposition_type="inline" if inline else "attachment",
+                        media_type="video/mp4" if p.suffix == ".mp4" else "video/x-matroska")
+
+
 @app.delete("/api/jobs")
 def clear_jobs(which: str):
     """Clear finished jobs ("completed"), only successful ("done"), failed ("failed") or skipped ("skipped") ones,
     or every job not running ("all"); a running job finishes first. All but "failed" and "skipped" start the
     all-time totals again from zero: those jobs never counted toward them. A job whose original is in the trash
-    stays, since only it can restore the original."""
+    stays, since only it can restore the original. So do quick converts, which go with their upload (purge_quick)."""
     drop = {"completed": lambda s: s not in WAITING, "all": lambda s: s != "running",
             "done": lambda s: s == "done", "failed": lambda s: s == "failed",
             "skipped": lambda s: s == "skipped"}.get(which)
@@ -1063,7 +1226,7 @@ def clear_jobs(which: str):
         raise HTTPException(400, "which must be completed, done, failed, skipped or all")
     with _jobs_cv:
         in_trash = {(t["job_id"], t["src"]) for t in trash}
-        jobs[:] = [j for j in jobs if not drop(j["state"]) or (j["id"], j["src"]) in in_trash]
+        jobs[:] = [j for j in jobs if j.get("quick") or not drop(j["state"]) or (j["id"], j["src"]) in in_trash]
         if which not in ("failed", "skipped"):
             totals.update(before=0, after=0)
     _save_jobs()
@@ -1079,13 +1242,13 @@ def _requeue(job):
 
 @app.post("/api/jobs/retry-failed")
 def retry_failed():
-    """Queue every failed job again, except ones whose file is gone or already waiting in the queue."""
+    """Queue every failed job again, except quick converts and ones whose file is gone or already waiting in the queue."""
     missing = 0
     with _jobs_cv:
         active = {j["src"] for j in jobs if j["state"] in WAITING}
         again = []
-        for job in [j for j in jobs if j["state"] == "failed"]:
-            if not (MEDIA_ROOT / job["src"]).exists():
+        for job in [j for j in jobs if j["state"] == "failed" and not j.get("quick")]:
+            if not (media(job["src"])).exists():
                 missing += 1
             elif job["src"] not in active:
                 active.add(job["src"])
@@ -1152,10 +1315,11 @@ class HoldMany(BaseModel):
 @app.post("/api/jobs/hold")
 def hold_jobs(req: HoldMany):
     """Hold every waiting job whose path contains q (every one when q is empty), or release every such held one:
-    set a queue aside while a newer folder encodes, then put it back in line where it was."""
+    set a queue aside while a newer folder encodes, then put it back in line where it was. Not quick converts."""
     q = req.q.casefold()
     with _jobs_cv:
-        hit = [j for j in jobs if j["state"] == ("queued" if req.on else "held") and q in j["src"].casefold()]
+        hit = [j for j in jobs if j["state"] == ("queued" if req.on else "held") and q in j["src"].casefold()
+               and not j.get("quick")]
         for j in hit:
             j["state"] = "held" if req.on else "queued"
         _jobs_cv.notify_all()
@@ -1193,13 +1357,14 @@ def pause_job(job_id: int, req: Toggle):
 
 @app.post("/api/jobs/{job_id}/top")
 def job_to_top(job_id: int):
-    """Move a queued job to the front of the waiting ones, so it starts next."""
+    """Move a queued job to the front of the waiting ones, so it starts next: after any quick converts."""
     with _jobs_cv:
         job = _job(job_id)
         if job["state"] != "queued":
             raise HTTPException(409, "only a waiting job can be moved")
         jobs.remove(job)
-        jobs.insert(next((i for i, j in enumerate(jobs) if j["state"] == "queued"), len(jobs)), job)
+        jobs.insert(next((i for i, j in enumerate(jobs) if j["state"] == "queued"
+                          and (job.get("quick") or not j.get("quick"))), len(jobs)), job)
     _save_jobs()
     return {"ok": True}
 
@@ -1234,8 +1399,8 @@ def restore_original(job_id: int):
         entry = _trash_entry(job)
         if entry is None:
             raise HTTPException(409, "the original isn't in the trash")
-        src, kept = MEDIA_ROOT / job["src"], MEDIA_ROOT / entry["path"]
-        back = encoded_path(src)
+        src, kept = media(job["src"]), MEDIA_ROOT / entry["path"]
+        back = encoded_path(src, Path(job["dst"]).suffix)
         if job["renamed"] and back.exists():
             raise HTTPException(409, f"{rel(back)} already exists")
         if src.exists() and not (job["renamed"] and job["dst"] == job["src"]):
@@ -1244,7 +1409,7 @@ def restore_original(job_id: int):
             raise HTTPException(409, "the trashed original is missing (is its drive mounted?)")
         try:
             if job["renamed"]:
-                (MEDIA_ROOT / job["dst"]).rename(back)
+                (media(job["dst"])).rename(back)
                 job.update(dst=rel(back), renamed=False)
             kept.rename(src)
         except OSError as e:
@@ -1295,12 +1460,169 @@ def purge_trash(now: float | None = None):
         _save_jobs()
 
 
+# ---------- goals and quick convert ----------
+# A goal is what the file is for; the settings follow from it and the file. The Encoding panel offers them for library
+# files, and quick convert for files dropped on the page.
+
+Goal = Literal["play", "small", "size", "mp4"]
+_PLAY_ORDER = ["h264_nvenc", "h264_qsv", "h264_videotoolbox", "h264_vaapi", "libx264"]
+# HEVC before AV1: these files are for other people's devices, and phones from before 2023 can't play AV1
+_SMALL_ORDER = ["hevc_nvenc", "hevc_qsv", "hevc_vaapi", "hevc_videotoolbox", "libx265", "av1_nvenc", "av1_qsv", "libsvtav1"]
+
+
+def goal_settings(goal: Goal, info, size_mb: float | None = None) -> dict:
+    """The JobRequest fields that reach a goal for this file. ValueError says why it can't be reached."""
+    video, side = info["video_codec"], min(info["width"], info["height"])
+    channels = max((a["channels"] or 2 for a in info["audio"]), default=2)
+    audio = ({"audio": "copy"} if all(a["codec"] in ("aac", "mp3") for a in info["audio"])
+             else {"audio": "aac", "kbps": ff.track_kbps(channels)})
+    base = {"container": "mp4", **audio, **({"deinterlace": True} if info["interlaced"] else {})}
+    if goal == "mp4":
+        if video not in ff.MP4_VIDEO:
+            raise ValueError(f"MP4 can't hold {video} video unchanged. Plays anywhere converts it")
+        return {"container": "mp4", "audio": "copy", "encoder": "copy"}
+    if goal == "small":
+        if not (name := next((n for n in _SMALL_ORDER if n in available), None)):
+            raise ValueError("no HEVC or AV1 encoder works on this machine")
+        return {**base, "encoder": name, "auto_target": ff.VMAF_TARGET}
+    if goal == "size":
+        if not size_mb:
+            raise ValueError("say how many MB the file may take")
+        out = {**base, "encoder": "libx264", "fit_mb": size_mb}
+    elif video == "h264" and info["pix_fmt"] in ("yuv420p", "yuvj420p") and side <= 1080 and not info["interlaced"]:
+        return {**base, "encoder": "copy"}  # already plays anywhere: only the container and audio may not
+    else:
+        if not (name := next((n for n in _PLAY_ORDER if n in available), None)):
+            raise ValueError("no H.264 encoder works on this machine")
+        out = {**base, "encoder": name, **({"max_height": 1080} if side > 1080 else {})}
+    if info["hdr"]:  # H.264 is 8-bit, which can't show HDR
+        if not ff.TONEMAP:
+            raise ValueError("this video is HDR, and this machine can't tonemap it to SDR")
+        out["tonemap"] = True
+    return out
+
+
+def goals(info) -> dict:
+    out = {}
+    for g in get_args(Goal):
+        try:
+            out[g] = goal_settings(g, info, 10)
+        except ValueError as e:
+            out[g] = {"error": str(e)}
+    return out
+
+
+QUICK_EXTS = ff.VIDEO_EXTS | {".3gp", ".mpg", ".mpeg", ".vob", ".flv", ".ogv", ".mts", ".wmv", ".asf"}
+QUICK_FREE = 2 * 1024**3  # left free on the cache drive, which the queue is saved on too
+
+
+class QuickRequest(BaseModel):
+    path: str
+    goal: Goal
+    size_mb: float | None = Field(None, gt=0, le=1e5)
+    start: float | None = Field(None, ge=0)
+    end: float | None = Field(None, gt=0)
+
+
+def _room_for(size: int):
+    if shutil.disk_usage(QUICK_DIR).free < size + QUICK_FREE:
+        raise HTTPException(507, "not enough free space on the server's cache drive for this file")
+
+
+@app.put("/api/quick")
+async def upload(request: Request, name: str, goal: Goal | None = None, size_mb: float | None = None,
+                 start: float | None = None, end: float | None = None):
+    """Take a video as the request's body. With a goal, convert it at once."""
+    name = re.sub(r"[\x00-\x1f/\\]", "_", name).lstrip(".")
+    stem, ext = os.path.splitext(name)
+    stem = stem.encode()[:150].decode(errors="ignore") or "video"
+    if ext.lower() not in QUICK_EXTS:
+        raise HTTPException(400, f"not a video file this app knows: {ext or name}")
+    QUICK_DIR.mkdir(parents=True, exist_ok=True)
+    size = request.headers.get("content-length", "")
+    _room_for(2 * int(size) if size.isdigit() else 0)  # the file and its result
+    folder = QUICK_DIR / secrets.token_hex(8)
+    folder.mkdir()
+    dst = folder / f"{stem}{ext.lower()}"
+    try:
+        with dst.open("wb") as f:
+            got = checked = 0
+            async for chunk in request.stream():
+                await run_in_threadpool(f.write, chunk)
+                got += len(chunk)
+                if got - checked > 256 * 1024**2:  # a chunked body doesn't say its size first
+                    checked = got
+                    _room_for(got)
+        path = rel(dst)
+        try:
+            await run_in_threadpool(load, path)
+        except ValueError as e:
+            raise HTTPException(400, f"ffmpeg can't read this as a video: {e}") from e
+        if goal is None:
+            return {"path": path}
+        req = QuickRequest(path=path, goal=goal, size_mb=size_mb, start=start, end=end)
+        return await run_in_threadpool(quick_convert, req)
+    except (ClientDisconnect, HTTPException, ValueError, OSError) as e:
+        shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(e, ClientDisconnect):  # upload cancelled: nobody is left to read this
+            return Response(status_code=499)
+        raise
+
+
+@app.post("/api/quick/convert")
+def quick_convert(req: QuickRequest):
+    """Convert an uploaded file, ahead of the library's jobs."""
+    if not req.path.startswith(QUICK):
+        raise HTTPException(400, "not an uploaded file")
+    src, info, _ = load(req.path)
+    job_req = JobRequest(paths=[req.path], **goal_settings(req.goal, info, req.size_mb), start=req.start, end=req.end)
+    settings = _job_settings(job_req)
+    part = ff.trimmed(info, settings.get("trim"))  # says what's wrong now, not when the job runs
+    if part.get("clip") and settings["encoder"] == "copy":  # a cut on any frame needs an encode
+        if req.goal == "mp4":
+            raise ValueError("trimming needs the video converted: choose Plays anywhere")
+        settings["encoder"] = next((n for n in _PLAY_ORDER if n in available), None)
+        if not settings["encoder"]:
+            raise ValueError("no H.264 encoder works on this machine")
+        settings |= {"quality": ff.ENCODERS[settings["encoder"]]["qdef"], "preset": ff.ENCODERS[settings["encoder"]]["pdef"]}
+    if settings.get("fit_bytes"):
+        ff.fit(settings, part)
+    settings["no_location"] = True  # these files are for sending: don't tell where a phone clip was filmed
+    # its own name each time, so the same upload can be converted for two goals
+    job = _new_job(src, src.with_name(f"{src.stem}-{secrets.token_hex(3)}.{job_req.container}"),
+                   {**settings, "anime": False}, job_req)
+    job.update(quick=True, allow_bigger=req.goal != "small")
+    with _jobs_cv:
+        job["id"] = next(_ids)
+        at = next((i for i, j in enumerate(jobs) if j["state"] == "queued" and not j.get("quick")), len(jobs))
+        jobs.insert(at, job)
+        _jobs_cv.notify_all()
+    _save_jobs()
+    return {"path": req.path, "job": job["id"]}
+
+
+def purge_quick(now: float | None = None):
+    """Delete uploads nobody has used for QUICK_HOURS, with their results and jobs."""
+    now = now or time.time()
+    if not QUICK_DIR.is_dir():
+        return
+    for d in list(QUICK_DIR.iterdir()):
+        mine = f"{QUICK}{d.name}/"
+        with _jobs_cv:
+            if now - d.stat().st_mtime < QUICK_HOURS * 3600 or any(
+                    j["state"] in WAITING and j["src"].startswith(mine) for j in jobs):
+                continue
+            jobs[:] = [j for j in jobs if not j["src"].startswith(mine)]
+        shutil.rmtree(d, ignore_errors=True)
+        _save_jobs()
+
+
 # ---------- watched folders ----------
 # A watch queues new videos that appear in a folder, with the queue settings in force when it was made.
 # Files there at the start are queued right away (like the + button), unless it's watch-only, and remembered as seen;
 # later passes queue only files not seen before, by ff.file_key, so a replaced file counts as new.
 
-WATCH_EVERY = 1800  # seconds; shortcut: a fixed interval, make it an env var if anyone asks
+WATCH_MINUTES = float(os.environ.get("WATCH_MINUTES") or 30)
 SETTLE_SECONDS = 600  # a file changed more recently may still be downloading or copying: it waits for a later pass
 _watch_ids = itertools.count(1)
 
@@ -1364,9 +1686,17 @@ def delete_watch(watch_id: int):
     return {"ok": True}
 
 
-def _watch_pass(now: float | None = None):
-    """Queue the new, settled videos of every watched folder. Our own encodes (tagged) are only remembered."""
-    now = now or time.time()
+_watch_lock = threading.Lock()  # the loop and Sonarr's calls: two passes at once would each queue the same files
+
+
+def _watch_pass(now: float | None = None, ready: set[str] | frozenset[str] = frozenset()):
+    """Queue the new, settled videos of every watched folder. Our own encodes (tagged) are only remembered.
+    ready: names of files known to be complete, which needn't settle first."""
+    with _watch_lock:
+        _check_watches(now or time.time(), ready)
+
+
+def _check_watches(now, ready):
     probed = False
     for w in list(watches):  # noqa: PERF101 - a copy: Remove can take a watch out from another thread mid-loop
         if w.get("paused"):  # watches saved before Stop existed have no "paused"
@@ -1377,7 +1707,7 @@ def _watch_pass(now: float | None = None):
             for f in _videos_under(d):
                 try:
                     key = ff.file_key(f)
-                    if key in seen or now - f.stat().st_mtime < SETTLE_SECONDS:
+                    if key in seen or (f.name not in ready and now - f.stat().st_mtime < SETTLE_SECONDS):
                         continue
                     if key not in _scan_cache:  # the savings finder's probe cache: one quick ffprobe per file
                         q = ff.quick_info(f)
@@ -1386,7 +1716,10 @@ def _watch_pass(now: float | None = None):
                         probed = True
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     continue  # unreadable for now (e.g. still being written): tried again next pass
-                (ours if _scan_cache[key].get("tagged") else fresh).append((f, key))
+                q = _scan_cache[key]
+                # a file whose video we only copied can still be encoded, but not copied again and again
+                done = q.get("tagged") or (q.get("remuxed") and w["request"]["encoder"] == "copy")
+                (ours if done else fresh).append((f, key))
             r = add_jobs(JobRequest(**w["request"], paths=[rel(f) for f, _ in fresh])) if fresh else {"added": []}
             w.update(seen=[*w["seen"], *(k for _, k in (*fresh, *ours))], added=w["added"] + len(r["added"]),
                      error=None)
@@ -1401,9 +1734,37 @@ def _watch_pass(now: float | None = None):
         _save_scans()
 
 
+def _names_in(data) -> set[str]:
+    """File names under any "path" or "relativePath" in a webhook's JSON: Sonarr's and Radarr's are shaped differently
+    and change between versions. Names only, since their folders are mounted elsewhere than ours."""
+    if isinstance(data, list):
+        return set().union(*map(_names_in, data))
+    if not isinstance(data, dict):
+        return set()
+    found = set().union(*(_names_in(v) for v in data.values()))
+    return found | {re.split(r"[\\/]", v)[-1] for k, v in data.items() if k in ("path", "relativePath") and isinstance(v, str)}
+
+
+@app.post("/api/hooks/new-files")
+async def new_files(request: Request):
+    """Check the watched folders now instead of at the next interval. Files the body names are taken as complete."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > 1_000_000:
+            raise HTTPException(413, "too long")
+    try:
+        data = json.loads(body or b"{}")
+    except ValueError:
+        raise HTTPException(400, "not JSON") from None
+    if not (isinstance(data, dict) and data.get("eventType") == "Test"):  # Sonarr's Test button names made-up files
+        threading.Thread(target=_watch_pass, kwargs={"ready": _names_in(data)}, daemon=True).start()
+    return {"watched_folders": sum(not w.get("paused") for w in watches)}
+
+
 def _watch_loop():
     while True:
-        time.sleep(WATCH_EVERY)  # a new watch queues its folder itself, so the first pass can wait
+        time.sleep(max(60, WATCH_MINUTES * 60))  # a new watch queues its folder itself, so the first pass can wait
         try:
             _watch_pass()
         except Exception as e:  # noqa: BLE001 - logged; the loop must keep running
@@ -1428,7 +1789,19 @@ def _auto_quality(job, src, info):
         job["error"] = f"no {s['encoder']} quality setting reaches VMAF {t:g} on this file"
         return
     job["vmaf"] = {"vmaf": r["vmaf"], "worst": r["worst"]}
-    job["estimate"] = ff.estimate(list(zip(r["bytes"], r["secs"])), info, s["audio"])["total"]
+    samples = list(zip(r["bytes"], r["secs"]))
+    est = ff.estimate(samples, info, s["audio"])
+    if est["low"] is not None and est["low"] < job["size_in"] * (1 - AUTO_MIN_SAVING) < est["high"]:
+        # too close to call: sample more spots, which costs seconds, before encoding or skipping the whole file
+        job["phase"] = "estimating"
+        times = ff.sample_times(info)
+        for t in times[::-(-len(times) // MORE_SAMPLES)]:
+            if job["state"] == "cancelled":
+                return
+            with suppress(RuntimeError):  # a damaged spot: the others still count
+                samples.append(ff.sample_size(src, info, t, {**s, "quality": r["quality"]}, CACHE_ROOT / ff.file_key(src)))
+        est = ff.estimate(samples, info, s["audio"])
+    _set_estimate(job, est)
     job["phase"] = "encoding"
     saving = 1 - job["estimate"] / job["size_in"]
     if saving < AUTO_MIN_SAVING:
@@ -1444,7 +1817,7 @@ def _check_size(job, src, info):
     s = job["settings"]
     if job["estimate"] is None:  # folders are queued without an estimate: sample the file now
         job["phase"] = "estimating"
-        samples, times = [], ff.screenshot_times(info["duration"])
+        samples, times = [], ff.sample_times(info)
         bad = RuntimeError("no sample point would encode")
         for t in times:
             if job["state"] == "cancelled":
@@ -1455,7 +1828,7 @@ def _check_size(job, src, info):
                 bad = e
         if len(samples) < len(times) / 2:  # most of it won't decode, or the encoder itself fails: not the file's spots
             raise bad
-        job["estimate"] = ff.estimate(samples, info, s["audio"])["total"]
+        _set_estimate(job, ff.estimate(samples, info, s["audio"]))
     job["phase"] = "encoding"
     if job["estimate"] >= job["size_in"]:
         job["state"] = "skipped"
@@ -1525,12 +1898,12 @@ def _symlinks_to(targets: set[Path]) -> list[tuple[Path, Path]]:
 
 def _repoint(job, links: list[tuple[Path, Path]], moved: dict[Path, Path], final: Path):
     """Point each symlink that led to the deleted original (or to a hardlink of it, now renamed per moved) at the
-    encode: same folder and name, extension .mkv, and an absolute or relative target like the link had."""
+    encode: same folder and name, the encode's extension, and an absolute or relative target like the link had."""
     for p, was in links:
         to = moved.get(was, final)
         if to == was:  # the encode took that very name: the link already works
             continue
-        new = p.with_suffix(".mkv")
+        new = p.with_suffix(final.suffix)
         try:
             if new != p and (new.exists() or new.is_symlink()):
                 raise RuntimeError(f"{rel(new)} already exists")
@@ -1553,9 +1926,14 @@ class Bigger(Exception):
 def _delete_original(job, src, dst, info):
     """Delete the source only when the finished output plays as long as it does; otherwise keep it and say why.
     Other hardlinks of the source (e.g. a sorted library) would keep its data on disk, so each is first
-    swapped for a hardlink to the output: same folder and name, extension .mkv. Symlinks to the source are
+    swapped for a hardlink to the output: same folder and name, the output's extension. Symlinks to the source are
     pointed at the output once it has its final name."""
+    ext = dst.suffix
     try:
+        if info.get("clip"):  # refused when it's queued too
+            raise RuntimeError("the encode is only a part of it")
+        if lost := ff.mp4_losses(job["settings"], info):
+            raise RuntimeError(f"an MP4 can't hold its {', '.join(lost)}")
         if src.is_symlink():  # queued before links were resolved: deleting it would free nothing
             raise RuntimeError(f"it's a symlink to {src.resolve()}; queue that file to replace it")
         if job.get("src_key") and ff.file_key(src) != job["src_key"]:  # replaced or edited (an upgrade, a tagger)
@@ -1571,10 +1949,10 @@ def _delete_original(job, src, dst, info):
                 raise RuntimeError(f"found {len(hard)} of its {n} other hardlink(s) under the media folder")
             if dst.stat().st_dev != src.stat().st_dev:
                 raise RuntimeError("it has other hardlinks and the output is on another drive, so they can't point at it")
-            if taken := [p for p in hard if p.with_suffix(".mkv") != p and p.with_suffix(".mkv").exists()]:
-                raise RuntimeError(f"{rel(taken[0].with_suffix('.mkv'))} already exists")
+            if taken := [p for p in hard if p.with_suffix(ext) != p and p.with_suffix(ext).exists()]:
+                raise RuntimeError(f"{rel(taken[0].with_suffix(ext))} already exists")
             for p in hard:
-                new = p.with_suffix(".mkv")
+                new = p.with_suffix(ext)
                 tmp = new.with_name(f".{new.name}.relink")
                 tmp.unlink(missing_ok=True)
                 os.link(dst, tmp)
@@ -1596,7 +1974,7 @@ def _delete_original(job, src, dst, info):
         job["error"] = f"original kept: {e}"
         return
     if job.get("rename"):
-        final = src.with_suffix(".mkv")
+        final = src.with_suffix(ext)
         try:
             if final.exists():  # e.g. the source was X.mp4 and an X.mkv is there too
                 raise RuntimeError(f"{rel(final)} already exists")
@@ -1605,7 +1983,7 @@ def _delete_original(job, src, dst, info):
             job.update(dst=rel(final), renamed=True)
         except Exception as e:  # noqa: BLE001 - the encode is fine under its -encoded name
             job["error"] = f"kept the -encoded name: {e}"
-    _repoint(job, links, {p: p.with_suffix(".mkv") for p in hard}, MEDIA_ROOT / job["dst"])
+    _repoint(job, links, {p: p.with_suffix(ext) for p in hard}, media(job["dst"]))
 
 
 def _progress(job, duration, clock=time.monotonic):
@@ -1659,7 +2037,7 @@ _batch = {"done": 0, "skipped": 0, "failed": 0, "before": 0, "after": 0}  # sinc
 def _after_job(job):
     """Count a finished job and notify: failures and kept originals at once, a summary when the queue runs dry.
     Nothing per successful encode, so a big folder doesn't send hundreds of messages. Cancelled jobs count nowhere."""
-    state = job["state"]
+    state = job["state"] if not job.get("quick") else None  # someone is watching a quick convert on the page
     if state in ("done", "skipped", "failed"):
         _batch[state] += 1
     if state == "done":
@@ -1682,33 +2060,46 @@ def _after_job(job):
     _notify("Queue finished", ", ".join(parts))
 
 
+def _next_job():
+    """The job to start now, or None. A quick convert, which someone is waiting for, takes the next free slot before
+    anything else, also while the queue is paused or outside ENCODE_HOURS. A job waits while another writes its output
+    (Film.mkv and Film.mp4 both make Film-encoded.mkv); the worker that finishes that one picks it next, finds the
+    output and skips it."""
+    running = [j for j in jobs if j["state"] == "running"]
+    busy = {j["dst"] for j in running}
+    if len(running) >= queue_state["parallel"]:
+        return None
+    waiting = [j for j in jobs if j["state"] == "queued" and j["dst"] not in busy]
+    return next((j for j in waiting if j.get("quick")), waiting[0] if waiting and _may_start() else None)
+
+
 def _worker():
     while True:
         with _jobs_cv:
-            # outside ENCODE_HOURS nothing wakes the worker when the window opens: check again each minute.
-            # A job waits while another writes its output (Film.mkv and Film.mp4 both make Film-encoded.mkv); the
-            # worker that finishes that one picks it next, finds the output and skips it.
-            while not (_may_start() and len(busy := {j["dst"] for j in jobs if j["state"] == "running"}) < queue_state["parallel"]
-                       and (job := next((j for j in jobs if j["state"] == "queued" and j["dst"] not in busy), None))):
+            # outside ENCODE_HOURS nothing wakes the worker when the window opens: check again each minute
+            while not (job := _next_job()):
                 _jobs_cv.wait(timeout=60 if ENCODE_HOURS else None)
             job["state"] = "running"
         _save_jobs()
-        dst = MEDIA_ROOT / job["dst"]
+        dst = media(job["dst"])
         resume = job.pop("check_only", False)
         try:
             if dst.exists() and not resume:
                 job["state"] = "skipped"
                 job["error"] = "output already exists"
                 continue
-            src = MEDIA_ROOT / job["src"]
+            src = media(job["src"])
             if not resume:  # a resumed check keeps the key of the file it encoded
                 job["src_key"] = ff.file_key(src)  # before the probe: a change after this keeps the original
             info = ff.probe(src)
             job["size_in"] = info["size"]  # it may have been replaced while the job waited
-            if info["tagged"]:  # our own encode under the original's name
+            copy = job["settings"]["encoder"] == "copy"
+            # our own encode under the original's name, or a copy already made; a dropped file is converted regardless
+            if not job.get("quick") and (info["remuxed"] if copy else info["tagged"]):
                 job["state"] = "skipped"
-                job["error"] = "already encoded by codec-converter"
+                job["error"] = f"already {'converted' if copy else 'encoded'} by codec-converter"
                 continue
+            info = ff.trimmed(info, job["settings"].get("trim"))
             if job["settings"].get("anime", False) is None:  # decided once and kept, so a retry encodes the same
                 job["settings"] = {**job["settings"],
                                    "anime": detect_anime(src, info, CACHE_ROOT / ff.file_key(src))}
@@ -1718,7 +2109,7 @@ def _worker():
                 pass
             elif job["settings"].get("auto_target") is not None and job["settings"]["quality"] is None:
                 _auto_quality(job, src, info)
-            else:
+            elif not job.get("allow_bigger"):
                 _check_size(job, src, info)
             if job["state"] != "running":
                 continue
@@ -1734,10 +2125,16 @@ def _worker():
             def encode_and_check(job=job, src=src, dst=dst, info=info, set_proc=set_proc, encode=True, gpu_decode=True):
                 """The encode, then its checks: the error it failed with, or None. A bigger encode isn't checked."""
                 job["phase"] = "encoding"
-                job["size_out"] = (ff.encode(src, dst, job["settings"], info, on_progress=_progress(job, info["duration"]),
-                                             set_proc=set_proc, gpu_decode=gpu_decode) if encode else dst.stat().st_size)
+                fussy = not job.get("allow_bigger")
+                try:
+                    job["size_out"] = (ff.encode(src, dst, job["settings"], info, on_progress=_progress(job, ff.length(info)),
+                                                 set_proc=set_proc, gpu_decode=gpu_decode,
+                                                 stop_over=job["size_in"] if fussy and job.get("delete_bigger", True) else None)
+                                       if encode else dst.stat().st_size)
+                except ff.Outgrown as e:
+                    return Bigger(str(e))
                 job["progress"] = 1.0
-                if job["size_out"] >= job["size_in"]:
+                if fussy and job["size_out"] >= job["size_in"]:
                     return Bigger(f"the encode came out {job['size_out'] / job['size_in'] - 1:.0%} bigger than the original")
                 job["phase"] = "verifying"
                 _save_jobs()  # with the settings this encode used: a restart from here checks it instead of encoding again
@@ -1747,10 +2144,10 @@ def _worker():
                     # the output's own length: an AVI's header can state less than the file holds
                     ff.verify(dst, ff.quick_info(dst)["duration"], job.get("thorough_check", False), keys)
                     # this machine's real speed, for the page's time estimate; a short clip mostly times start-ups
-                    if job.get("thorough_check") and info["duration"] >= 300:
+                    if job.get("thorough_check") and ff.length(info) >= 300:
                         w, h = ff.out_size(job["settings"], info)
                         queue_state["thorough_speed"] = round(
-                            info["duration"] * (info["fps"] or 24) * w * h / max(1.0, time.monotonic() - started))
+                            ff.length(info) * (info["fps"] or 24) * w * h / max(1.0, time.monotonic() - started))
                 except ff.ToolBroken:  # says nothing about the encode: the queue pauses and this check runs again
                     raise
                 except Exception as e:  # noqa: BLE001 - a timeout counts as failing the check too
@@ -1794,7 +2191,9 @@ def _worker():
                 job["state"] = "done"
         except ff.ToolBroken as e:  # every job would fail the same way: stop the queue, keep this job in line
             with _jobs_cv:
-                if job["state"] != "cancelled":
+                if job.get("quick") and job["state"] != "cancelled":  # a pause doesn't hold these: it would rerun forever
+                    job.update(state="failed", error=str(e))
+                elif job["state"] != "cancelled":
                     # finished encode, unfinished check: check it again instead of skipping it as "already exists"
                     job.update(state="queued", check_only=job.get("phase") == "verifying")
                 queue_state.update(paused=True, reason=str(e))

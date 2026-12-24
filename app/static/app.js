@@ -20,6 +20,11 @@ const fmtSize = (b) => {
   return `${b.toFixed(i > 2 ? 2 : 0)} ${u[i]}`;
 };
 
+// "620–790 MB": the unit once when both share it
+const fmtRange = (a, b) => {
+  const [x, y] = [fmtSize(a), fmtSize(b)];
+  return x === y ? x : x.split(" ")[1] === y.split(" ")[1] ? `${x.split(" ")[0]}–${y}` : `${x}–${y}`;
+};
 const fmtLeft = (s) => {
   const min = Math.round(s / 60);
   return s < 60 ? `${Math.max(1, Math.round(s))} s` : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
@@ -144,6 +149,29 @@ function syncRows(list, items, build) {
 
 // ---------- settings ----------
 
+// "1:02:03.5", "2:03" or "3.5" in seconds; null when empty, NaN when it isn't a time
+function parseTime(text) {
+  if (!text.trim()) return null;
+  if (!/^(\d+:){0,2}\d+(\.\d+)?$/.test(text.trim())) return NaN;
+  return text.trim().split(":").reduce((total, part) => total * 60 + Number(part), 0);
+}
+// {start, end} of two time fields, without what's empty; marks a field that isn't a time
+function trimOf(startId, endId) {
+  const [start, end] = [startId, endId].map((id) => {
+    const t = parseTime($(id).value);
+    $(id).setCustomValidity(Number.isNaN(t) ? "Write a time like 1:30" : "");
+    return t || null;
+  });
+  return { ...(start != null && { start }), ...(end != null && { end }) };
+}
+for (const id of ["trim-start", "trim-end", "quick-start", "quick-end"])
+  $(id).addEventListener("input", () => $(id).setCustomValidity("")); // else a corrected time stays refused
+const trimParams = () => (has("trim") ? trimOf("trim-start", "trim-end") : {});
+const fitMb = () => (has("fit") && $("fit-mb").valueAsNumber > 0 ? $("fit-mb").valueAsNumber : null);
+const copying = () => $("encoder").value === "copy";
+// nothing to sample or score: the video is copied, or its quality follows from a size limit when it runs
+const unmeasured = () => copying() || fitMb() != null;
+
 function settings() {
   const s = {
     encoder: $("encoder").value,
@@ -157,7 +185,8 @@ function settings() {
   if ($("max-height").value) s.max_height = $("max-height").value; // omitted = keep source size
   if (cropOn()) s.crop = true;
   if (tonemapOn()) s.tonemap = true;
-  return s;
+  if (has("mp4")) s.container = $("container").value;
+  return { ...s, ...trimParams() };
 }
 const qs = (o) => new URLSearchParams(o).toString();
 // not an encode setting: it only decides which quality the recommendation picks and what counts as passing
@@ -214,8 +243,16 @@ function onEncoderChange() {
   const presetName = (p) => [p, e.preset_labels[p], p === e.pdef && "default"].filter(Boolean).join(" · ");
   $("preset").replaceChildren(...e.presets.map((p) => el("option", { value: p, textContent: presetName(p), selected: p === e.pdef })));
   $("preset-wrap").hidden = !e.presets.length;
+  syncUnmeasured();
   onSettingsChange();
   autoPick();
+}
+
+function syncUnmeasured() {
+  document.querySelector(".quality").hidden = document.querySelector(".target").hidden = unmeasured();
+  for (const id of ["encoder", "preset", "audio", "kbps"]) $(id).disabled = fitMb() != null;
+  for (const id of ["max-height", "content"]) $(id).disabled = copying() && fitMb() == null;
+  $("motion").disabled = unmeasured();
 }
 
 let debounce;
@@ -234,12 +271,18 @@ async function loadCaps() {
   const kind = { vaapi: "GPU", hw: "GPU", cpu: "CPU" };
   for (const e of caps.encoders) {
     state.encoders[e.name] = e;
-    $("encoder").append(el("option", { value: e.name, textContent: `${e.codec} · ${kind[e.kind]} (${e.name})` }));
+    $("encoder").append(el("option", { value: e.name, textContent: e.kind === "copy" ? "Keep the video as it is" : `${e.codec} · ${kind[e.kind]} (${e.name})` }));
   }
   $("max-height").append(...caps.max_heights.map((h) => el("option", { value: h, textContent: `Max ${h}p` })));
   $("library").replaceChildren(...caps.libraries.map((n) => el("option", { value: n, textContent: n })));
   if (caps.libraries.includes(store.library)) $("library").value = store.library;
   state.features = caps.features || []; // the page is served live, so the API behind it may be older
+  for (const [id, feature] of [["container-row", "mp4"], ["fit-row", "fit"], ["trim-row", "trim"], ["quick-open", "quick"], ["goal-row", "goals"], ["motion", "motion"]])
+    $(id).hidden = !has(feature);
+  $("quick-hours").textContent = caps.quick_hours ?? 24;
+  $("logout").hidden = caps.login === false;
+  state.watchMinutes = caps.watch_minutes ?? 30;
+  showGoals();
   $("trash-row").hidden = !state.features.includes("trash");
   $("rename-row").hidden = !state.features.includes("rename");
   $("crop-row").hidden = !state.features.includes("crop");
@@ -264,8 +307,8 @@ async function loadCaps() {
   $("prefs-tab-video").hidden = !["vmaf_rule", "tonemap", "crop", "deinterlace", "anime_model"].some(has);
   $("prefs-tab-performance").hidden = !["parallel", "gpu_decode"].some(has);
   if ($("prefs").open) refreshAnimeModel();
-  if (!caps.encoders.length) $("encoder").append(el("option", { textContent: "No working encoders found", disabled: true }));
-  else onEncoderChange();
+  if (!caps.encoders.some((e) => e.kind !== "copy")) $("encoder").prepend(el("option", { textContent: "No working encoders found", disabled: true }));
+  if ($("encoder").value) onEncoderChange();
 }
 
 // ---------- file browser ----------
@@ -291,6 +334,8 @@ function filterEntries() {
 }
 $("filter").addEventListener("input", filterEntries);
 
+const isUpload = (path) => path.startsWith("@quick/");
+const shownName = (path) => (isUpload(path) ? path.split("/").pop() : path);
 const isOutput = (name) => /-encoded\.[^.]+$/.test(name);
 
 async function browse(path) {
@@ -545,6 +590,9 @@ async function openFile(path, button) {
   document.querySelector('button[data-pane="preview"]').disabled = false;
   showPane("preview");
   document.querySelector("main").scrollTop = 0;
+  stopMotion();
+  $("trim-start").value = $("trim-end").value = ""; // times in the last video mean nothing in this one
+  trimParams();
   $("empty").hidden = true;
   $("preview").hidden = false;
   $("preview").classList.add("reading");
@@ -569,17 +617,22 @@ async function openFile(path, button) {
   state.info = info;
   $("preview").classList.remove("reading");
   $("queue-file-wrap").hidden = isOutput(path) || !$("encoder").value;
+  $("queue-file").lastChild.textContent = isUpload(path) ? " Back to quick convert" : " Add to queue";
+  showGoals();
   state.view = { z: null, x: 0, y: 0 };
-  for (const f of document.querySelectorAll(".frame")) f.style.aspectRatio = `${info.width} / ${info.height}`;
-  for (const o of $("max-height").options) o.disabled = o.value !== "" && Number(o.value) >= info.height;
+  for (const f of document.querySelectorAll(".frame")) {
+    f.style.aspectRatio = `${info.width} / ${info.height}`;
+    f.classList.toggle("upright", info.height > info.width);
+  }
+  for (const o of $("max-height").options) o.disabled = o.value !== "" && Number(o.value) >= Math.min(info.width, info.height);
   $("content").value = "auto";
   $("hdr-choice").value = "keep"; // asked again for each HDR video
   showHdrMode();
   $("content").options[0].textContent = `Auto (${$("content").options[info.anime ? 1 : 2].textContent})`; // same words as the options
-  const name = path.split("/").pop();
+  const name = shownName(path).split("/").pop();
   $("fileinfo").textContent = name;
   $("fileinfo").title = name;
-  $("full-name").textContent = path;
+  $("full-name").textContent = shownName(path);
   $("file-meta").textContent = [codecName(info.video_codec), `${info.width} × ${info.height}`,
     info.hdr && "HDR", info.fps && `${info.fps} fps`, fmtTime(info.duration)].filter(Boolean).join("  ·  ");
   pendingResults();
@@ -729,7 +782,7 @@ function showRecommended(r) {
 }
 
 async function loadImg(img, url) {
-  const status = img.nextElementSibling;
+  const status = img.nextElementSibling.nextElementSibling; // after the img's clip
   const busy = img.classList.contains("loading");
   img.dataset.want = url;
   img.classList.add("loading");
@@ -780,7 +833,7 @@ function stepShot(step) {
 }
 $("previous").onclick = () => stepShot(-1);
 $("next").onclick = () => stepShot(1);
-$("queue-file").onclick = () => queue([state.file], `"${state.file.split("/").pop()}"`);
+$("queue-file").onclick = () => isUpload(state.file) ? $("quick").showModal() : queue([state.file], `"${state.file.split("/").pop()}"`);
 $("details-open").onclick = () => {
   $("file-details").showModal();
   $("file-details-body").scrollTop = 0;
@@ -791,7 +844,18 @@ function showEncoded() {
   const s = settings();
   const e = state.encoders[s.encoder];
   if (!e) {
-    $("enc").nextElementSibling.textContent = "No working encoders found";
+    $("enc").nextElementSibling.nextElementSibling.textContent = "No working encoders found";
+    return;
+  }
+  const status = $("enc").nextElementSibling.nextElementSibling;
+  if (unmeasured()) {
+    $("enc-label").textContent = copying() && fitMb() == null ? "the same picture, copied" : `under ${fitMb()} MB`;
+    $("warning").hidden = true;
+    if (copying() && fitMb() == null) return loadImg($("enc"), $("orig").dataset.want);
+    delete $("enc").dataset.want;
+    $("enc").removeAttribute("src");
+    $("enc").classList.remove("loading");
+    status.textContent = "Worked out when it encodes: quality follows from the size limit";
     return;
   }
   $("enc-label").textContent = `${e.codec} q${s.quality}${e.presets.length ? " · " + s.preset : ""}${s.max_height ? ` · ${s.max_height}p` : ""}${s.anime ? " · animation" : ""}${!s.crop ? "" : state.info.crop ? ` · cropped to ${state.info.crop[0]}×${state.info.crop[1]}` : " · no black bars"}`;
@@ -806,7 +870,76 @@ function showEncoded() {
   $("warning").textContent = warn;
   const { audio, kbps, ...video } = s;
   loadImg($("enc"), `/api/still/encoded?${qs({ path: state.file, t: state.t, ...video, ...stillHdr() })}`);
+  if (state.motion) playMotion(); // the same moment again, with the new settings or at the new frame
 }
+
+// ---------- moving preview ----------
+// Both sides as short clips over the stills. The original leads and the encode is nudged to stay on the same frame.
+
+const clips = () => [$("orig-clip"), $("enc-clip")];
+let motionTurn = 0;
+
+async function playMotion() {
+  const turn = ++motionTurn;
+  state.motion = true;
+  $("motion").setAttribute("aria-pressed", "true");
+  $("motion").lastElementChild.textContent = "Stop";
+  const { audio, kbps, langs, container, start, end, ...video } = settings();
+  const at = { path: state.file, t: state.t };
+  const urls = [`/api/clip/original?${qs({ ...at, ...tonemapParam() })}`, `/api/clip/encoded?${qs({ ...at, ...video })}`];
+  hideClips();
+  const statuses = clips().map((c) => c.nextElementSibling);
+  for (const s of statuses) s.textContent = "Making the clip…";
+  try {
+    const blobs = await Promise.all(urls.map(async (u) => (await api(u)).blob()));
+    if (turn !== motionTurn) return;
+    await Promise.all(clips().map((c, i) => new Promise((ok, no) => {
+      c.oncanplaythrough = ok;
+      c.onerror = () => no(new Error("this browser can't play the preview clip"));
+      c.src = URL.createObjectURL(blobs[i]);
+      c.load();
+    })));
+    if (turn !== motionTurn) return;
+    for (const s of statuses) s.textContent = "";
+    for (const c of clips()) c.hidden = false;
+    applyView();
+    const [lead, follow] = clips();
+    const restart = () => { for (const c of clips()) { c.pause(); c.currentTime = 0; } follow.playbackRate = 1; return Promise.all(clips().map((c) => c.play())); };
+    lead.onended = follow.onended = restart;
+    await restart();
+    const keep = () => {
+      if (turn !== motionTurn) return;
+      const off = lead.currentTime - follow.currentTime;
+      if (Math.abs(off) > 0.25) follow.currentTime = lead.currentTime;
+      else follow.playbackRate = Math.abs(off) < 0.01 ? 1 : 1 + Math.max(-0.2, Math.min(0.2, off * 3));
+      requestAnimationFrame(keep);
+    };
+    keep();
+  } catch (e) {
+    if (turn !== motionTurn) return;
+    stopMotion();
+    toast(`Couldn't play the comparison: ${e.message}`);
+  }
+}
+function hideClips() {
+  for (const c of clips()) {
+    c.onended = c.onerror = c.oncanplaythrough = null;
+    c.pause();
+    c.hidden = true;
+    if (c.src) URL.revokeObjectURL(c.src);
+    c.removeAttribute("src");
+  }
+}
+function stopMotion() {
+  motionTurn++;
+  if (!state.motion) return;
+  state.motion = false;
+  hideClips();
+  for (const [i, c] of clips().entries()) if (!imgs()[i].classList.contains("loading")) c.nextElementSibling.textContent = "";
+  $("motion").setAttribute("aria-pressed", "false");
+  $("motion").lastElementChild.textContent = "Play";
+}
+$("motion").onclick = () => (state.motion ? stopMotion() : playMotion());
 
 function metric(label, value, note, className = "") {
   return el("div", { className: "metric" }, el("small", { textContent: label }),
@@ -817,11 +950,15 @@ function pendingResults() {
   $("estimate").replaceChildren(metric("Estimated size", "Estimating…", `Source ${fmtSize(state.info.size)}`),
     metric("Savings", "—", "Awaiting estimate"));
   $("score").replaceChildren(metric("Avg. VMAF", "Measuring…", `Target ${vmafTarget()}`));
+  if (fitMb() != null) $("estimate").replaceChildren(metric("Size", `Under ${fitMb()} MB`, `Source ${fmtSize(state.info.size)}`),
+    metric("How", "Two passes", "H.264 on the CPU"));
+  if (unmeasured()) $("score").replaceChildren(metric("Quality", copying() && fitMb() == null ? "Unchanged" : "What fits",
+    copying() && fitMb() == null ? "The video is copied" : "Trim it or allow more MB for a better picture"));
 }
 
 async function pollEstimate() {
   clearTimeout(state.estTimer);
-  if (!state.file || !state.info || !$("encoder").value || state.autoBusy) return;
+  if (!state.file || !state.info || !$("encoder").value || state.autoBusy || fitMb() != null) return;
   const file = state.file, info = state.info, key = qs(settings());
   let est;
   try {
@@ -839,10 +976,11 @@ async function pollEstimate() {
   const delta = pct == null ? "Awaiting estimate" : `${fmtSize(Math.abs(est.source - est.total))} ${smaller ? "saved" : "extra"}`;
   const partial = est.done < est.of ? ` · ${est.done}/${est.of} samples` : "";
   $("estimate").replaceChildren(
-    metric("Estimated size", size, `Source ${fmtSize(est.source)}${partial}`),
+    metric("Estimated size", size, `${est.low != null && !partial ? `Likely ${fmtRange(est.low, est.high)} · ` : ""}Source ${fmtSize(est.source)}${partial}`),
     metric("Savings", savings, delta, pct == null ? "" : smaller ? "good" : "bad"),
     est.total != null && est.audio == null && state.info.audio.length ? el("span", { className: "bad", textContent: "Audio size is unknown and excluded from the estimate." }) : "",
     est.error ? el("span", { className: "bad", textContent: est.error }) : "",
+    est.losses?.length ? el("div", { className: "bad", textContent: `MP4 can't hold this video's ${est.losses.join(", ")}.${$("delete-original").checked ? " So its original is kept, even with Delete original on." : " MKV can."}` }) : "",
     est.padded ? el("div", { className: "bad", textContent: `This GPU's AV1 encoder outputs ${est.padded[0]}×${est.padded[1]} with black rows under the picture. HEVC keeps the exact size.` }) : "",
   );
   updateDetailsEstimate(est, partial);
@@ -852,7 +990,7 @@ async function pollEstimate() {
 // VMAF of the current video settings, so different settings can be compared
 async function pollScore() {
   clearTimeout(state.scoreTimer);
-  if (!state.file || !state.info || !$("encoder").value || state.autoBusy) return;
+  if (!state.file || !state.info || !$("encoder").value || state.autoBusy || unmeasured()) return;
   const videoOnly = () => { const { audio, kbps, ...v } = settings(); return v; };
   const file = state.file, key = qs(videoOnly()), target = vmafTarget(), rule = qs(ruleParams());
   const current = () => file === state.file && key === qs(videoOnly()) && target === vmafTarget() && rule === qs(ruleParams());
@@ -882,7 +1020,7 @@ async function pollScore() {
 // size estimate and VMAF line all show what the queue will actually do.
 const autoParams = () => {
   const { encoder, preset, max_height, anime } = settings();
-  return { path: state.file, encoder, preset, anime, target: vmafTarget(), ...ruleParams(), ...tonemapParam(), ...(max_height ? { max_height } : {}), ...cropParam() };
+  return { path: state.file, encoder, preset, anime, target: vmafTarget(), ...ruleParams(), ...tonemapParam(), ...(max_height ? { max_height } : {}), ...cropParam(), ...trimParams() };
 };
 // While it measures (state.autoBusy) the size and VMAF wait: at the slider's old quality they'd only slow it down.
 function autoDone(status) {
@@ -896,7 +1034,7 @@ async function autoPick() {
   clearTimeout(state.autoTimer);
   const on = $("auto-quality").checked;
   $("quality").disabled = on;
-  if (!on || !state.file || !state.info || !$("encoder").value) return state.autoBusy ? autoDone("") : ($("auto-status").textContent = "");
+  if (!on || unmeasured() || !state.file || !state.info || !$("encoder").value) return state.autoBusy ? autoDone("") : ($("auto-status").textContent = "");
   state.autoBusy = true;
   const key = qs(autoParams());
   let t, error;
@@ -947,9 +1085,13 @@ async function queue(paths, label, folder = false) {
   if (!$("encoder").value) return;
   const s = settings();
   delete s.tonemap; // the open video's choice: tm below decides for what's queued
-  const auto = $("auto-quality").checked, rp = ruleParams();
+  const fit = fitMb();
+  const auto = $("auto-quality").checked && !unmeasured(), rp = ruleParams();
   const output = $("output").value.trim();
-  const del = $("delete-original").checked;
+  if (folder || paths[0] !== state.file) { delete s.start; delete s.end; } // the trim is for the open video
+  const part = s.start != null || s.end != null;
+  if (part && document.querySelector("#trim-row :invalid")) return ask({ title: "Check the trim times", text: "Write them like 1:30 or 0:01:30.5.", cancel: false });
+  const del = $("delete-original").checked && !part && fit == null; // those leave out part of the original
   const delBad = $("delete-bad-output").checked;
   const thorough = $("thorough-check").checked;
   // the open video's own answer, or asked now for a folder or a video not opened (its HDR is known only when it runs)
@@ -966,17 +1108,19 @@ async function queue(paths, label, folder = false) {
   const trash = del && has("trash") && $("trash-original").checked;
   const rename = del && !output && has("rename") && $("rename-output").checked;
   const enc = state.encoders[s.encoder];
-  const cpu = enc.kind === "cpu";
+  const cpu = enc.kind === "cpu" || fit != null;
   const watchable = folder && has("watch");
   const choice = await ask({ title: `Queue ${label}?`, ok: "Queue", rows: [
-    ["Runs on", [el("strong", { textContent: cpu ? "CPU" : "GPU" }), `: ${enc.codec} (${s.encoder})${s.preset ? `, preset ${s.preset}` : ""}`]],
-    ["Quality", auto ? `Auto: smallest file that reaches VMAF ${vmafTarget()}${ruleNote(rp.rule, rp.gap) ? ` (${ruleNote(rp.rule, rp.gap)})` : ""}` : `q${s.quality}`],
-    ["Skips", auto ? "Files that would shrink by less than 10%" : "Files that would come out bigger"],
+    ["Runs on", fit != null ? "CPU: H.264 (libx264), two passes" : enc.kind === "copy" ? "Nothing to encode: the video is copied" : [el("strong", { textContent: cpu ? "CPU" : "GPU" }), `: ${enc.codec} (${s.encoder})${s.preset ? `, preset ${s.preset}` : ""}`]],
+    ["Quality", fit != null ? `Whatever fits in ${fit} MB per file` : copying() ? "Unchanged" : auto ? `Auto: smallest file that reaches VMAF ${vmafTarget()}${ruleNote(rp.rule, rp.gap) ? ` (${ruleNote(rp.rule, rp.gap)})` : ""}` : `q${s.quality}`],
+    ["Skips", unmeasured() ? "Files already converted" : auto ? "Files that would shrink by less than 10%" : "Files that would come out bigger"],
+    ...(part ? [["Part kept", `${fmtTime(s.start ?? 0)} to ${s.end != null ? fmtTime(s.end) : "the end"}`]] : []),
+    ...(has("mp4") ? [["Format", s.container.toUpperCase()]] : []),
     ["Resolution", s.max_height ? `${s.max_height}p max` : "Same as source"],
     ...(showHdr ? [["HDR", tm ? (openHdr ? "Tonemapped to SDR" : "HDR videos tonemapped to SDR") : "Kept"]] : []),
     ...(has("crop") ? [["Black bars", s.crop ? "Cropped, measured per file" : "Kept"]] : []),
     ["Content", { auto: "Detected per file", anime: "Animation", live: "Live action" }[$("content").value]],
-    ["Audio", s.audio === "copy" ? "Copied unchanged" : `${s.audio === "opus" ? "Opus" : "AAC"}, ${s.kbps} kbps per track`],
+    ["Audio", fit != null ? "One track, AAC stereo" : s.audio === "copy" ? (s.container === "mp4" ? "Copied; kinds MP4 can't hold become AAC" : "Copied unchanged") : `${s.audio === "opus" ? "Opus" : "AAC"}, ${s.kbps} kbps per track`],
     ["Tracks", s.langs ? `${s.langs}, plus untagged tracks, forced subtitles and any file's only audio or subtitle language` : "All audio and subtitles"],
     ["Saved to", output ? `${output}/…` : "Next to the original"],
   ], warn: [cpu && "CPU encoding is much slower: a film can take hours.",
@@ -985,12 +1129,14 @@ async function queue(paths, label, folder = false) {
     tm && showHdr && del && LOST_HDR,
     thorough && `Thorough integrity check: ${thoroughWarn(openHdr).replace(/^Adds/, "adds")}`,
     del && `Originals are ${trash ? `moved to a trash folder for ${$("trash-days").textContent} days` : "deleted"} after each successful encode, and their hardlinks and symlinks elsewhere are pointed at the encoded file.`,
-    rename && "Each encode takes its original's name (as .mkv).",
+    rename && `Each encode takes its original's name (as .${s.container ?? "mkv"}).`,
+    s.container === "mp4" && del && "MP4 can't hold picture subtitles, subtitle styling, fonts or cover art. An original that has any is kept.",
+    $("delete-original").checked && !del && "The original is kept: this is only part of it, or a size-limited copy.",
     delBad && "Encoded files that fail the integrity check are deleted."]
     .filter(Boolean).join("\n"),
     // an older server ignores watch_only and would queue the whole folder: offered only when it says it has it
-    text: watchable ? `Queue + watch also queues videos that appear in this folder later, with these same settings and file handling.${has("watch_only") ? " Watch only leaves the videos here now alone and queues just the new ones." : ""} It checks every 30 minutes; stop it under Watched.` : "",
-    choices: watchable ? [...(has("watch_only") ? [["watch_only", "Watch only"]] : []), ["watch", "Queue + watch"]] : [] });
+    text: watchable ? `Queue + watch also queues videos that appear in this folder later, with these same settings and file handling.${has("watch_only") ? " Watch only leaves the videos here now alone and queues just the new ones." : ""} It checks every ${plural(state.watchMinutes, "minute")}; stop it under Watched.` : "",
+    choices: watchable && fit == null ? [...(has("watch_only") ? [["watch_only", "Watch only"]] : []), ["watch", "Queue + watch"]] : [] });
   if (!choice) return;
   const watch = choice === "watch" || choice === "watch_only";
   try {
@@ -998,7 +1144,7 @@ async function queue(paths, label, folder = false) {
         max_height: s.max_height ? Number(s.max_height) : null, auto_target: auto ? vmafTarget() : null, vmaf_rule: rp.rule, vmaf_gap: rp.gap ?? null,
         anime: $("content").value === "auto" ? null : $("content").value === "anime", // null: detected per file
         output: output || null, delete_original: del, delete_bad_output: delBad, thorough_check: thorough, trash, rename,
-        tonemap: tm, delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
+        tonemap: tm, ...(fit != null && { fit_mb: fit }), delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
         ...(choice === "watch_only" && { watch_only: true }) }))).json();
     const bad = r.bad_names ?? []; // an older backend sends none
     if (bad.length) await ask({ title: `Skipped ${plural(bad.length, "file")}`, cancel: false,
@@ -1068,7 +1214,7 @@ async function refreshJobs() {
     if (document.activeElement !== $("audio-retry")) $("audio-retry").value = q.audio_retry || "off";
     $("queue-pause").textContent = q.paused ? "Resume all" : "Pause all";
     const hold = q.paused && q.reason ? `Paused because ${q.reason}\nRebuild or restart the container, then click Resume all.`
-      : q.paused ? "Paused: no new jobs start until you click Resume all. A running job finishes."
+      : q.paused ? "Paused: no new jobs start until you click Resume all. A running job finishes." + (has("quick") ? " Quick converts still run." : "")
       : !q.in_window ? `Waiting for encode hours (${q.hours.replace(/\d+/g, (h) => `${h.padStart(2, "0")}:00`)})` : "";
     const left = q.left == null ? "" : `About ${fmtLeft(q.left)} left for ${q.left_jobs} job${q.left_jobs > 1 ? "s" : ""}`;
     $("queue-status").textContent = [hold, left].filter(Boolean).join("\n");
@@ -1095,11 +1241,11 @@ async function refreshJobs() {
     syncRows($("jobs"), rows, (j, first, parallel) => {
       const sizes = j.state === "done"
         ? `${fmtSize(j.size_in)} → ${fmtSize(j.size_out)}${j.estimate ? ` (est. ${fmtSize(j.estimate)})` : ""}`
-        : fmtSize(j.size_in);
+        : `${fmtSize(j.size_in)}${j.state === "running" && j.est_range ? ` → likely ${fmtRange(...j.est_range)}` : ""}`;
       const active = ["queued", "running", "held"].includes(j.state);
       const encoding = j.phase !== "measuring" && j.phase !== "estimating";
       const js = j.settings;
-      const q = js.auto_target == null ? `q${js.quality}`
+      const q = js.fit_bytes ? `under ${js.fit_bytes / 1e6} MB` : js.encoder === "copy" ? "video copied" : js.auto_target == null ? `q${js.quality}`
         : js.quality == null ? `auto (VMAF ${js.auto_target}${ruleNote(js.auto_rule, js.auto_gap) ? `, ${ruleNote(js.auto_rule, js.auto_gap)}` : ""})`
         : `auto q${js.quality}${j.vmaf ? ` (VMAF ${j.vmaf.vmaf.toFixed(1)})` : ""}`;
       const status = j.state !== "running" ? j.state
@@ -1110,11 +1256,12 @@ async function refreshJobs() {
         : `${Math.round(j.progress * 100)}%${j.speed ? ` · ${j.speed.toFixed(1)}x` : ""}${j.eta != null ? ` · ${fmtLeft(j.eta)} left` : ""}`;
       const shown = !j.paused ? status : encoding ? `paused at ${Math.round(j.progress * 100)}%` : `${status} · pauses when encoding starts`;
       return el("li", { className: j.state },
-        el("div", { className: "name", textContent: j.src, title: j.src }),
+        el("div", { className: "name", textContent: j.quick ? `${shownName(j.src)} (quick convert)` : j.src, title: shownName(j.src) }),
         el("progress", { max: 1, value: j.progress }),
         el("div", { className: "meta" },
           el("span", { textContent: shown }),
-          el("span", { textContent: `${js.encoder} ${q}${js.max_height ? ` ${js.max_height}p` : ""}${js.anime ? " animation" : ""}${Array.isArray(js.crop) ? ` cropped ${js.crop[0]}×${js.crop[1]}` : js.crop ? " crop" : ""} · ${sizes}${j.original_deleted ? (j.trashed_until ? ` · original in trash until ${new Date(j.trashed_until * 1000).toLocaleDateString()}` : " · original deleted") : ""}${j.relinked?.length ? `, ${j.relinked.length} link${j.relinked.length > 1 ? "s" : ""} moved to the encode` : ""}`, title: j.relinked?.join("\n") || "" }),
+          el("span", { textContent: `${js.encoder === "copy" ? "" : `${js.encoder} `}${q}${js.container === "mp4" ? " MP4" : ""}${js.trim ? ` ${fmtTime(js.trim[0] ?? 0)} to ${js.trim[1] != null ? fmtTime(js.trim[1]) : "end"}` : ""}${js.max_height ? ` ${js.max_height}p` : ""}${js.anime ? " animation" : ""}${Array.isArray(js.crop) ? ` cropped ${js.crop[0]}×${js.crop[1]}` : js.crop ? " crop" : ""} · ${sizes}${j.original_deleted ? (j.trashed_until ? ` · original in trash until ${new Date(j.trashed_until * 1000).toLocaleDateString()}` : " · original deleted") : ""}${j.relinked?.length ? `, ${j.relinked.length} link${j.relinked.length > 1 ? "s" : ""} moved to the encode` : ""}`, title: j.relinked?.join("\n") || "" }),
+          j.state === "done" && has("quick") ? el("button", { textContent: "Download", onclick: () => { location.href = `/api/jobs/${j.id}/download`; } }) : "",
           j.state === "failed" ? el("button", { textContent: "Retry", onclick: () => retry(j.id) }) : "",
           j.trashed_until ? el("button", { textContent: "Restore", title: "Put the original back from the trash; the encode keeps its -encoded name", onclick: () => restore(j.id) }) : "",
           j.state === "queued" && !first ? el("button", { textContent: "Top", title: "Start this one next", onclick: () => moveToTop(j.id) }) : "",
@@ -1145,7 +1292,7 @@ $("queue-clear").addEventListener("click", async () => {
     title: "Clear the queue?",
     text: "Completed removes finished, skipped, failed and cancelled jobs; Successful, Skipped and Failed remove only those. " +
       "All also removes jobs waiting to start. A running job keeps running. All but Skipped and Failed reset the totals." +
-      (has("clear_keeps_trash") ? " Jobs whose original is in the trash stay, so it can be restored." : ""),
+      (has("clear_keeps_trash") ? " Jobs whose original is in the trash stay, so it can be restored." : "") + (has("quick") ? " Quick converts stay too, until they are a day old." : ""),
     ok: "Clear completed", choices: [["skipped", "Skipped"], ["failed", "Failed"], ["done", "Successful"], ["all", "Clear all"]],
   });
   if (!which) return;
@@ -1224,14 +1371,14 @@ const fitScale = (frame, img) => Math.min(frame.clientWidth / img.naturalWidth, 
 function applyView() {
   const ref = natural();
   const { z, x, y } = state.view;
-  for (const img of imgs()) {
+  for (const img of [...imgs(), ...clips()]) {
     const frame = img.parentElement;
-    const zoomed = z != null && ref && img.naturalWidth;
+    const zoomed = z != null && ref && (img.tagName === "VIDEO" || img.naturalWidth);
     img.classList.toggle("zoomed", !!zoomed);
     img.classList.toggle("pixelated", !!zoomed && z >= 2);
     if (!zoomed) { img.style.cssText = ""; continue; }
-    img.style.width = `${img.naturalWidth}px`;
-    img.style.height = `${img.naturalHeight}px`;
+    img.style.width = `${ref.naturalWidth}px`;
+    img.style.height = `${ref.naturalHeight}px`;
     img.style.transform = `translate(${frame.clientWidth / 2 - x * z}px, ${frame.clientHeight / 2 - y * z}px) scale(${z})`;
   }
   const label = z == null ? "fit" : String(z);
@@ -1363,6 +1510,252 @@ $("vmaf-target").addEventListener("input", () => {
   targetDebounce = setTimeout(() => { if (state.info) { autoPick(); showRecommendation(); pollScore(); } }, 500);
 });
 for (const id of ["preset", "max-height", "content"]) $(id).addEventListener("input", autoPick);
+$("container").value = store.container === "mp4" ? "mp4" : "mkv";
+$("container").addEventListener("input", () => { store.container = $("container").value; onSettingsChange(); });
+for (const id of ["trim-start", "trim-end"]) $(id).addEventListener("change", () => { trimParams(); $(id).reportValidity(); onSettingsChange(); autoPick(); });
+$("fit-mb").addEventListener("input", () => { syncUnmeasured(); onSettingsChange(); autoPick(); });
+
+// ---------- goals and presets ----------
+// A goal's settings come from the server, worked out for the open video. A preset is a saved set of these controls.
+
+const GOALS = {
+  play: ["Plays anywhere", "MP4 with H.264 and AAC, up to 1080p. Copied without re-encoding if the video already qualifies."],
+  small: ["Smaller, looks the same", "MP4 with HEVC, at the smallest size that reaches the target quality. Plays on most devices since 2016."],
+  size: ["Fit a size limit", "For chats and email. The resolution is lowered when that looks better."],
+  mp4: ["Change to MP4 only", "The picture is copied bit for bit, so it takes seconds and loses nothing."],
+};
+const PRESET = "preset:"; // saved with the other settings, one each; a deleted one is empty
+const PRESET_FIELDS = ["encoder", "quality", "preset", "max-height", "audio", "kbps", "container", "fit-mb", "vmaf-target"];
+const presets = () => Object.keys(store).filter((k) => k.startsWith(PRESET) && store[k]).map((k) => k.slice(PRESET.length)).sort();
+
+function showGoals(chosen = "") {
+  const goals = state.info?.goals ?? {};
+  $("goal").replaceChildren(el("option", { value: "", textContent: "My own settings" }),
+    ...Object.entries(goals).filter(([g]) => g !== "size").map(([g, s]) => el("option", { value: g, textContent: GOALS[g][0], disabled: !!s.error, title: s.error ?? "" })),
+    ...presets().map((p) => el("option", { value: PRESET + p, textContent: p })));
+  $("goal").value = chosen;
+  $("goal-hint").textContent = GOALS[chosen]?.[1] ?? "";
+  $("preset-delete").hidden = !chosen.startsWith(PRESET);
+}
+
+function setControls(values) {
+  if (values.encoder && !state.encoders[values.encoder]) return toast(`This machine has no ${values.encoder} encoder.`);
+  if (values.encoder) $("encoder").value = values.encoder;
+  $("fit-mb").value = values["fit-mb"] ?? "";
+  $("max-height").value = values["max-height"] ?? "";
+  $("auto-quality").checked = values.auto ?? false;
+  if (values["vmaf-target"]) $("vmaf-target").value = values["vmaf-target"];
+  onEncoderChange();
+  for (const id of ["quality", "preset", "audio", "kbps", "container"]) if (values[id] != null) $(id).value = values[id];
+  onSettingsChange();
+}
+
+function applyGoal(goal, mb) {
+  const s = state.info.goals[goal];
+  if (goal === "size") return setControls({ container: "mp4", "fit-mb": mb });
+  setControls({ encoder: s.encoder, audio: s.audio, kbps: s.kbps, container: s.container, "max-height": s.max_height, auto: s.auto_target != null });
+  if (s.tonemap && hdrMode() !== "sdr") { $("hdr-choice").value = "sdr"; onHdrChange(); }
+}
+
+$("goal").addEventListener("change", () => {
+  const goal = $("goal").value;
+  if (goal.startsWith(PRESET)) setControls(JSON.parse(store[goal]));
+  else if (goal) applyGoal(goal);
+  showGoals(goal);
+});
+// changing anything by hand means it's no longer that goal or preset
+$("settings").addEventListener("input", (e) => {
+  if (!$("goal-row").contains(e.target) && $("goal").value) showGoals();
+});
+$("preset-save-open").onclick = () => {
+  $("preset-save").hidden = !$("preset-save").hidden;
+  if (!$("preset-save").hidden) $("preset-name").focus();
+};
+function savePreset() {
+  const name = $("preset-name").value.trim();
+  if (!name) return $("preset-name").focus();
+  store[PRESET + name] = JSON.stringify({ ...Object.fromEntries(PRESET_FIELDS.map((id) => [id, $(id).value])), auto: $("auto-quality").checked });
+  $("preset-name").value = "";
+  $("preset-save").hidden = true;
+  showGoals(PRESET + name);
+  toast(`Saved “${name}”`);
+}
+$("preset-save-ok").onclick = savePreset;
+$("preset-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); savePreset(); } });
+$("preset-delete").onclick = async () => {
+  const key = $("goal").value;
+  if (!(await ask({ title: `Delete the preset “${key.slice(PRESET.length)}”?`, text: "Your settings stay as they are now.", ok: "Delete" }))) return;
+  store[key] = "";
+  showGoals();
+};
+
+// ---------- quick convert ----------
+// One video at a time: {path, name, info, job}. Closing the dialog leaves an upload or a conversion running.
+
+const quick = { step: "pick" };
+function quickStep(step) {
+  quick.step = step;
+  for (const id of ["pick", "upload", "goals", "job"]) $(`quick-${id}`).hidden = id !== step;
+  for (const p of $("quick").querySelectorAll(".quick-name")) p.textContent = quick.name ?? "";
+}
+function quickCount(text) {
+  $("quick-count").textContent = text;
+  $("quick-count").hidden = !text;
+}
+
+function uploadQuick(file) {
+  if (!file) return;
+  if (["upload", "job"].includes(quick.step) && quick.busy) return toast("One at a time: cancel or finish the current video first.");
+  if (!$("quick").open) $("quick").showModal();
+  quick.name = file.name;
+  quick.busy = true;
+  quickStep("upload");
+  const xhr = new XMLHttpRequest(); // fetch can't report how much has been sent
+  quick.xhr = xhr;
+  const started = Date.now();
+  xhr.upload.onprogress = (e) => {
+    $("quick-upload-bar").value = e.loaded / e.total;
+    const rate = e.loaded / (Date.now() - started) * 1000;
+    $("quick-upload-status").textContent = e.loaded === e.total ? "Reading the video…" : `${fmtSize(e.loaded)} of ${fmtSize(e.total)} · about ${fmtLeft((e.total - e.loaded) / rate)} left`;
+    quickCount(`${Math.round(e.loaded / e.total * 100)}%`);
+  };
+  const failed = (message) => {
+    quick.busy = false;
+    quickCount("");
+    quickStep("pick");
+    if (message) ask({ title: "Couldn't upload", text: message, cancel: false });
+  };
+  xhr.onload = () => {
+    if (xhr.status === 401) { location.href = "/login"; return; }
+    let r = {};
+    try { r = JSON.parse(xhr.responseText); } catch { /* a proxy's own error page */ }
+    if (xhr.status !== 200) return failed(r.detail || (xhr.status === 413 ? "A proxy in front of this app refuses files this big." : `The server answered ${xhr.status}.`));
+    quick.path = r.path;
+    quickGoals().catch((e) => failed(e.message));
+  };
+  xhr.onerror = () => failed("The connection was lost.");
+  xhr.onabort = () => failed("");
+  xhr.open("PUT", `/api/quick?${qs({ name: file.name })}`);
+  xhr.send(file);
+}
+
+async function quickGoals() {
+  const info = quick.info = await (await api(`/api/probe?${qs({ path: quick.path })}`)).json();
+  quick.busy = false;
+  quickCount("");
+  $("quick-meta").textContent = [fmtSize(info.size), fmtTime(info.duration), `${info.width} × ${info.height}`, codecName(info.video_codec), info.hdr && "HDR"].filter(Boolean).join("  ·  ");
+  const goals = Object.entries(GOALS).filter(([g]) => g !== "size" || has("fit"));
+  const first = goals.find(([g]) => !info.goals[g].error)?.[0];
+  $("quick-goal-list").replaceChildren(...goals.map(([g, [title, about]]) => el("label", {},
+    el("input", { type: "radio", name: "quick-goal", value: g, checked: g === first, disabled: !!info.goals[g].error }),
+    el("span", {}, title, el("small", { textContent: info.goals[g].error ?? (g === "play" && info.goals.play.encoder === "copy" ? "This video's picture already does, so it's copied, not re-encoded." : about) })))));
+  $("quick-start").value = $("quick-end").value = "";
+  $("quick-error").textContent = "";
+  quickStep("goals");
+  syncQuickGoal();
+}
+const quickGoal = () => $("quick-goals").elements["quick-goal"]?.value;
+function syncQuickGoal() {
+  $("quick-size").hidden = quickGoal() !== "size";
+  $("quick-trim").hidden = quickGoal() === "mp4"; // a copy can only be cut at keyframes
+  $("quick-compare").hidden = !["play", "small"].includes(quickGoal());
+}
+$("quick-goals").addEventListener("change", syncQuickGoal);
+$("quick-size").addEventListener("click", (e) => { if (e.target.dataset?.mb) $("quick-mb").value = e.target.dataset.mb; });
+$("quick-goals").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const goal = quickGoal();
+  $("quick-error").textContent = "";
+  const trim = goal === "mp4" ? {} : trimOf("quick-start", "quick-end");
+  if (!$("quick-goals").reportValidity()) return;
+  $("quick-go").disabled = true;
+  try {
+    const r = await (await api("/api/quick/convert", post({ path: quick.path, goal, ...trim, ...(goal === "size" && { size_mb: $("quick-mb").valueAsNumber }) }))).json();
+    quick.job = r.job;
+    quick.busy = true;
+    $("quick-job-bar").removeAttribute("value");
+    $("quick-job-status").textContent = "Starting…";
+    $("quick-job-status").className = "";
+    for (const id of ["quick-result", "quick-again", "quick-next", "quick-download"]) $(id).hidden = true;
+    $("quick-cancel").hidden = $("quick-job-bar").hidden = false;
+    quickStep("job");
+    pollQuick();
+  } catch (err) {
+    $("quick-error").textContent = err.message;
+  }
+  $("quick-go").disabled = false;
+});
+
+async function pollQuick() {
+  const id = quick.job;
+  let j;
+  try {
+    j = await (await pollApi(`/api/jobs/${id}`)).json();
+  } catch (e) { // restarting, or offline for a moment
+    if (id === quick.job) setTimeout(pollQuick, 3000);
+    return;
+  }
+  if (id !== quick.job) return;
+  if (["queued", "running", "held"].includes(j.state)) {
+    const encoding = j.state === "running" && j.phase === "encoding";
+    if (encoding) $("quick-job-bar").value = j.progress; else $("quick-job-bar").removeAttribute("value");
+    $("quick-job-status").textContent = j.state === "held" ? "Held in the queue" : j.state === "queued" ? "First in line: starts when a running encode finishes"
+      : j.phase === "measuring" ? "Finding the smallest size that looks the same…" : j.phase === "estimating" ? "Checking the size…"
+      : j.phase === "verifying" ? "Checking every frame is there…"
+      : `Converting · ${Math.round(j.progress * 100)}%${j.eta != null ? ` · ${fmtLeft(j.eta)} left` : ""}`;
+    quickCount(encoding ? `${Math.round(j.progress * 100)}%` : "…");
+    setTimeout(pollQuick, 700);
+    return;
+  }
+  quick.busy = false;
+  quickCount("");
+  $("quick-cancel").hidden = $("quick-job-bar").hidden = true;
+  $("quick-again").hidden = $("quick-next").hidden = false;
+  const done = j.state === "done";
+  $("quick-job-status").textContent = done ? `${fmtSize(j.size_in)} → ${fmtSize(j.size_out)}${j.vmaf ? ` · VMAF ${j.vmaf.vmaf.toFixed(1)}` : ""}${j.error ? ` · ${j.error}` : " · every check passed"}`
+    : j.state === "cancelled" ? "Cancelled" : j.state === "skipped" ? `Not converted: ${j.error}` : `Failed: ${j.error}`;
+  $("quick-job-status").className = done && !j.error ? "good" : j.state === "failed" || j.error && done ? "bad" : "";
+  if (!done) return;
+  $("quick-download").hidden = $("quick-result").hidden = false;
+  $("quick-download").href = `/api/jobs/${id}/download`;
+  $("quick-result").src = `/api/jobs/${id}/download?inline=1`;
+  $("quick-result").onerror = () => { $("quick-result").hidden = true; }; // this browser can't play it; the download still works
+  if (!$("quick").open) toast(`${quick.name} is ready to download`, () => $("quick").showModal());
+}
+function quickReset() {
+  $("quick-result").removeAttribute("src");
+  Object.assign(quick, { path: null, name: null, info: null, job: null, busy: false });
+  $("quick-file").value = "";
+  quickStep("pick");
+}
+$("quick-open").onclick = () => $("quick").showModal();
+$("quick-close").onclick = () => $("quick").close();
+$("quick").addEventListener("close", () => $("quick-result").pause());
+$("quick-file").addEventListener("change", () => uploadQuick($("quick-file").files[0]));
+$("quick-upload-cancel").onclick = () => quick.xhr.abort();
+$("quick-cancel").onclick = () => act("Couldn't cancel", refreshJobs, `/api/jobs/${quick.job}`, { method: "DELETE" });
+$("quick-other").onclick = $("quick-next").onclick = quickReset;
+$("quick-again").onclick = () => { $("quick-result").removeAttribute("src"); quick.job = null; quickStep("goals"); syncQuickGoal(); };
+$("quick-compare").onclick = async () => {
+  const goal = quickGoal();
+  $("quick").close();
+  await openFile(quick.path);
+  if (state.file !== quick.path || !state.info) return;
+  applyGoal(goal);
+  showGoals(goal);
+};
+
+// Drop a video anywhere on the page
+let dragDepth = 0;
+const draggingFile = (e) => has("quick") && e.dataTransfer?.types.includes("Files");
+for (const type of ["dragenter", "dragover", "dragleave", "drop"]) document.addEventListener(type, (e) => {
+  if (!draggingFile(e)) return;
+  e.preventDefault(); // else the browser opens the file in place of the page
+  if (type === "dragenter") dragDepth++;
+  if (type === "dragleave") dragDepth--;
+  if (type === "drop") { dragDepth = 0; uploadQuick(e.dataTransfer.files[0]); }
+  $("drop-hint").hidden = dragDepth <= 0;
+});
 $("vmaf-rule").value = ["both", "average", "worst"].includes(store.vmafRule) ? store.vmafRule : "both";
 $("vmaf-gap").value = store.vmafGap || GAP_DEFAULT;
 $("vmaf-gap-none").checked = store.vmafGapNone === "1";
