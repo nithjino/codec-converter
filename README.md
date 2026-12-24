@@ -45,7 +45,7 @@ The size estimate encodes 4 seconds at each frame and scales up to the full leng
 - **Resolution** scales down to 2160p, 1440p, 1080p, 720p or 480p, and never up. Previews of a smaller encode are scaled back to the source size, the way a player shows them.
 - **Content** is Auto, Animation or Live Action. Animation is encoded in 10-bit, even from an 8-bit source, because flat colour bands in 8-bit. H.264 is the exception, since few players play 10-bit H.264. libx265 also gets the settings from [kokomins' anime guide](https://kokomins.wordpress.com/2019/10/10/anime-encoding-guide-for-x265-and-why-to-never-use-flac/). Auto decides from the path, such as a folder named "anime" or a fansub name like `[Group] Title - 01.mkv`. **Detect animation with a local AI model** in Settings, Video, also checks the picture with OpenAI's CLIP model. It downloads about 240 MB once and runs on the CPU, and nothing is uploaded.
 - **Audio** is copied by default, or re-encoded to Opus or AAC. Copied Blu-ray PCM becomes lossless FLAC, since MKV can't hold it. The recommendation turns FLAC, PCM and ALAC into Opus, because those tracks carry no Atmos or DTS:X. It still copies TrueHD and DTS-HD MA.
-- **Keep languages** in Settings, Output, drops audio and subtitle tracks in other languages. It starts as `eng, jpn, kor`. Untagged tracks, forced subtitles and a file's only subtitle track are always kept. If no audio track matches, all audio is kept, so an encode is never silent. Use the codes in the file, usually three letters such as `eng`.
+- **Keep languages** in Settings, Output, drops audio and subtitle tracks in other languages. It starts as `eng, jpn, kor`. Untagged tracks, forced subtitles and a file's only subtitle track are always kept. If no audio track matches, all audio is kept, so an encode is never silent. Use the codes in the file, usually three letters such as `eng`. Teletext and EIA-608 captions are always dropped, since MKV can't hold them.
 - **Crop black bars** in Settings, Video, cuts letterbox bars before encoding. ffmpeg checks 40 points through the film and keeps every area that had picture at any of them. A short full-frame scene between those points, such as an IMAX shot, could be cut, so it is off by default. VMAF compares the encode with the same area of the original.
 
 ## HDR
@@ -63,6 +63,10 @@ The app picks a tonemapper at startup and tries the GPU first: VAAPI, then Vulka
 On a screen and browser that show HDR, the preview shows HDR frames. Otherwise both sides are tonemapped to SDR, and the page warns that they may not match an HDR TV.
 
 Dolby Vision profile 5 files are refused. They have no HDR10 picture underneath, so an encode would play green and purple.
+
+## Other refused videos
+
+Interlaced videos, such as many TV recordings and DVDs, are refused because an encode would show comb lines on movement. Videos with a rotation tag, such as upright phone clips, are refused because an encode could play sideways.
 
 ## Output files
 
@@ -98,7 +102,7 @@ The encode is saved to disk before the original is touched. Otherwise the origin
 
 Two more options go with it, both off by default:
 
-- **Keep deleted originals in a trash folder** moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back. It is deleted for good after `TRASH_DAYS`, 7 by default.
+- **Keep deleted originals in a trash folder** moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, so clearing the queue keeps that job. It is deleted for good after `TRASH_DAYS`, 7 by default.
 - **Give the encode the original's name** renames `Movie-encoded.mkv` to `Movie.mkv`, so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
 
 ## Queue

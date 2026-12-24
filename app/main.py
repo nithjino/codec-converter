@@ -322,7 +322,7 @@ def capabilities():
             # pixels per second a Thorough check decoded on this machine; None: not measured yet
             "thorough_speed": queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
-            "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "checks", "delete_bigger", "prefs_merge",
+            "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "checks", "delete_bigger", "prefs_merge", "clear_keeps_trash",
                          *(["tonemap"] if ff.TONEMAP else []), *(["hdr_preview"] if ff.AVIF_STILLS else [])], "max_parallel": MAX_PARALLEL}
 
 
@@ -338,7 +338,8 @@ def browse(path: str = ""):
         if c.is_dir():
             dirs.append(c.name)
         elif c.suffix.lower() in ff.VIDEO_EXTS:
-            files.append({"name": c.name, "size": c.stat().st_size})
+            with suppress(OSError):  # a link whose target is gone: leave it out
+                files.append({"name": c.name, "size": c.stat().st_size})
     return {"path": rel(d), "dirs": dirs, "files": files}
 
 
@@ -1048,14 +1049,16 @@ def list_jobs(show: str = "all", q: str = "", limit: int | None = None):
 def clear_jobs(which: str):
     """Clear finished jobs ("completed"), only successful ("done"), failed ("failed") or skipped ("skipped") ones,
     or every job not running ("all"); a running job finishes first. All but "failed" and "skipped" start the
-    all-time totals again from zero: those jobs never counted toward them."""
+    all-time totals again from zero: those jobs never counted toward them. A job whose original is in the trash
+    stays, since only it can restore the original."""
     drop = {"completed": lambda s: s not in WAITING, "all": lambda s: s != "running",
             "done": lambda s: s == "done", "failed": lambda s: s == "failed",
             "skipped": lambda s: s == "skipped"}.get(which)
     if drop is None:
         raise HTTPException(400, "which must be completed, done, failed, skipped or all")
     with _jobs_cv:
-        jobs[:] = [j for j in jobs if not drop(j["state"])]
+        in_trash = {(t["job_id"], t["src"]) for t in trash}
+        jobs[:] = [j for j in jobs if not drop(j["state"]) or (j["id"], j["src"]) in in_trash]
         if which not in ("failed", "skipped"):
             totals.update(before=0, after=0)
     _save_jobs()
@@ -1208,6 +1211,9 @@ def cancel_job(job_id: int):
             job["state"] = "cancelled"
             if p := _procs.get(job_id):
                 p.kill()
+            _jobs_cv.notify_all()  # its check may still run for a while: another worker takes the next job now
+        elif _trash_entry(job):
+            raise HTTPException(409, "its original is in the trash, and only this job can restore it")
         else:  # finished jobs: remove from the list
             jobs.remove(job)
     _save_jobs()
@@ -1464,16 +1470,20 @@ def _to_trash(job, src: Path):
     """Move src into the trash folder at the top of its own drive: a rename, never a copy."""
     root = _drive_root(src)
     to = root / TRASH_DIR / f"{int(time.time())}-{job['id']}" / src.relative_to(root)
+    entry = {"job_id": job["id"], "src": job["src"], "path": rel(to), "until": time.time() + TRASH_DAYS * 86400}
+    with _jobs_cv:
+        trash.insert(0, entry)  # first: _trash_entry must find it before one left by a crash just before the move
+        job["trashed_until"] = entry["until"]
+    _save_jobs()  # before the move: a crash right after it must not lose track of the file
     try:
         to.parent.mkdir(parents=True, exist_ok=True)
         src.rename(to)
-        ff.sync(to.parent)
     except OSError as e:
+        with _jobs_cv:
+            trash.remove(entry)
+            job["trashed_until"] = None
         raise RuntimeError(f"couldn't move it to the trash: {e}") from e
-    entry = {"job_id": job["id"], "src": job["src"], "path": rel(to), "until": time.time() + TRASH_DAYS * 86400}
-    with _jobs_cv:
-        trash.append(entry)
-    job["trashed_until"] = entry["until"]
+    ff.sync(to.parent)
 
 
 def _other_links(src: Path) -> list[Path]:
@@ -1689,6 +1699,7 @@ def _worker():
             if not resume:  # a resumed check keeps the key of the file it encoded
                 job["src_key"] = ff.file_key(src)  # before the probe: a change after this keeps the original
             info = ff.probe(src)
+            job["size_in"] = info["size"]  # it may have been replaced while the job waited
             if info["tagged"]:  # our own encode under the original's name
                 job["state"] = "skipped"
                 job["error"] = "already encoded by codec-converter"

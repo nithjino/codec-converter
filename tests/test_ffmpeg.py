@@ -310,6 +310,9 @@ def test_kept_streams():
     assert [a["index"] for a in audio] == [1, 3]  # untagged kept: its language is unknown
     assert [s["index"] for s in subs] == [4, 6, 7]  # forced and untagged kept
     assert ff.kept_streams(MULTI, []) == (MULTI["audio"], MULTI["subs"])
+    captions = [{"index": 8, "codec": "dvb_teletext"}, {"index": 9, "codec": "eia_608"}]  # MKV can't hold these
+    for langs in ([], ["eng"]):
+        assert ff.kept_streams({**MULTI, "subs": MULTI["subs"] + captions}, langs) == ff.kept_streams(MULTI, langs)
     only_ger = {**MULTI, "audio": MULTI["audio"][1:2]}
     assert ff.kept_streams(only_ger, ["jpn"])[0] == only_ger["audio"]  # never silent
     french = {**MULTI, "audio": [{"index": 1, "lang": "fre"}, {"index": 2, "lang": "fre"}]}
@@ -677,7 +680,9 @@ def test_api_queue_folder(clip, tmp_path, monkeypatch):
         assert "libx264" in [e["name"] for e in caps["encoders"]]
         assert caps["libraries"] == ["Show", "Movies"]  # in LIBRARIES order; missing folders dropped
         assert c.get("/api/browse", params={"path": "OtherDrive"}).status_code == 403
-        assert c.get("/api/browse", params={"path": "Show/S01"}).json()["files"][0]["name"] == "ep1.mkv"
+        (s01 / "dead.mkv").symlink_to(tmp_path / "gone.mkv")  # a link to nothing is left out, not an error
+        assert [f["name"] for f in c.get("/api/browse", params={"path": "Show/S01"}).json()["files"]] == ["ep1.mkv"]
+        (s01 / "dead.mkv").unlink()
         assert c.get("/api/browse", params={"path": "../"}).status_code == 403
         sizes = c.get("/api/sizes", params={"path": "Show"}).json()
         assert sizes == {"S01": sum(f.stat().st_size for f in (main.MEDIA_ROOT / "Show/S01").rglob("*") if f.is_file())}
@@ -1275,7 +1280,7 @@ def test_clear_queue(clip, tmp_path, monkeypatch):
     with TestClient(main.app) as c:
         _login(c)
         states = ["done", "skipped", "failed", "cancelled", "queued", "running"]
-        main.jobs[:] = [{"id": i, "state": st} for i, st in enumerate(states)]
+        main.jobs[:] = [{"id": i, "src": f"{i}.mkv", "state": st} for i, st in enumerate(states)]
         main.totals.update(before=10, after=5)
         assert c.delete("/api/jobs", params={"which": "nope"}).status_code == 400
         c.delete("/api/jobs", params={"which": "completed"})
@@ -1283,7 +1288,7 @@ def test_clear_queue(clip, tmp_path, monkeypatch):
         assert c.get("/api/totals").json() == {"before": 0, "after": 0}
         c.delete("/api/jobs", params={"which": "all"})
         assert [j["state"] for j in c.get("/api/jobs").json()] == ["running"]  # left to finish
-        main.jobs[:] = [{"id": i, "state": st} for i, st in enumerate(states)]
+        main.jobs[:] = [{"id": i, "src": f"{i}.mkv", "state": st} for i, st in enumerate(states)]
         main.totals.update(before=10, after=5)
         c.delete("/api/jobs", params={"which": "failed"})
         assert "failed" not in [j["state"] for j in c.get("/api/jobs").json()]
@@ -1469,6 +1474,10 @@ def test_replace_in_place_and_trash(clip, tmp_path, monkeypatch):
         trashed = root / main.trash[0]["path"]
         assert trashed.read_bytes() == original and trashed.is_relative_to(root / main.TRASH_DIR)
         assert j["trashed_until"] > time.time() + 6 * 86400  # TRASH_DAYS defaults to 7
+        assert c.delete(f"/api/jobs/{j['id']}").status_code == 409  # only this job can restore it: it stays
+        for which in ("completed", "done", "all"):
+            c.delete(f"/api/jobs?which={which}")
+            assert j["id"] in [x["id"] for x in c.get("/api/jobs").json()], which
         assert run()["error"] == "already encoded by codec-converter"  # queued again: it's ours, so skipped
 
         assert c.post(f"/api/jobs/{j['id']}/restore").status_code == 200
@@ -2025,6 +2034,7 @@ def _fake_encode(main, monkeypatch, size, then=None):
     monkeypatch.setattr(ff, "encode", encode)
     monkeypatch.setattr(ff, "check_output", lambda *a: [])
     monkeypatch.setattr(ff, "verify", lambda *a: None)
+    monkeypatch.setattr(ff, "quick_info", lambda _p: {"duration": 20})  # the fake encode isn't a video
     monkeypatch.setattr(main, "_check_size", lambda *a: None)
 
 
@@ -2271,3 +2281,80 @@ def test_ffmpeg_breaking_mid_check_keeps_the_encode_and_late_cancel_is_refused(c
         go.set()
         j = _poll(lambda: c.get("/api/jobs").json()[0], lambda j: j["state"] not in ("queued", "running"))
         assert (j["state"], j["error"], j["original_deleted"]) == ("done", None, True) and dst.exists()
+
+
+def test_a_source_replaced_while_queued_is_judged_by_its_new_size(clip, tmp_path, monkeypatch):
+    root = _media(clip, tmp_path, monkeypatch)
+    import app.main
+    main = importlib.reload(app.main)
+    src = root / "Show" / "S01" / "ep1.mkv"
+    small = tmp_path / "small.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-t", "1", "-c", "copy", str(small)], check=True)
+    new = small.stat().st_size
+    assert new + 1 < src.stat().st_size
+    _fake_encode(main, monkeypatch, new + 1)  # smaller than the file that was queued, bigger than the one there now
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        _login(c)
+        c.post("/api/queue", json={"paused": True})
+        c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264", "quality": 30, "delete_original": True})
+        shutil.copy(small, src)
+        c.post("/api/queue", json={"paused": False})
+        j = _poll(lambda: c.get("/api/jobs").json()[0], lambda j: j["state"] not in ("queued", "running"))
+    assert (j["state"], j["size_in"], j["original_deleted"]) == ("skipped", new, False) and src.stat().st_size == new, j
+
+
+def test_cancelling_a_check_starts_the_next_job(clip, tmp_path, monkeypatch):
+    root = _media(clip, tmp_path, monkeypatch)
+    shutil.copy(clip[1], root / "Show" / "S01" / "ep2.mkv")
+    import app.main
+    main = importlib.reload(app.main)
+    _fake_encode(main, monkeypatch, 100)
+    go = threading.Event()
+    monkeypatch.setattr(ff, "verify", lambda *_a: go.wait(60))  # a long Thorough check
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        _login(c)
+        c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264", "quality": 30})
+        try:
+            _poll(lambda: c.get("/api/jobs").json()[0], lambda j: j["phase"] == "verifying")
+            c.delete("/api/jobs/1")
+            _poll(lambda: c.get("/api/jobs").json()[1], lambda j: j["state"] == "running")  # the old check still runs
+        finally:
+            go.set()
+
+
+def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIA_ROOT", str(tmp_path / "m"))
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path / "cache"))
+    import app.main
+    main = importlib.reload(app.main)
+    src = main.MEDIA_ROOT / "Movies" / "a.mkv"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"x")
+    job = {"id": 1, "src": "Movies/a.mkv", "trashed_until": None}
+    (main.MEDIA_ROOT / main.TRASH_DIR).write_bytes(b"")  # a file in the way: the move fails and nothing is recorded
+    with pytest.raises(RuntimeError, match="couldn't move it"):
+        main._to_trash(job, src)
+    assert src.exists() and not main.trash and job["trashed_until"] is None
+    (main.MEDIA_ROOT / main.TRASH_DIR).unlink()
+    monkeypatch.setattr(ff, "sync", lambda _p: (_ for _ in ()).throw(KeyboardInterrupt))  # killed right after the move
+    with pytest.raises(KeyboardInterrupt):
+        main._to_trash(job, src)
+    saved = json.loads(main.TRASH_FILE.read_text())
+    assert not src.exists() and (main.MEDIA_ROOT / saved[0]["path"]).read_bytes() == b"x"
+
+
+def test_rotated_and_interlaced_videos_are_refused(tmp_path):
+    def make(name, *args):
+        subprocess.run(["ffmpeg", "-v", "error", *args, str(tmp_path / name)], check=True)
+        return ff.probe(tmp_path / name)
+    lavfi = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", "2"]
+    plain = make("plain.mp4", *lavfi, "-c:v", "libx264", "-pix_fmt", "yuv420p")
+    rotated = make("rotated.mp4", "-display_rotation", "90", "-i", str(tmp_path / "plain.mp4"), "-c", "copy")
+    interlaced = make("interlaced.ts", *lavfi, "-vf", "setfield=tff", "-c:v", "mpeg2video", "-flags", "+ildct+ilme")
+    s = {"encoder": "libx264", "quality": 24, "preset": "medium"}
+    assert ff.video_args(s, plain)
+    for info, why in ((rotated, "rotated"), (interlaced, "interlaced")):
+        with pytest.raises(ValueError, match=why):
+            ff.video_args(s, info)

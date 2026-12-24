@@ -108,6 +108,18 @@ async function api(url, opts) {
   return r;
 }
 
+const post = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+// Send a change, say what went wrong if it failed, and redraw the list it changed either way
+async function act(failed, refresh, url, opts) {
+  try {
+    await api(url, opts);
+  } catch (e) {
+    ask({ title: failed, text: e.message, cancel: false });
+  }
+  refresh();
+}
+
 const pollApi = (url) => api(url, { signal: AbortSignal.timeout(30000) }); // a hung request must not stop the 2 s refresh for good
 
 // Fill a panel's list, touching only the rows that changed. Each item is a message, or an array passed to build whose
@@ -354,7 +366,7 @@ function scanLabel() {
 
 async function addScan(path) {
   try {
-    const s = await (await api("/api/scans", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) })).json();
+    const s = await (await api("/api/scans", post({ path }))).json();
     state.scans = [...state.scans.filter((x) => x.path !== s.path), s]; // a fresh scan replaces the folder's old one
     showScan(s.id);
     refreshScans();
@@ -365,12 +377,7 @@ async function addScan(path) {
 
 async function removeScan(s) {
   if (s.state === "running" && !(await ask({ title: `Stop scanning ${s.path}?`, text: "What it has checked so far is kept, so scanning again is quicker.", ok: "Stop scan" }))) return;
-  try {
-    await api(`/api/scans/${s.id}`, { method: "DELETE" });
-  } catch (e) {
-    ask({ title: "Couldn't remove it", text: e.message, cancel: false });
-  }
-  refreshScans();
+  act("Couldn't remove it", refreshScans, `/api/scans/${s.id}`, { method: "DELETE" });
 }
 
 function toast(text, onclick) {
@@ -523,12 +530,7 @@ $("scans-clear").addEventListener("click", async () => {
     ok: "Clear done", choices: [["queued", "Queued"], ["all", "All but running"]],
   });
   if (!which) return;
-  try {
-    await api(`/api/scans?which=${which === "ok" ? "done" : which}`, { method: "DELETE" });
-  } catch (e) {
-    ask({ title: "Couldn't clear", text: e.message, cancel: false });
-  }
-  refreshScans();
+  act("Couldn't clear", refreshScans, `/api/scans?which=${which === "ok" ? "done" : which}`, { method: "DELETE" });
 });
 
 // ---------- preview ----------
@@ -991,16 +993,12 @@ async function queue(paths, label, folder = false) {
   if (!choice) return;
   const watch = choice === "watch" || choice === "watch_only";
   try {
-    const r = await (await api(watch ? "/api/watches" : "/api/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, ...s, quality: auto ? null : Number(s.quality), kbps: Number(s.kbps),
+    const r = await (await api(watch ? "/api/watches" : "/api/jobs", post({ paths, ...s, quality: auto ? null : Number(s.quality), kbps: Number(s.kbps),
         max_height: s.max_height ? Number(s.max_height) : null, auto_target: auto ? vmafTarget() : null, vmaf_rule: rp.rule, vmaf_gap: rp.gap ?? null,
         anime: $("content").value === "auto" ? null : $("content").value === "anime", // null: detected per file
         output: output || null, delete_original: del, delete_bad_output: delBad, thorough_check: thorough, trash, rename,
         tonemap: tm, delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
-        ...(choice === "watch_only" && { watch_only: true }) }),
-    })).json();
+        ...(choice === "watch_only" && { watch_only: true }) }))).json();
     const bad = r.bad_names ?? []; // an older backend sends none
     if (bad.length) await ask({ title: `Skipped ${plural(bad.length, "file")}`, cancel: false,
       text: `${bad.length > 1 ? "These names aren't" : "This name isn't"} UTF-8, so the queue can't take ${bad.length > 1 ? "them" : "it"}. Rename ${bad.length > 1 ? "them" : "it"}, then queue again: ${bad.slice(0, 10).join(", ")}${bad.length > 10 ? ", …" : ""}` });
@@ -1019,51 +1017,26 @@ async function queue(paths, label, folder = false) {
   refreshJobs();
 }
 
-async function retry(id) {
-  try {
-    await api(`/api/jobs/${id}/retry`, { method: "POST" });
-  } catch (e) {
-    ask({ title: "Couldn't retry", text: e.message, cancel: false });
-  }
-  refreshJobs();
+function retry(id) {
+  act("Couldn't retry", refreshJobs, `/api/jobs/${id}/retry`, { method: "POST" });
 }
 
-async function moveToTop(id) {
-  try {
-    await api(`/api/jobs/${id}/top`, { method: "POST" });
-  } catch (e) {
-    ask({ title: "Couldn't move it", text: e.message, cancel: false });
-  }
-  refreshJobs();
+function moveToTop(id) {
+  act("Couldn't move it", refreshJobs, `/api/jobs/${id}/top`, { method: "POST" });
 }
 
-async function removeJob(id) {
-  try {
-    await api(`/api/jobs/${id}`, { method: "DELETE" });
-  } catch (e) {
-    ask({ title: "Couldn't remove it", text: e.message, cancel: false });
-  }
-  refreshJobs();
+function removeJob(id) {
+  act("Couldn't remove it", refreshJobs, `/api/jobs/${id}`, { method: "DELETE" });
 }
 
 // Hold/Release a waiting job, Pause/Resume a running encode
-async function toggleJob(id, what, on) {
-  try {
-    await api(`/api/jobs/${id}/${what}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
-  } catch (e) {
-    ask({ title: "Couldn't change it", text: e.message, cancel: false });
-  }
-  refreshJobs();
+function toggleJob(id, what, on) {
+  act("Couldn't change it", refreshJobs, `/api/jobs/${id}/${what}`, post({ on }));
 }
 
 async function restore(id) {
   if (!(await ask({ title: "Restore the original?", text: "The original goes back to its place from the trash. The encode stays, under its -encoded name.", ok: "Restore" }))) return;
-  try {
-    await api(`/api/jobs/${id}/restore`, { method: "POST" });
-  } catch (e) {
-    ask({ title: "Couldn't restore", text: e.message, cancel: false });
-  }
-  refreshJobs();
+  act("Couldn't restore", refreshJobs, `/api/jobs/${id}/restore`, { method: "POST" });
 }
 
 // The Queue panel's Show dropdown, filtered on the server (JOB_FILTERS); Copy takes the same jobs
@@ -1169,16 +1142,12 @@ $("queue-clear").addEventListener("click", async () => {
   const which = await ask({
     title: "Clear the queue?",
     text: "Completed removes finished, skipped, failed and cancelled jobs; Successful, Skipped and Failed remove only those. " +
-      "All also removes jobs waiting to start. A running job keeps running. All but Skipped and Failed reset the totals.",
+      "All also removes jobs waiting to start. A running job keeps running. All but Skipped and Failed reset the totals." +
+      (has("clear_keeps_trash") ? " Jobs whose original is in the trash stay, so it can be restored." : ""),
     ok: "Clear completed", choices: [["skipped", "Skipped"], ["failed", "Failed"], ["done", "Successful"], ["all", "Clear all"]],
   });
   if (!which) return;
-  try {
-    await api(`/api/jobs?which=${which === "ok" ? "completed" : which}`, { method: "DELETE" });
-  } catch (e) {
-    ask({ title: "Couldn't clear", text: e.message, cancel: false });
-  }
-  refreshJobs();
+  act("Couldn't clear", refreshJobs, `/api/jobs?which=${which === "ok" ? "completed" : which}`, { method: "DELETE" });
 });
 $("queue-retry").addEventListener("click", async () => {
   try {
@@ -1201,8 +1170,7 @@ $("queue-search").addEventListener("input", () => {
 for (const id of ["queue-hold", "queue-release"]) $(id).addEventListener("click", async (e) => {
   const on = e.currentTarget.dataset.on === "true";
   try {
-    const { changed } = await (await api("/api/jobs/hold", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ on, q: $("queue-search").value.trim() }) })).json();
+    const { changed } = await (await api("/api/jobs/hold", post({ on, q: $("queue-search").value.trim() }))).json();
     toast(`${on ? "Held" : "Released"} ${plural(changed, "job")}`);
   } catch (err) {
     ask({ title: "Couldn't change them", text: err.message, cancel: false });
@@ -1223,13 +1191,8 @@ $("queue-copy").addEventListener("click", async () => {
     ask({ title: "Couldn't copy", text: e.message, cancel: false });
   }
 });
-$("queue-pause").addEventListener("click", async () => {
-  try {
-    await api("/api/queue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paused: !state.paused }) });
-  } catch (e) {
-    ask({ title: "Couldn't change it", text: e.message, cancel: false });
-  }
-  refreshJobs();
+$("queue-pause").addEventListener("click", () => {
+  act("Couldn't change it", refreshJobs, "/api/queue", post({ paused: !state.paused }));
 });
 $("queue-close").addEventListener("click", () => { setQueueOpen(false); $("queue-toggle").focus(); });
 document.addEventListener("keydown", (e) => {
@@ -1420,12 +1383,7 @@ $("auto-quality").addEventListener("change", () => {
 });
 $("sav-reset").addEventListener("click", async () => {
   if (!(await ask({ title: "Reset totals?", text: "Before, After and Saved start again from zero. Your files and the queue aren't touched.", ok: "Reset" }))) return;
-  try {
-    await api("/api/totals", { method: "DELETE" });
-  } catch (e) {
-    ask({ title: "Couldn't reset", text: e.message, cancel: false });
-  }
-  refreshJobs();
+  act("Couldn't reset", refreshJobs, "/api/totals", { method: "DELETE" });
 });
 $("output").value = store.output || "";
 $("output").addEventListener("input", () => { store.output = $("output").value.trim(); syncFileOptions(); });
@@ -1520,37 +1478,17 @@ async function refreshAnimeModel() {
     $("anime-model-status").textContent = e.message;
   }
 }
-$("parallel").addEventListener("change", async () => {
-  try {
-    await api("/api/queue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ parallel: Number($("parallel").value) }) });
-  } catch (e) {
-    ask({ title: "Couldn't change it", text: e.message, cancel: false });
-  }
-  refreshJobs();
+$("parallel").addEventListener("change", () => {
+  act("Couldn't change it", refreshJobs, "/api/queue", post({ parallel: Number($("parallel").value) }));
 });
-$("gpu-decode").addEventListener("change", async () => {
-  try {
-    await api("/api/queue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ gpu_decode: $("gpu-decode").checked }) });
-  } catch (e) {
-    ask({ title: "Couldn't change it", text: e.message, cancel: false });
-  }
-  refreshJobs();
+$("gpu-decode").addEventListener("change", () => {
+  act("Couldn't change it", refreshJobs, "/api/queue", post({ gpu_decode: $("gpu-decode").checked }));
 });
-$("audio-retry").addEventListener("change", async () => {
-  try {
-    await api("/api/queue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ audio_retry: $("audio-retry").value }) });
-  } catch (e) {
-    ask({ title: "Couldn't change it", text: e.message, cancel: false });
-  }
-  refreshJobs();
+$("audio-retry").addEventListener("change", () => {
+  act("Couldn't change it", refreshJobs, "/api/queue", post({ audio_retry: $("audio-retry").value }));
 });
-$("anime-model").addEventListener("change", async () => {
-  try {
-    await api("/api/anime-model", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: $("anime-model").checked }) });
-  } catch (e) {
-    ask({ title: "Couldn't change it", text: e.message, cancel: false });
-  }
-  refreshAnimeModel();
+$("anime-model").addEventListener("change", () => {
+  act("Couldn't change it", refreshAnimeModel, "/api/anime-model", post({ on: $("anime-model").checked }));
 });
 
 async function refreshWatches() {
@@ -1583,23 +1521,13 @@ async function refreshWatches() {
   }
 }
 
-async function setWatchPaused(w, paused) {
-  try {
-    await api(`/api/watches/${w.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paused }) });
-  } catch (e) {
-    ask({ title: paused ? "Couldn't stop" : "Couldn't start", text: e.message, cancel: false });
-  }
-  refreshWatches();
+function setWatchPaused(w, paused) {
+  act(paused ? "Couldn't stop" : "Couldn't start", refreshWatches, `/api/watches/${w.id}`, post({ paused }));
 }
 
 async function removeWatch(w) {
   if (!(await ask({ title: `Remove ${w.path} from watched folders?`, text: "Jobs it already queued stay in the queue.", ok: "Remove" }))) return;
-  try {
-    await api(`/api/watches/${w.id}`, { method: "DELETE" });
-  } catch (e) {
-    ask({ title: "Couldn't remove", text: e.message, cancel: false });
-  }
-  refreshWatches();
+  act("Couldn't remove", refreshWatches, `/api/watches/${w.id}`, { method: "DELETE" });
 }
 $("library").addEventListener("change", () => { store.library = $("library").value; browse($("library").value); });
 loadCaps().then(() => $("library").value && browse($("library").value))

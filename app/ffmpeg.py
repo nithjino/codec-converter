@@ -202,6 +202,8 @@ def probe(path):
         "color": {k: video.get(k) for k in ("color_primaries", "color_transfer", "color_space")},
         "tagged": TAG in data["format"].get("tags", {}),
         "dv_profile": next((sd["dv_profile"] for sd in video.get("side_data_list", []) if "dv_profile" in sd), None),
+        "rotation": next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0),
+        "interlaced": video.get("field_order") in ("tt", "bb", "tb", "bt"),
         "audio": audio,
         "audio_bytes": None,  # all audio tracks' bytes; measured by measure_audio when a track has no bitrate
         "subs": [{"index": s["index"], "codec": s.get("codec_name"), "lang": s.get("tags", {}).get("language"),
@@ -259,14 +261,18 @@ def _lang_ok(lang, langs):
     return not lang or lang.lower() in ("und", *langs)
 
 
+NOT_IN_MKV = ("dvb_teletext", "eia_608")  # subtitles ffmpeg can't write to MKV: one would fail the whole encode
+
+
 def kept_streams(info, langs):
     """(audio, subs) to keep when only langs are wanted. Untagged tracks stay (their language is unknown), and so do
     forced subtitles and a file's only subtitle track; if no audio track matches, all audio stays (a single track,
-    or a film in one other language), so the output is never silent."""
+    or a film in one other language), so the output is never silent. Subtitles MKV can't hold are always dropped."""
+    subs = [s for s in info["subs"] if s.get("codec") not in NOT_IN_MKV]
     if not langs:
-        return info["audio"], info["subs"]
+        return info["audio"], subs
     audio = [a for a in info["audio"] if _lang_ok(a.get("lang"), langs)] or info["audio"]
-    subs = [s for s in info["subs"] if len(info["subs"]) == 1 or s.get("forced") or _lang_ok(s.get("lang"), langs)]
+    subs = [s for s in subs if len(subs) == 1 or s.get("forced") or _lang_ok(s.get("lang"), langs)]
     return audio, subs
 
 
@@ -400,6 +406,11 @@ def video_args(settings, info):
     # green and purple, and VMAF can't tell because it decodes the source without the metadata too
     if info.get("dv_profile") == 5:
         raise ValueError("Dolby Vision profile 5 can't be re-encoded: the output would show green and purple colours")
+    # VAAPI encodes drop the rotation without turning the picture, and VMAF can't compare a turned one
+    if info.get("rotation"):
+        raise ValueError("rotated video can't be encoded: the output could play sideways")
+    if info.get("interlaced"):  # encoders here mark every frame progressive, so players would show comb lines
+        raise ValueError("interlaced video can't be encoded: the output would show comb lines on movement")
     anime = settings.get("anime")
     ten = ten_bit(settings, info)
     crop = crop_of(settings)
