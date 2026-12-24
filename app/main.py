@@ -1731,11 +1731,11 @@ def _worker():
                     elif job.get("paused"):  # paused while measuring or estimating: freeze it from the start
                         p.send_signal(signal.SIGSTOP)
 
-            def encode_and_check(job=job, src=src, dst=dst, info=info, set_proc=set_proc, encode=True):
+            def encode_and_check(job=job, src=src, dst=dst, info=info, set_proc=set_proc, encode=True, gpu_decode=True):
                 """The encode, then its checks: the error it failed with, or None. A bigger encode isn't checked."""
                 job["phase"] = "encoding"
                 job["size_out"] = (ff.encode(src, dst, job["settings"], info, on_progress=_progress(job, info["duration"]),
-                                             set_proc=set_proc) if encode else dst.stat().st_size)
+                                             set_proc=set_proc, gpu_decode=gpu_decode) if encode else dst.stat().st_size)
                 job["progress"] = 1.0
                 if job["size_out"] >= job["size_in"]:
                     return Bigger(f"the encode came out {job['size_out'] / job['size_in'] - 1:.0%} bigger than the original")
@@ -1758,12 +1758,18 @@ def _worker():
                 return None
 
             bad = encode_and_check(encode=not resume)
+            gpu_decode = True
+            if (isinstance(bad, RuntimeError) and not isinstance(bad, ff.AudioBroken) and job["state"] != "cancelled"
+                    and ff.gpu_decodes(job["settings"], info)):
+                gpu_decode = False  # the checks decode on the CPU, and the GPU may have decoded a frame differently
+                dst.unlink(missing_ok=True)
+                bad = encode_and_check(gpu_decode=False)
             retry = queue_state["audio_retry"]
             if (isinstance(bad, ff.AudioBroken) and retry and job["state"] != "cancelled"
                     and (job["settings"].get("audio") or {}).get("mode", "copy") == "copy"):
                 dst.unlink(missing_ok=True)
                 job["settings"] = ff.audio_retry_settings(job["settings"], info, retry)  # a retry encodes the same
-                bad = encode_and_check()
+                bad = encode_and_check(gpu_decode=gpu_decode)
             with _jobs_cv:
                 if job["state"] == "cancelled":  # cancelled while checking: keep the output and the original
                     continue

@@ -1807,12 +1807,12 @@ def test_anime_model_imports_from_its_own_folder(clip, tmp_path, monkeypatch):
         d.score(path, ff.probe(path), tmp_path / "c")
 
 
-def test_encode_retries_on_cpu_decode_when_filters_cant_reinit(tmp_path, monkeypatch):
-    calls = []
+def test_encode_retries_any_failure_on_cpu_decode(tmp_path, monkeypatch):
+    calls, broken = [], []
     def fake_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
         calls.append(gpu_decode)
-        if gpu_decode:  # what ffmpeg says when the GPU decoder drops to the CPU under a VAAPI encoder
-            return ["sh", "-c", "echo 'Error reinitializing filters!' >&2; exit 218"]
+        if gpu_decode or broken:
+            return ["sh", "-c", "echo 'some decoder error' >&2; exit 218"]
         return ["sh", "-c", f"echo ok > '{dst}'"]
     monkeypatch.setattr(ff, "encode_cmd", fake_cmd)
     monkeypatch.setattr(ff, "GPU_DECODE", True)
@@ -1820,9 +1820,67 @@ def test_encode_retries_on_cpu_decode_when_filters_cant_reinit(tmp_path, monkeyp
     assert calls == [True, False]
     monkeypatch.setattr(ff, "GPU_DECODE", False)  # already on the CPU: nothing to retry with
     calls.clear()
-    with pytest.raises(RuntimeError, match="reinitializing"):
+    broken.append(True)
+    with pytest.raises(RuntimeError, match="some decoder error"):
         ff.encode("in.mp4", tmp_path / "out2.mkv", {}, {"duration": 1}, lambda f: None, lambda p: None)
-    assert calls == [True]
+    assert calls == [False]
+
+
+def test_clip_encodes_retry_on_cpu_decode(tmp_path, monkeypatch):
+    tries = []
+    def clip_cmd(*_a, gpu_decode=True):
+        return [gpu_decode]
+    def run_it(_out, args, _what):
+        tries.append(args[0])
+        if args[0]:
+            raise RuntimeError("the GPU can't decode this")
+    monkeypatch.setattr(ff, "_clip_cmd", clip_cmd)
+    monkeypatch.setattr(ff, "_atomic_ffmpeg", run_it)
+    monkeypatch.setattr(ff, "GPU_DECODE", True)
+    ff._encode_clip("in.mp4", {}, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
+    assert tries == [True, False]
+    monkeypatch.setattr(ff, "GPU_DECODE", False)
+    with pytest.raises(RuntimeError):
+        ff._encode_clip("in.mp4", {}, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
+
+
+def test_a_failed_check_encodes_once_more_on_cpu_decode(clip, tmp_path, monkeypatch):
+    _media(clip, tmp_path, monkeypatch)
+    import app.main
+    main = importlib.reload(app.main)
+    decodes, always = [], []
+    def encode(src, dst, *a, gpu_decode=True, **k):
+        decodes.append(gpu_decode)
+        dst.write_bytes(b"x")
+        return 1
+    def check(*_a):
+        if decodes[-1] or always:
+            raise RuntimeError("the output has 9 frames, the source 10")
+        return []
+    monkeypatch.setattr(ff, "encode", encode)
+    monkeypatch.setattr(ff, "check_output", check)
+    monkeypatch.setattr(ff, "verify", lambda *a: None)
+    monkeypatch.setattr(ff, "quick_info", lambda path: {"duration": 1.0})
+    monkeypatch.setattr(ff, "GPU_DECODE", True)
+    monkeypatch.setattr(main, "_check_size", lambda *a: None)
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as c:
+        _login(c)
+        job = {"paths": ["Show/S01/ep1.mkv"], "encoder": "libx264", "quality": 30, "delete_bad_output": True}
+        for want in ("done", "failed"):
+            c.post("/api/jobs", json=job)
+            js = _poll(lambda: c.get("/api/jobs").json(), lambda js: js[-1]["state"] not in ("queued", "running"))
+            assert js[-1]["state"] == want and decodes == [True, False], js
+            (main.MEDIA_ROOT / js[-1]["dst"]).unlink(missing_ok=True)
+            decodes.clear()
+            always.append(True)
+
+
+def test_length_of_a_file_that_does_not_state_it(tmp_path):
+    src = tmp_path / "live.mkv"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 3, "-c:v", "libx264", "-live", 1, src)
+    assert "duration" not in json.loads(ff.run(["ffprobe", "-v", "error", "-show_format", "-of", "json", str(src)]).stdout)["format"]
+    assert abs(ff.probe(src)["duration"] - 3) < 0.1 and abs(ff.quick_info(src)["duration"] - 3) < 0.1
 
 
 def test_audio_retry_settings_and_audio_only_errors():

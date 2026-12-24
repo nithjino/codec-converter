@@ -188,6 +188,15 @@ def _combed(path, video_index, duration):
         return max(ex.map(peak, range(12))) > COMB_MIN
 
 
+def _duration(data, path):
+    """Seconds, from ffprobe's JSON; an MKV that was never finalised doesn't state it: then its last packet's time."""
+    if d := float(data.get("format", {}).get("duration") or 0):
+        return d
+    r = run(["ffprobe", "-v", "error", "-read_intervals", "9999999%", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
+             str(path)], timeout=60)
+    return max(map(float, re.findall(r"^[\d.]+", r.stdout, re.MULTILINE)), default=0.0)
+
+
 def probe(path):
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", str(path)], timeout=60)
     if r.returncode != 0:
@@ -198,7 +207,7 @@ def probe(path):
                   and not s.get("disposition", {}).get("attached_pic")), None)
     if video is None:
         raise ValueError("no video stream")
-    duration = float(data["format"].get("duration") or video.get("duration") or 0)
+    duration = _duration(data, path)
     if duration <= 0:
         raise ValueError("unknown duration")
     pix = video.get("pix_fmt", "")
@@ -265,7 +274,7 @@ def quick_info(path):
     streams = data.get("streams", [])
     video = next((s for s in streams if s["codec_type"] == "video"
                   and not s.get("disposition", {}).get("attached_pic")), None)
-    duration = float(data.get("format", {}).get("duration") or 0)
+    duration = _duration(data, path)
     if video is None or duration <= 0:
         raise ValueError("no video stream or unknown duration")
     num, _, den = (video.get("avg_frame_rate") or "0/1").partition("/")
@@ -524,6 +533,11 @@ def audio_args(settings, info):
     return args
 
 
+def gpu_decodes(settings, info):
+    """Whether an encode decodes its source on the GPU; the tonemappers and the deinterlacer take CPU frames."""
+    return GPU_DECODE and not (tonemaps(settings, info) or info.get("interlaced"))
+
+
 def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
     """covers: the files save_covers made of info["covers"], attached after the source's own attachments."""
     audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
@@ -535,10 +549,9 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
         kind = {"mjpeg": "jpeg"}.get(c["codec"], c["codec"]) or "jpeg"  # None: a format ffmpeg can't name
         sub_args += ["-attach", str(path), f"-metadata:s:t:{i}", f"mimetype=image/{kind}",
                      f"-metadata:s:t:{i}", f"filename={c['name'] or 'cover.' + kind.replace('jpeg', 'jpg')}"]
-    tm_global, tm = tonemap_args(settings, info)
-    gpu_decode = gpu_decode and not (tm or info.get("interlaced"))  # those filters take CPU frames
-    return ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_hw_input_args(settings["encoder"], gpu_decode),
-            *tm_global, *SOURCE_IN, "-i", str(src),
+    return ["ffmpeg", "-hide_banner", "-nostdin", "-y",
+            *_hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)),
+            *tonemap_args(settings, info)[0], *SOURCE_IN, "-i", str(src),
             "-map", f"0:{info['video_index']}", *maps, "-map", "0:t?",
             # passthrough: some DVD rips open with frames timed before the file's start, which ffmpeg otherwise drops
             *video_args(settings, info), "-fps_mode", "passthrough", *audio_args(settings, info), *sub_args, "-c:t", "copy",
@@ -734,14 +747,24 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
     return out
 
 
-def _clip_cmd(src, info, start, secs, settings, out):
+def _clip_cmd(src, info, start, secs, settings, out, gpu_decode=True):
     """Video-only encode of [start, start+secs) with the real settings."""
     pre, off = _seek(src, info, start)
-    tm_global, tm = tonemap_args(settings, info)
-    return ["ffmpeg", "-hide_banner", "-v", "error", "-y", *_hw_input_args(settings["encoder"], not (tm or info.get("interlaced"))), *tm_global,
+    return ["ffmpeg", "-hide_banner", "-v", "error", "-y",
+            *_hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)), *tonemap_args(settings, info)[0],
             *SOURCE_IN, "-ss", str(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
             "-map", f"0:{info['video_index']}", *video_args(settings, info),
             "-an", "-sn", "-dn", "-f", "matroska", str(out)]
+
+
+def _encode_clip(src, info, start, secs, settings, out, what):
+    """Runs _clip_cmd, and once more decoding on the CPU if it fails with the GPU decoding, as encode does."""
+    try:
+        _atomic_ffmpeg(out, _clip_cmd(src, info, start, secs, settings, out), what)
+    except RuntimeError:
+        if not gpu_decodes(settings, info):
+            raise
+        _atomic_ffmpeg(out, _clip_cmd(src, info, start, secs, settings, out, gpu_decode=False), what)
 
 
 def _sample(src, info, t, settings, cache: Path, want_png: bool, hdr=False):
@@ -760,7 +783,7 @@ def _sample(src, info, t, settings, cache: Path, want_png: bool, hdr=False):
             return png, int(size_f.read_text()), secs
         d.mkdir(parents=True, exist_ok=True)
         try:
-            _atomic_ffmpeg(mkv, _clip_cmd(src, info, start, secs, settings, mkv), "sample encode")
+            _encode_clip(src, info, start, secs, settings, mkv, "sample encode")
             if want_png:
                 _atomic_ffmpeg(png, ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-ss", str(t - start),
                                      "-i", str(mkv), "-frames:v", "1",
@@ -920,7 +943,7 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
             clip = d / f"vmaf{SCORES}_{start:.3f}.json"
             if not _intact(clip):
                 try:
-                    _atomic_ffmpeg(mkv, _clip_cmd(src, info, start, secs, settings, mkv), "VMAF encode")
+                    _encode_clip(src, info, start, secs, settings, mkv, "VMAF encode")
                     nbytes = mkv.stat().st_size
                     vm = vmaf(src, info, start, secs, mkv, size, crop_of(settings), tonemaps(settings, info))
                     clip.write_text(json.dumps([nbytes, vm]))
@@ -1082,31 +1105,20 @@ def _packets(path, stream):
     return data.get("packets", []), Fraction(int(num), int(den))
 
 
-def _decoded_frames(path, stream, duration):
-    """The frames one stream decodes to, as {"pts"} in its time base like _packets' packets: fewer than its packets
-    when some hold no picture (AVI's dropped-frame packets, MP4's discarded ones). A full decode, so slow.
-    Also returns what the decoder complained of: a damaged spot still decodes to a frame, the same one the encode got."""
-    # An AVI is read with its audio, as the encode reads it: past a damaged spot, ffmpeg finds other packets without it.
-    # Only AVI: listing every audio frame of a long film takes gigabytes.
-    only = [] if Path(path).suffix.lower() == ".avi" else ["-select_streams", stream]
-    r = run(["ffprobe", "-v", "error", *only, "-show_entries",
-             "frame=stream_index,best_effort_timestamp,duration", "-of", "json", str(path)], timeout=max(600, duration * 3))
-    # "missing picture": a packet with no picture in it (an end-of-stream marker), the very case this counts around
-    err = "\n".join(l for l in _decode_errors(r).splitlines() if "missing picture in access unit" not in l)
+def _decoded_frames(src, info):
+    """The frames ffmpeg gives an encoder from src, as {"pts"} in the stream's time base like _packets' packets, and what
+    the decoder complained of. Made by ffmpeg with the encode's own input, clock and frame options, decoding on the CPU:
+    how it times and counts odd frames is never worked out here. A full decode, so slow."""
+    # the audio is read too, as the encode reads it: past a damaged spot in an AVI, ffmpeg finds other packets without it
+    audio = ["-map", "0:a", "-c", "copy", "-f", "null", "-"] if info["audio"] else []
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *SOURCE_IN, "-i", str(src),
+             "-map", f"0:{info['video_index']}", "-vf", "scale=16:16,format=gray",  # tiny: only the times are used
+             "-enc_time_base", "demux", "-fps_mode", "passthrough", "-f", "framecrc", "-", *audio],
+            timeout=max(600, info["duration"] * 3))
+    err = _decode_errors(r)
     if r.returncode != 0:
-        raise RuntimeError(f"the source can't be decoded to match its frames: {err[-300:] or f'ffprobe exited {r.returncode}'}")
-    frames, t = [], None
-    for f in json.loads(r.stdout).get("frames", []):
-        if str(f.get("stream_index")) != stream:
-            continue
-        # the last frame out of an AVI's decoder can have no time; ffmpeg's encode gives it the one after the last
-        if "best_effort_timestamp" in f:
-            t = int(f["best_effort_timestamp"])
-        elif t is not None:
-            t += int(f.get("duration", 1))
-        if t is not None:
-            frames.append({"pts": t})
-    return frames, err
+        raise RuntimeError(f"the source can't be decoded to match its frames: {err[-300:] or f'ffmpeg exited {r.returncode}'}")
+    return [{"pts": l.split(",")[2]} for l in r.stdout.splitlines() if not l.startswith("#")], err
 
 
 def _keyframes(packets, tb):
@@ -1285,7 +1297,7 @@ def check_timing(src, info, dst):
     # discarded ones, two packets on one time): then match the frames the source decodes to, at the times the encode
     # gave them. A full decode, so only when the packets don't match.
     if err := mismatch(*times(a_pk, a_tb)):
-        frames, damage = _decoded_frames(src, str(info["video_index"]), info["duration"])
+        frames, damage = _decoded_frames(src, info)
         if err := mismatch(*times(frames, a_tb)):
             raise RuntimeError(err + (f"; the source itself has decode errors: {damage[-300:]}" if damage else ""))
     return _keyframes(b_pk, b_tb)
@@ -1325,18 +1337,20 @@ def save_covers(src, info, folder):
     return out
 
 
-def encode(src, dst: Path, settings, info, on_progress, set_proc):
+def encode(src, dst: Path, settings, info, on_progress, set_proc, gpu_decode=True):
     """Encode to a hidden .partial file next to dst; renamed only on success. Raises on failure.
     Hidden + non-video extension so Jellyfin/Plex scans never pick up a half-written file."""
     with tempfile.TemporaryDirectory() as d:
-        return _encode(src, dst, settings, info, on_progress, set_proc, save_covers(src, info, d))
+        return _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, save_covers(src, info, d))
 
 
-def _encode(src, dst, settings, info, on_progress, set_proc, covers):
+def _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers):
     part = partial_path(dst)
-    for gpu_decode in (True, False):
+    # GPU decoders fail in their own ways (one dropped to the CPU mid-file, which a VAAPI encoder can't take), so
+    # whatever the error, the CPU gets a try before the job fails
+    for on_gpu in (True, False) if gpu_decode and gpu_decodes(settings, info) else (False,):
         with tempfile.TemporaryFile("w+", errors="replace") as err:
-            proc = subprocess.Popen(encode_cmd(src, part, settings, info, gpu_decode, covers), stdout=subprocess.PIPE,
+            proc = subprocess.Popen(encode_cmd(src, part, settings, info, on_gpu, covers), stdout=subprocess.PIPE,
                                     stderr=err, text=True, errors="replace")
             set_proc(proc)
             assert proc.stdout is not None  # stdout=PIPE above
@@ -1351,10 +1365,7 @@ def _encode(src, dst, settings, info, on_progress, set_proc, covers):
             part.unlink(missing_ok=True)
             err.seek(0)
             msg = err.read()
-        # The GPU decoder can drop to the CPU mid-file (seen on an H.264 stream's last seconds); ffmpeg then
-        # rebuilds the filters, and a VAAPI encoder can't take the rebuilt graph. Decoding on the CPU from the
-        # start avoids the switch.
-        if not (gpu_decode and GPU_DECODE and "Error reinitializing filters" in msg):
+        if not on_gpu:
             raise RuntimeError(_stderr(["ffmpeg"], rc, msg).strip()[-800:] or f"ffmpeg exited {rc}")
     sync(part)  # on the disk before it has its name, and the name before the original can go
     part.replace(dst)

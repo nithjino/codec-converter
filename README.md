@@ -87,6 +87,8 @@ Every encode is checked after it finishes:
 - Every packet reads, and 20 stretches spread through the file decode cleanly.
 - 16 keyframes spread through it each decode from scratch, the way a player starts after you skip ahead.
 
+If the encode or a check fails while the source was decoded on the GPU, the file is encoded once more with CPU decoding before the job fails.
+
 **Thorough integrity check** in Settings, Verification, also decodes every frame and all the audio. It plays each 6-second piece from its own start, the way Jellyfin and Plex stream. Settings and the queue confirmation say how long it adds. That figure comes from the last thorough check on this machine.
 
 **Delete encoded file if verification fails** removes an encode that fails a check. **Damaged audio** re-encodes a file with Opus or AAC audio when the only fault is broken audio copied from the source.
