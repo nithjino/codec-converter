@@ -126,7 +126,7 @@
       <h2><svg aria-hidden="true" class="icon"><use href="#i-sliders"/></svg> Encoding</h2>
       <form id="settings" autocomplete="off">
         <div id="goal-row" class="field" hidden>
-          <label for="goal">What it's for</label>
+          <label for="goal">Preset</label>
           <select id="goal"></select>
           <small id="goal-hint"></small>
           <div class="preset-actions">
@@ -139,7 +139,7 @@
           </div>
         </div>
         <label>Encoder <select id="encoder"></select></label>
-        <label id="preset-wrap" hidden>Preset <select id="preset"></select></label>
+        <label id="preset-wrap" hidden>Encoder speed <select id="preset"></select></label>
         <div class="quality">
           <div class="quality-head">
             <label for="quality">Quality <output for="quality" id="quality-val"></output></label>
@@ -178,12 +178,6 @@
             <option>256</option><option>384</option><option>512</option>
           </select>
         </label>
-        <label class="option" id="fit-row" hidden title="Makes a file no bigger than this. It is encoded in H.264 on the CPU, in two passes, with one audio track.">Size limit
-          <input type="number" id="fit-mb" min="0.1" step="any" inputmode="decimal" placeholder="None (MB)">
-        </label>
-        <div class="option trim" id="trim-row" role="group" aria-label="Trim" hidden title="Keep only part of the video. Times like 1:30 or 0:01:30.5.">Trim
-          <span><input type="text" id="trim-start" placeholder="Start" aria-label="Trim start"> <input type="text" id="trim-end" placeholder="End" aria-label="Trim end"></span>
-        </div>
       </form>
       <section id="recommend" hidden>
         <h3><svg aria-hidden="true" class="icon"><use href="#i-bolt"/></svg> Recommendation</h3>

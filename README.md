@@ -23,9 +23,21 @@ You can trim the video first, except when only changing it to MP4. **Compare fir
 
 The video is uploaded to your own server and nowhere else. The upload and its results are deleted after 24 hours without use. An upload needs free disk space of twice its size plus 2 GB. A quick convert goes ahead of everything in the queue. If every encode slot is busy, it takes the next one that frees up. It also runs while the queue is paused and outside `ENCODE_HOURS`, and **Hold all**, **Retry failed** and **Clear** leave it alone. The result has no GPS location in it.
 
-## Goals and presets
+## Presets
 
-**What it's for**, at the top of Encoding, fills in the settings for the open video with one choice. The goals are the same as in Quick convert, and you can change any setting afterwards. **Save as preset** keeps your current settings under a name, on every device.
+**Preset**, at the top of Encoding, fills in all the settings at once, for the open video or for folders you queue:
+
+| Preset | What it does |
+|---|---|
+| Movies and shows | HEVC on the GPU, at the smallest size that looks the same (VMAF 95). MKV, audio copied. |
+| Movies and shows, smallest files | The same quality with AV1 on the CPU. Smaller, but a film can take hours. |
+| Best quality | HEVC at VMAF 97. |
+| Save space | HEVC at VMAF 90 with Opus audio. Softer on a big screen. |
+| Plays anywhere | MP4 with H.264 and AAC, up to 1080p. HDR becomes SDR. |
+| Phone or tablet | A 720p MP4 with HEVC and AAC. |
+| Change to MP4 only | The picture is copied, not encoded. |
+
+You can change any setting afterwards. **Save as preset** keeps your current settings under a name, on every device.
 
 ## Encoders
 
@@ -63,8 +75,6 @@ The size estimate encodes 4 seconds at each frame and scales up to the full leng
 
 - **Format** is MKV or MP4. MP4 plays on phones, in browsers and in video editors. It can't hold picture subtitles, subtitle styling, attached fonts or cover art. Audio it can't hold becomes AAC. The page says what the open video would lose, and a video that would lose something always keeps its original.
 - **Keep the video as it is**, under Encoder, copies the picture without encoding. Use it to change MKV to MP4, or to change only the audio.
-- **Size limit** encodes to at most that many MB per file, the same way as Quick convert. It keeps one audio track and no subtitles, so it never deletes the original.
-- **Trim** keeps part of the open video, such as 1:30 to 4:00. The original is always kept.
 - **Resolution** scales down to 2160p, 1440p, 1080p, 720p or 480p, and never up. Previews of a smaller encode are scaled back to the source size, the way a player shows them.
 - **Content** is Auto, Animation or Live Action. Animation is encoded in 10-bit, even from an 8-bit source, because flat colour bands in 8-bit. H.264 is the exception, since few players play 10-bit H.264. libx265 also gets the settings from [kokomins' anime guide](https://kokomins.wordpress.com/2019/10/10/anime-encoding-guide-for-x265-and-why-to-never-use-flac/). Auto decides from the path, such as a folder named "anime" or a fansub name like `[Group] Title - 01.mkv`. **Detect animation with a local AI model** in Settings, Video, also checks the picture with OpenAI's CLIP model. It downloads about 240 MB once and runs on the CPU, and nothing is uploaded.
 - **Audio** is copied by default, or re-encoded to Opus or AAC. Copied Blu-ray PCM becomes lossless FLAC, since MKV can't hold it. The recommendation turns FLAC, PCM and ALAC into Opus, because those tracks carry no Atmos or DTS:X. It still copies TrueHD and DTS-HD MA.

@@ -136,7 +136,6 @@ header {
 .preset-actions button { min-height: 28px; padding: 4px 8px; font-size: 12px; }
 #preset-save { display: flex; gap: 6px; }
 #preset-name { flex: 1; }
-#fit-mb { width: 100%; }
 .trim { display: grid; gap: 6px; color: var(--soft); font-size: 13px; font-weight: 500; }
 .trim span { display: flex; gap: 6px; }
 .trim input { flex: 1; width: 0; }

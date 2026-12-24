@@ -155,22 +155,19 @@ function parseTime(text) {
   if (!/^(\d+:){0,2}\d+(\.\d+)?$/.test(text.trim())) return NaN;
   return text.trim().split(":").reduce((total, part) => total * 60 + Number(part), 0);
 }
-// {start, end} of two time fields, without what's empty; marks a field that isn't a time
-function trimOf(startId, endId) {
-  const [start, end] = [startId, endId].map((id) => {
+// {start, end} from Quick convert's trim, without what's empty; marks a field that isn't a time
+function quickTrim() {
+  const [start, end] = ["quick-start", "quick-end"].map((id) => {
     const t = parseTime($(id).value);
     $(id).setCustomValidity(Number.isNaN(t) ? "Write a time like 1:30" : "");
     return t || null;
   });
   return { ...(start != null && { start }), ...(end != null && { end }) };
 }
-for (const id of ["trim-start", "trim-end", "quick-start", "quick-end"])
+for (const id of ["quick-start", "quick-end"])
   $(id).addEventListener("input", () => $(id).setCustomValidity("")); // else a corrected time stays refused
-const trimParams = () => (has("trim") ? trimOf("trim-start", "trim-end") : {});
-const fitMb = () => (has("fit") && $("fit-mb").valueAsNumber > 0 ? $("fit-mb").valueAsNumber : null);
+// nothing to sample or score then
 const copying = () => $("encoder").value === "copy";
-// nothing to sample or score: the video is copied, or its quality follows from a size limit when it runs
-const unmeasured = () => copying() || fitMb() != null;
 
 function settings() {
   const s = {
@@ -186,7 +183,7 @@ function settings() {
   if (cropOn()) s.crop = true;
   if (tonemapOn()) s.tonemap = true;
   if (has("mp4")) s.container = $("container").value;
-  return { ...s, ...trimParams() };
+  return s;
 }
 const qs = (o) => new URLSearchParams(o).toString();
 // not an encode setting: it only decides which quality the recommendation picks and what counts as passing
@@ -243,16 +240,10 @@ function onEncoderChange() {
   const presetName = (p) => [p, e.preset_labels[p], p === e.pdef && "default"].filter(Boolean).join(" · ");
   $("preset").replaceChildren(...e.presets.map((p) => el("option", { value: p, textContent: presetName(p), selected: p === e.pdef })));
   $("preset-wrap").hidden = !e.presets.length;
-  syncUnmeasured();
+  document.querySelector(".quality").hidden = document.querySelector(".target").hidden = copying();
+  for (const id of ["max-height", "content", "motion"]) $(id).disabled = copying();
   onSettingsChange();
   autoPick();
-}
-
-function syncUnmeasured() {
-  document.querySelector(".quality").hidden = document.querySelector(".target").hidden = unmeasured();
-  for (const id of ["encoder", "preset", "audio", "kbps"]) $(id).disabled = fitMb() != null;
-  for (const id of ["max-height", "content"]) $(id).disabled = copying() && fitMb() == null;
-  $("motion").disabled = unmeasured();
 }
 
 let debounce;
@@ -277,12 +268,12 @@ async function loadCaps() {
   $("library").replaceChildren(...caps.libraries.map((n) => el("option", { value: n, textContent: n })));
   if (caps.libraries.includes(store.library)) $("library").value = store.library;
   state.features = caps.features || []; // the page is served live, so the API behind it may be older
-  for (const [id, feature] of [["container-row", "mp4"], ["fit-row", "fit"], ["trim-row", "trim"], ["quick-open", "quick"], ["goal-row", "goals"], ["motion", "motion"]])
+  for (const [id, feature] of [["container-row", "mp4"], ["quick-open", "quick"], ["goal-row", "goals"], ["motion", "motion"]])
     $(id).hidden = !has(feature);
   $("quick-hours").textContent = caps.quick_hours ?? 24;
   $("logout").hidden = caps.login === false;
   state.watchMinutes = caps.watch_minutes ?? 30;
-  showGoals();
+  showPresets();
   $("trash-row").hidden = !state.features.includes("trash");
   $("rename-row").hidden = !state.features.includes("rename");
   $("crop-row").hidden = !state.features.includes("crop");
@@ -591,8 +582,6 @@ async function openFile(path, button) {
   showPane("preview");
   document.querySelector("main").scrollTop = 0;
   stopMotion();
-  $("trim-start").value = $("trim-end").value = ""; // times in the last video mean nothing in this one
-  trimParams();
   $("empty").hidden = true;
   $("preview").hidden = false;
   $("preview").classList.add("reading");
@@ -618,7 +607,6 @@ async function openFile(path, button) {
   $("preview").classList.remove("reading");
   $("queue-file-wrap").hidden = isOutput(path) || !$("encoder").value;
   $("queue-file").lastChild.textContent = isUpload(path) ? " Back to quick convert" : " Add to queue";
-  showGoals();
   state.view = { z: null, x: 0, y: 0 };
   for (const f of document.querySelectorAll(".frame")) {
     f.style.aspectRatio = `${info.width} / ${info.height}`;
@@ -626,7 +614,7 @@ async function openFile(path, button) {
   }
   for (const o of $("max-height").options) o.disabled = o.value !== "" && Number(o.value) >= Math.min(info.width, info.height);
   $("content").value = "auto";
-  $("hdr-choice").value = "keep"; // asked again for each HDR video
+  $("hdr-choice").value = presetSdr() ? "sdr" : "keep"; // asked again for each HDR video
   showHdrMode();
   $("content").options[0].textContent = `Auto (${$("content").options[info.anime ? 1 : 2].textContent})`; // same words as the options
   const name = shownName(path).split("/").pop();
@@ -733,6 +721,7 @@ function showRecommended(r) {
   summary();
   $("rec-why").replaceChildren(...r.why.map((w) => el("li", { textContent: w })));
   $("rec-apply").onclick = () => {
+    showPresets(); // these are no longer the chosen preset's settings
     $("encoder").value = rec.encoder;
     onEncoderChange();
     $("quality").value = rec.quality;
@@ -847,16 +836,10 @@ function showEncoded() {
     $("enc").nextElementSibling.nextElementSibling.textContent = "No working encoders found";
     return;
   }
-  const status = $("enc").nextElementSibling.nextElementSibling;
-  if (unmeasured()) {
-    $("enc-label").textContent = copying() && fitMb() == null ? "the same picture, copied" : `under ${fitMb()} MB`;
+  if (copying()) {
+    $("enc-label").textContent = "the same picture, copied";
     $("warning").hidden = true;
-    if (copying() && fitMb() == null) return loadImg($("enc"), $("orig").dataset.want);
-    delete $("enc").dataset.want;
-    $("enc").removeAttribute("src");
-    $("enc").classList.remove("loading");
-    status.textContent = "Worked out when it encodes: quality follows from the size limit";
-    return;
+    return loadImg($("enc"), $("orig").dataset.want);
   }
   $("enc-label").textContent = `${e.codec} q${s.quality}${e.presets.length ? " · " + s.preset : ""}${s.max_height ? ` · ${s.max_height}p` : ""}${s.anime ? " · animation" : ""}${!s.crop ? "" : state.info.crop ? ` · cropped to ${state.info.crop[0]}×${state.info.crop[1]}` : " · no black bars"}`;
   const eight = state.info.ten_bit && !e.ten_bit && !s.tonemap;
@@ -950,15 +933,12 @@ function pendingResults() {
   $("estimate").replaceChildren(metric("Estimated size", "Estimating…", `Source ${fmtSize(state.info.size)}`),
     metric("Savings", "—", "Awaiting estimate"));
   $("score").replaceChildren(metric("Avg. VMAF", "Measuring…", `Target ${vmafTarget()}`));
-  if (fitMb() != null) $("estimate").replaceChildren(metric("Size", `Under ${fitMb()} MB`, `Source ${fmtSize(state.info.size)}`),
-    metric("How", "Two passes", "H.264 on the CPU"));
-  if (unmeasured()) $("score").replaceChildren(metric("Quality", copying() && fitMb() == null ? "Unchanged" : "What fits",
-    copying() && fitMb() == null ? "The video is copied" : "Trim it or allow more MB for a better picture"));
+  if (copying()) $("score").replaceChildren(metric("Quality", "Unchanged", "The video is copied"));
 }
 
 async function pollEstimate() {
   clearTimeout(state.estTimer);
-  if (!state.file || !state.info || !$("encoder").value || state.autoBusy || fitMb() != null) return;
+  if (!state.file || !state.info || !$("encoder").value || state.autoBusy) return;
   const file = state.file, info = state.info, key = qs(settings());
   let est;
   try {
@@ -990,7 +970,7 @@ async function pollEstimate() {
 // VMAF of the current video settings, so different settings can be compared
 async function pollScore() {
   clearTimeout(state.scoreTimer);
-  if (!state.file || !state.info || !$("encoder").value || state.autoBusy || unmeasured()) return;
+  if (!state.file || !state.info || !$("encoder").value || state.autoBusy || copying()) return;
   const videoOnly = () => { const { audio, kbps, ...v } = settings(); return v; };
   const file = state.file, key = qs(videoOnly()), target = vmafTarget(), rule = qs(ruleParams());
   const current = () => file === state.file && key === qs(videoOnly()) && target === vmafTarget() && rule === qs(ruleParams());
@@ -1020,7 +1000,7 @@ async function pollScore() {
 // size estimate and VMAF line all show what the queue will actually do.
 const autoParams = () => {
   const { encoder, preset, max_height, anime } = settings();
-  return { path: state.file, encoder, preset, anime, target: vmafTarget(), ...ruleParams(), ...tonemapParam(), ...(max_height ? { max_height } : {}), ...cropParam(), ...trimParams() };
+  return { path: state.file, encoder, preset, anime, target: vmafTarget(), ...ruleParams(), ...tonemapParam(), ...(max_height ? { max_height } : {}), ...cropParam() };
 };
 // While it measures (state.autoBusy) the size and VMAF wait: at the slider's old quality they'd only slow it down.
 function autoDone(status) {
@@ -1034,7 +1014,7 @@ async function autoPick() {
   clearTimeout(state.autoTimer);
   const on = $("auto-quality").checked;
   $("quality").disabled = on;
-  if (!on || unmeasured() || !state.file || !state.info || !$("encoder").value) return state.autoBusy ? autoDone("") : ($("auto-status").textContent = "");
+  if (!on || copying() || !state.file || !state.info || !$("encoder").value) return state.autoBusy ? autoDone("") : ($("auto-status").textContent = "");
   state.autoBusy = true;
   const key = qs(autoParams());
   let t, error;
@@ -1085,20 +1065,16 @@ async function queue(paths, label, folder = false) {
   if (!$("encoder").value) return;
   const s = settings();
   delete s.tonemap; // the open video's choice: tm below decides for what's queued
-  const fit = fitMb();
-  const auto = $("auto-quality").checked && !unmeasured(), rp = ruleParams();
+  const auto = $("auto-quality").checked && !copying(), rp = ruleParams();
   const output = $("output").value.trim();
-  if (folder || paths[0] !== state.file) { delete s.start; delete s.end; } // the trim is for the open video
-  const part = s.start != null || s.end != null;
-  if (part && document.querySelector("#trim-row :invalid")) return ask({ title: "Check the trim times", text: "Write them like 1:30 or 0:01:30.5.", cancel: false });
-  const del = $("delete-original").checked && !part && fit == null; // those leave out part of the original
+  const del = $("delete-original").checked;
   const delBad = $("delete-bad-output").checked;
   const thorough = $("thorough-check").checked;
   // the open video's own answer, or asked now for a folder or a video not opened (its HDR is known only when it runs)
   const openHdr = paths.length === 1 && paths[0] === state.file && !folder ? state.info : null;
-  let tm = hdrMode() === "sdr";
+  let tm = hdrMode() === "sdr" || presetSdr();
   if (openHdr && hdrMode() !== "sdr") tm = tonemapOn(); // the open video's own choice, in Keep or Ask mode
-  else if (hdrMode() === "ask") {
+  else if (hdrMode() === "ask" && !tm) {
     const a = await ask({ title: "HDR videos", ok: "Keep HDR", choices: [["sdr", "Tonemap to SDR"]],
       text: `If any of ${label} is HDR, keep it HDR or tonemap it to SDR? ${tonemapWarn()}${del ? ` ${LOST_HDR}` : ""}` });
     if (!a) return;
@@ -1108,19 +1084,18 @@ async function queue(paths, label, folder = false) {
   const trash = del && has("trash") && $("trash-original").checked;
   const rename = del && !output && has("rename") && $("rename-output").checked;
   const enc = state.encoders[s.encoder];
-  const cpu = enc.kind === "cpu" || fit != null;
+  const cpu = enc.kind === "cpu";
   const watchable = folder && has("watch");
   const choice = await ask({ title: `Queue ${label}?`, ok: "Queue", rows: [
-    ["Runs on", fit != null ? "CPU: H.264 (libx264), two passes" : enc.kind === "copy" ? "Nothing to encode: the video is copied" : [el("strong", { textContent: cpu ? "CPU" : "GPU" }), `: ${enc.codec} (${s.encoder})${s.preset ? `, preset ${s.preset}` : ""}`]],
-    ["Quality", fit != null ? `Whatever fits in ${fit} MB per file` : copying() ? "Unchanged" : auto ? `Auto: smallest file that reaches VMAF ${vmafTarget()}${ruleNote(rp.rule, rp.gap) ? ` (${ruleNote(rp.rule, rp.gap)})` : ""}` : `q${s.quality}`],
-    ["Skips", unmeasured() ? "Files already converted" : auto ? "Files that would shrink by less than 10%" : "Files that would come out bigger"],
-    ...(part ? [["Part kept", `${fmtTime(s.start ?? 0)} to ${s.end != null ? fmtTime(s.end) : "the end"}`]] : []),
+    ["Runs on", enc.kind === "copy" ? "Nothing to encode: the video is copied" : [el("strong", { textContent: cpu ? "CPU" : "GPU" }), `: ${enc.codec} (${s.encoder})${s.preset ? `, preset ${s.preset}` : ""}`]],
+    ["Quality", copying() ? "Unchanged" : auto ? `Auto: smallest file that reaches VMAF ${vmafTarget()}${ruleNote(rp.rule, rp.gap) ? ` (${ruleNote(rp.rule, rp.gap)})` : ""}` : `q${s.quality}`],
+    ["Skips", copying() ? "Files already converted" : auto ? "Files that would shrink by less than 10%" : "Files that would come out bigger"],
     ...(has("mp4") ? [["Format", s.container.toUpperCase()]] : []),
     ["Resolution", s.max_height ? `${s.max_height}p max` : "Same as source"],
     ...(showHdr ? [["HDR", tm ? (openHdr ? "Tonemapped to SDR" : "HDR videos tonemapped to SDR") : "Kept"]] : []),
     ...(has("crop") ? [["Black bars", s.crop ? "Cropped, measured per file" : "Kept"]] : []),
     ["Content", { auto: "Detected per file", anime: "Animation", live: "Live action" }[$("content").value]],
-    ["Audio", fit != null ? "One track, AAC stereo" : s.audio === "copy" ? (s.container === "mp4" ? "Copied; kinds MP4 can't hold become AAC" : "Copied unchanged") : `${s.audio === "opus" ? "Opus" : "AAC"}, ${s.kbps} kbps per track`],
+    ["Audio", s.audio === "copy" ? (s.container === "mp4" ? "Copied; kinds MP4 can't hold become AAC" : "Copied unchanged") : `${s.audio === "opus" ? "Opus" : "AAC"}, ${s.kbps} kbps per track`],
     ["Tracks", s.langs ? `${s.langs}, plus untagged tracks, forced subtitles and any file's only audio or subtitle language` : "All audio and subtitles"],
     ["Saved to", output ? `${output}/…` : "Next to the original"],
   ], warn: [cpu && "CPU encoding is much slower: a film can take hours.",
@@ -1131,12 +1106,11 @@ async function queue(paths, label, folder = false) {
     del && `Originals are ${trash ? `moved to a trash folder for ${$("trash-days").textContent} days` : "deleted"} after each successful encode, and their hardlinks and symlinks elsewhere are pointed at the encoded file.`,
     rename && `Each encode takes its original's name (as .${s.container ?? "mkv"}).`,
     s.container === "mp4" && del && "MP4 can't hold picture subtitles, subtitle styling, fonts or cover art. An original that has any is kept.",
-    $("delete-original").checked && !del && "The original is kept: this is only part of it, or a size-limited copy.",
     delBad && "Encoded files that fail the integrity check are deleted."]
     .filter(Boolean).join("\n"),
     // an older server ignores watch_only and would queue the whole folder: offered only when it says it has it
     text: watchable ? `Queue + watch also queues videos that appear in this folder later, with these same settings and file handling.${has("watch_only") ? " Watch only leaves the videos here now alone and queues just the new ones." : ""} It checks every ${plural(state.watchMinutes, "minute")}; stop it under Watched.` : "",
-    choices: watchable && fit == null ? [...(has("watch_only") ? [["watch_only", "Watch only"]] : []), ["watch", "Queue + watch"]] : [] });
+    choices: watchable ? [...(has("watch_only") ? [["watch_only", "Watch only"]] : []), ["watch", "Queue + watch"]] : [] });
   if (!choice) return;
   const watch = choice === "watch" || choice === "watch_only";
   try {
@@ -1144,7 +1118,7 @@ async function queue(paths, label, folder = false) {
         max_height: s.max_height ? Number(s.max_height) : null, auto_target: auto ? vmafTarget() : null, vmaf_rule: rp.rule, vmaf_gap: rp.gap ?? null,
         anime: $("content").value === "auto" ? null : $("content").value === "anime", // null: detected per file
         output: output || null, delete_original: del, delete_bad_output: delBad, thorough_check: thorough, trash, rename,
-        tonemap: tm, ...(fit != null && { fit_mb: fit }), delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
+        tonemap: tm, delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
         ...(choice === "watch_only" && { watch_only: true }) }))).json();
     const bad = r.bad_names ?? []; // an older backend sends none
     if (bad.length) await ask({ title: `Skipped ${plural(bad.length, "file")}`, cancel: false,
@@ -1512,60 +1486,71 @@ $("vmaf-target").addEventListener("input", () => {
 for (const id of ["preset", "max-height", "content"]) $(id).addEventListener("input", autoPick);
 $("container").value = store.container === "mp4" ? "mp4" : "mkv";
 $("container").addEventListener("input", () => { store.container = $("container").value; onSettingsChange(); });
-for (const id of ["trim-start", "trim-end"]) $(id).addEventListener("change", () => { trimParams(); $(id).reportValidity(); onSettingsChange(); autoPick(); });
-$("fit-mb").addEventListener("input", () => { syncUnmeasured(); onSettingsChange(); autoPick(); });
 
-// ---------- goals and presets ----------
-// A goal's settings come from the server, worked out for the open video. A preset is a saved set of these controls.
+// ---------- presets ----------
+// Built-in ones work for any video or folder, with the first encoder in their list that this machine has. They use
+// HEVC before AV1: RX 7000 cards add black rows to 1080p AV1. A saved one is a set of these controls.
 
-const GOALS = {
-  play: ["Plays anywhere", "MP4 with H.264 and AAC, up to 1080p. Copied without re-encoding if the video already qualifies."],
-  small: ["Smaller, looks the same", "MP4 with HEVC, at the smallest size that reaches the target quality. Plays on most devices since 2016."],
-  size: ["Fit a size limit", "For chats and email. The resolution is lowered when that looks better."],
-  mp4: ["Change to MP4 only", "The picture is copied bit for bit, so it takes seconds and loses nothing."],
+const GPU_HEVC = ["hevc_nvenc", "hevc_qsv", "hevc_vaapi", "hevc_videotoolbox", "libx265"];
+const BUILT_IN = {
+  movies: { name: "Movies and shows", hint: "HEVC at the smallest size that looks the same (VMAF 95). Audio is copied.",
+    encoders: GPU_HEVC, auto: true, "vmaf-target": 95, audio: "copy", container: "mkv" },
+  smallest: { name: "Movies and shows, smallest files", hint: "Looks the same, about 30% smaller again, but a film can take hours: AV1 on the CPU.",
+    encoders: ["libsvtav1", "libx265"], auto: true, "vmaf-target": 95, audio: "copy", container: "mkv" },
+  archive: { name: "Best quality", hint: "HEVC closer to the original (VMAF 97), for films you care about. Files are bigger.",
+    encoders: GPU_HEVC, auto: true, "vmaf-target": 97, audio: "copy", container: "mkv" },
+  saver: { name: "Save space", hint: "HEVC at VMAF 90 with Opus audio. Softer on a big screen, fine on a laptop. Atmos and DTS:X are lost.",
+    encoders: GPU_HEVC, auto: true, "vmaf-target": 90, audio: "opus", kbps: 192, container: "mkv" },
+  anywhere: { name: "Plays anywhere", hint: "MP4 with H.264 and AAC, up to 1080p, for old TVs, browsers and sharing. HDR becomes SDR.",
+    encoders: ["h264_nvenc", "h264_qsv", "h264_vaapi", "h264_videotoolbox", "libx264"], "max-height": 1080, "vmaf-target": 95, audio: "aac", kbps: 256, container: "mp4", sdr: true },
+  phone: { name: "Phone or tablet", hint: "Small 720p MP4 with HEVC and AAC, for taking videos with you.",
+    encoders: GPU_HEVC, "max-height": 720, "vmaf-target": 95, audio: "aac", kbps: 128, container: "mp4" },
+  remux: { name: "Change to MP4 only", hint: "The picture is copied bit for bit, so it takes seconds and loses nothing.",
+    encoders: ["copy"], audio: "copy", container: "mp4" },
 };
-const PRESET = "preset:"; // saved with the other settings, one each; a deleted one is empty
-const PRESET_FIELDS = ["encoder", "quality", "preset", "max-height", "audio", "kbps", "container", "fit-mb", "vmaf-target"];
-const presets = () => Object.keys(store).filter((k) => k.startsWith(PRESET) && store[k]).map((k) => k.slice(PRESET.length)).sort();
+const SAVED = "preset:"; // kept with the other settings, one each; a deleted one is empty
+const PRESET_FIELDS = ["encoder", "quality", "preset", "max-height", "audio", "kbps", "container", "vmaf-target"];
+const savedPresets = () => Object.keys(store).filter((k) => k.startsWith(SAVED) && store[k]).map((k) => k.slice(SAVED.length)).sort();
+const encoderFor = (p) => p.encoders.find((e) => state.encoders[e]);
+const presetSdr = () => has("tonemap") && !!BUILT_IN[$("goal").value]?.sdr; // for folders too, whose HDR isn't known yet
 
-function showGoals(chosen = "") {
-  const goals = state.info?.goals ?? {};
-  $("goal").replaceChildren(el("option", { value: "", textContent: "My own settings" }),
-    ...Object.entries(goals).filter(([g]) => g !== "size").map(([g, s]) => el("option", { value: g, textContent: GOALS[g][0], disabled: !!s.error, title: s.error ?? "" })),
-    ...presets().map((p) => el("option", { value: PRESET + p, textContent: p })));
+function showPresets(chosen = "") {
+  const group = (label, options) => (options.length ? [el("optgroup", { label }, ...options)] : []);
+  $("goal").replaceChildren(el("option", { value: "", textContent: "Custom settings" }),
+    ...group("Built in", Object.entries(BUILT_IN).filter(([, p]) => encoderFor(p)).map(([k, p]) => el("option", { value: k, textContent: p.name }))),
+    ...group("Saved", savedPresets().map((p) => el("option", { value: SAVED + p, textContent: p }))));
   $("goal").value = chosen;
-  $("goal-hint").textContent = GOALS[chosen]?.[1] ?? "";
-  $("preset-delete").hidden = !chosen.startsWith(PRESET);
+  $("goal-hint").textContent = BUILT_IN[chosen]?.hint ?? "";
+  $("preset-delete").hidden = !chosen.startsWith(SAVED);
 }
 
 function setControls(values) {
-  if (values.encoder && !state.encoders[values.encoder]) return toast(`This machine has no ${values.encoder} encoder.`);
-  if (values.encoder) $("encoder").value = values.encoder;
-  $("fit-mb").value = values["fit-mb"] ?? "";
+  if (!state.encoders[values.encoder]) return toast(`This machine has no ${values.encoder} encoder.`);
+  $("encoder").value = values.encoder;
   $("max-height").value = values["max-height"] ?? "";
   $("auto-quality").checked = values.auto ?? false;
   if (values["vmaf-target"]) $("vmaf-target").value = values["vmaf-target"];
+  if (values.sdr != null && state.info?.hdr) { $("hdr-choice").value = values.sdr ? "sdr" : "keep"; onHdrChange(); }
   onEncoderChange();
   for (const id of ["quality", "preset", "audio", "kbps", "container"]) if (values[id] != null) $(id).value = values[id];
   onSettingsChange();
 }
 
-function applyGoal(goal, mb) {
-  const s = state.info.goals[goal];
-  if (goal === "size") return setControls({ container: "mp4", "fit-mb": mb });
-  setControls({ encoder: s.encoder, audio: s.audio, kbps: s.kbps, container: s.container, "max-height": s.max_height, auto: s.auto_target != null });
-  if (s.tonemap && hdrMode() !== "sdr") { $("hdr-choice").value = "sdr"; onHdrChange(); }
+// What the server worked out for one uploaded video, to compare before converting it
+function applyGoal(s) {
+  setControls({ encoder: s.encoder, audio: s.audio, kbps: s.kbps, container: s.container, "max-height": s.max_height,
+    auto: s.auto_target != null, "vmaf-target": s.auto_target, sdr: !!s.tonemap });
 }
 
 $("goal").addEventListener("change", () => {
-  const goal = $("goal").value;
-  if (goal.startsWith(PRESET)) setControls(JSON.parse(store[goal]));
-  else if (goal) applyGoal(goal);
-  showGoals(goal);
+  const key = $("goal").value, p = BUILT_IN[key];
+  if (p) setControls({ sdr: false, ...p, encoder: encoderFor(p) });
+  else if (key) setControls(JSON.parse(store[key]));
+  showPresets(key);
 });
-// changing anything by hand means it's no longer that goal or preset
+// changing anything by hand means it's no longer that preset
 $("settings").addEventListener("input", (e) => {
-  if (!$("goal-row").contains(e.target) && $("goal").value) showGoals();
+  if (!$("goal-row").contains(e.target) && $("goal").value) showPresets();
 });
 $("preset-save-open").onclick = () => {
   $("preset-save").hidden = !$("preset-save").hidden;
@@ -1574,24 +1559,30 @@ $("preset-save-open").onclick = () => {
 function savePreset() {
   const name = $("preset-name").value.trim();
   if (!name) return $("preset-name").focus();
-  store[PRESET + name] = JSON.stringify({ ...Object.fromEntries(PRESET_FIELDS.map((id) => [id, $(id).value])), auto: $("auto-quality").checked });
+  store[SAVED + name] = JSON.stringify({ ...Object.fromEntries(PRESET_FIELDS.map((id) => [id, $(id).value])), auto: $("auto-quality").checked });
   $("preset-name").value = "";
   $("preset-save").hidden = true;
-  showGoals(PRESET + name);
+  showPresets(SAVED + name);
   toast(`Saved “${name}”`);
 }
 $("preset-save-ok").onclick = savePreset;
 $("preset-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); savePreset(); } });
 $("preset-delete").onclick = async () => {
   const key = $("goal").value;
-  if (!(await ask({ title: `Delete the preset “${key.slice(PRESET.length)}”?`, text: "Your settings stay as they are now.", ok: "Delete" }))) return;
+  if (!(await ask({ title: `Delete the preset “${key.slice(SAVED.length)}”?`, text: "Your settings stay as they are now.", ok: "Delete" }))) return;
   store[key] = "";
-  showGoals();
+  showPresets();
 };
 
 // ---------- quick convert ----------
 // One video at a time: {path, name, info, job}. Closing the dialog leaves an upload or a conversion running.
 
+const GOALS = {
+  play: ["Plays anywhere", "MP4 with H.264 and AAC, up to 1080p."],
+  small: ["Smaller, looks the same", "MP4 with HEVC, at the smallest size that reaches the target quality. Plays on most devices since 2016."],
+  size: ["Fit a size limit", "For chats and email. The resolution is lowered when that looks better."],
+  mp4: ["Change to MP4 only", "The picture is copied bit for bit, so it takes seconds and loses nothing."],
+};
 const quick = { step: "pick" };
 function quickStep(step) {
   quick.step = step;
@@ -1666,7 +1657,7 @@ $("quick-goals").addEventListener("submit", async (e) => {
   e.preventDefault();
   const goal = quickGoal();
   $("quick-error").textContent = "";
-  const trim = goal === "mp4" ? {} : trimOf("quick-start", "quick-end");
+  const trim = goal === "mp4" ? {} : quickTrim();
   if (!$("quick-goals").reportValidity()) return;
   $("quick-go").disabled = true;
   try {
@@ -1741,8 +1732,8 @@ $("quick-compare").onclick = async () => {
   $("quick").close();
   await openFile(quick.path);
   if (state.file !== quick.path || !state.info) return;
-  applyGoal(goal);
-  showGoals(goal);
+  applyGoal(state.info.goals[goal]);
+  showPresets();
 };
 
 // Drop a video anywhere on the page
