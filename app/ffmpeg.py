@@ -910,8 +910,24 @@ def _clip_cmd(src, info, start, secs, settings, out, gpu_decode=True):
             "-an", "-sn", "-dn", "-f", "matroska", str(out)]
 
 
+def _check_video_goes_on(src, info, start, secs):
+    """Raises when the video stops before start: a clip there has no frames, and encoders don't say why they fail."""
+    at = info["start"] + start
+    last = at
+    for until in (at + secs, ""):  # then to the file's end: a still picture can last longer than the clip
+        r = run(["ffprobe", "-v", "error", "-select_streams", str(info["video_index"]), "-read_intervals", f"{at}%{until}",
+                 "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", str(src)], timeout=600)
+        last = max(map(float, re.findall(r"[\d.]+", r.stdout)), default=at)
+        if last >= at:
+            return
+    stops, runs = (f"{int(t) // 60}:{int(t) % 60:02d}" for t in (last - info["start"], info["duration"]))
+    raise RuntimeError(f"the video stops at {stops} but the file runs {runs}: it's damaged or incomplete, "
+                       "so it needs a better copy")
+
+
 def _encode_clip(src, info, start, secs, settings, out, what):
     """Runs _clip_cmd, and once more decoding on the CPU if it fails with the GPU decoding, as encode does."""
+    _check_video_goes_on(src, info, start, secs)
     try:
         _atomic_ffmpeg(out, _clip_cmd(src, info, start, secs, settings, out), what)
     except RuntimeError:

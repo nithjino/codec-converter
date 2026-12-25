@@ -441,7 +441,7 @@ def test_tune_finds_smallest_passing_quality(clip, tmp_path, monkeypatch):
 
 def test_cancelled_score_carries_on(tmp_path, monkeypatch):
     """Two pages measuring different files cancel each other on every poll: each run must still get one clip further."""
-    info = {"duration": 100, "width": 640, "height": 480, "hdr": False}
+    info = {"duration": 100, "width": 640, "height": 480, "hdr": False, "video_index": 0, "start": 0.0}
     encoded = []
     monkeypatch.setattr(ff, "_clip_cmd", lambda *_a: [])
     monkeypatch.setattr(ff, "_atomic_ffmpeg", lambda out, *_a: (encoded.append(out.name), out.write_bytes(b"x" * len(encoded))))
@@ -1850,7 +1850,7 @@ def test_size_limit_retries_on_cpu_decode_once(phone, tmp_path, monkeypatch):
 
 
 def test_clip_encodes_retry_on_cpu_decode(tmp_path, monkeypatch):
-    tries = []
+    tries, info = [], {"video_index": 0, "start": 0.0, "duration": 4.0}
     def clip_cmd(*_a, gpu_decode=True):
         return [gpu_decode]
     def run_it(_out, args, _what):
@@ -1860,11 +1860,26 @@ def test_clip_encodes_retry_on_cpu_decode(tmp_path, monkeypatch):
     monkeypatch.setattr(ff, "_clip_cmd", clip_cmd)
     monkeypatch.setattr(ff, "_atomic_ffmpeg", run_it)
     monkeypatch.setattr(ff, "GPU_DECODE", True)
-    ff._encode_clip("in.mp4", {}, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
+    ff._encode_clip("in.mp4", info, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
     assert tries == [True, False]
     monkeypatch.setattr(ff, "GPU_DECODE", False)
     with pytest.raises(RuntimeError):
-        ff._encode_clip("in.mp4", {}, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
+        ff._encode_clip("in.mp4", info, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
+
+
+def test_a_video_that_stops_early_is_named(clip, tmp_path):
+    _root, path = clip
+    short = tmp_path / "short.mkv"  # 6 s of video under 20 s of sound, with one keyframe
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-t", "6", "-i", str(path), "-i", str(path), "-map", "0:v", "-map", "1:a",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", "999", "-c:a", "copy", str(short)], check=True)
+    s = {"encoder": "libx264", "quality": 30}
+    with pytest.raises(RuntimeError, match=r"the video stops at 0:05 but the file runs 0:20"):
+        ff._encode_clip(short, ff.probe(short), 12.0, 4.0, s, tmp_path / "c.mkv", "sample encode")
+    ff._encode_clip(short, ff.probe(short), 5.0, 0.5, s, tmp_path / "c.mkv", "sample encode")  # long after its one keyframe
+    still = tmp_path / "still.mkv"  # a picture at 0 s and the next at 15 s: it hasn't stopped at 5 s
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vf", "select=eq(n\\,0)+gte(t\\,15)", "-fps_mode", "passthrough",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy", str(still)], check=True)
+    ff._check_video_goes_on(still, ff.probe(still), 5.0, 4.0)
 
 
 def test_a_failed_check_encodes_once_more_on_cpu_decode(clip, tmp_path, monkeypatch):
@@ -2176,7 +2191,7 @@ def _fake_scores(monkeypatch, score):
     return done
 
 
-FAKE_INFO = {"duration": 100, "width": 640, "height": 480, "hdr": False, "audio_bytes": 0, "audio": []}
+FAKE_INFO = {"duration": 100, "width": 640, "height": 480, "hdr": False, "audio_bytes": 0, "audio": [], "video_index": 0, "start": 0.0}
 
 
 def test_tune_from_a_nearby_quality_finds_the_same_answer(tmp_path, monkeypatch):
