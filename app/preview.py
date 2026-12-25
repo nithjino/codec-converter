@@ -136,10 +136,11 @@ def _run_estimate(key, src, info, settings, cache, times):
 @router.get("/api/estimate")
 def get_estimate(path: str, encoder: str, quality: int | None = None, preset: str | None = None,
                  audio: str = "copy", kbps: int = 128, max_height: int | None = None, anime: bool = False,
-                 langs: str = "", crop: bool = False, tonemap: bool = False, container: Container = "mkv"):
+                 langs: str = "", crop: bool = False, tonemap: bool = False, container: Container = "mkv",
+                 add_stereo: bool = False):
     src, info, cache = load(path)
     settings = with_crop(settings_from(encoder, quality, preset, audio, kbps, max_height, anime, langs, crop, tonemap,
-                                       container), src, info, cache)
+                                       container, add_stereo), src, info, cache)
     more = {"losses": ff.mp4_losses(settings, info), "hdr_losses": ff.hdr_losses(settings, info),
             "padded": ff.padded_size(settings, info),
             # stream indexes the output leaves in, so the page can mark the rest as dropped

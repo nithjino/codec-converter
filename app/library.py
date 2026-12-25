@@ -126,7 +126,7 @@ def parse_langs(langs: str) -> list[str]:
 
 def settings_from(encoder: str, quality: int | None, preset: str | None, audio: str = "copy", kbps: int = 128,
                   max_height: int | None = None, anime: bool = False, langs: str = "", crop: bool = False,
-                  tonemap: bool = False, container: str = "mkv"):
+                  tonemap: bool = False, container: str = "mkv", add_stereo: bool = False):
     if encoder not in available:
         raise HTTPException(400, f"encoder {encoder!r} not available")
     e = ff.ENCODERS[encoder]
@@ -136,7 +136,8 @@ def settings_from(encoder: str, quality: int | None, preset: str | None, audio: 
         raise HTTPException(400, "bad max_height")
     return {"encoder": encoder, "quality": e["qdef"] if quality is None else quality,
             "preset": preset or e["pdef"], "max_height": max_height,
-            "audio": {"mode": audio, "kbps": kbps, "langs": parse_langs(langs)},
+            "audio": {"mode": audio, "kbps": kbps, "langs": parse_langs(langs),
+                      **({"add_stereo": True} if add_stereo else {})},
             "anime": anime, "crop": crop, **({"tonemap": True} if tonemap else {}),  # only when set: old cache keys stay
             **({"container": "mp4"} if container == "mp4" else {})}
 

@@ -77,6 +77,8 @@ $("crop").addEventListener("change", () => {
   if (state.file) openFile(state.file, $("entries").querySelector("[aria-current]")); // new box, recommendation and stills
 });
 $("langs").value = store.langs ?? "eng, jpn, kor"; // cleared on purpose ("") means every track
+$("add-stereo").checked = store.addStereo === "1";
+$("add-stereo").addEventListener("change", () => { store.addStereo = $("add-stereo").checked ? "1" : ""; pollEstimate(); });
 $("langs").addEventListener("change", () => { store.langs = $("langs").value.trim(); pollEstimate(); });
 
 const prefsTabs = $("prefs").querySelector("[role=tablist]");

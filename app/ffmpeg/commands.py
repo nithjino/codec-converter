@@ -13,6 +13,7 @@ from .probing import (
     is_mp4,
     kept_streams,
     output_streams,
+    stereo_source,
 )
 
 # Best size-for-quality first. On real films (RX 7800 XT) av1_vaapi q80 and hevc_vaapi q24 both average
@@ -242,6 +243,25 @@ def track_kbps(channels):
     return 192 if channels <= 2 else 384 if channels <= 6 else 512
 
 
+STEREO_KBPS = 192
+# Speech is in the centre channel, which a plain downmix buries under the rest. loudnorm evens out loud and quiet parts;
+# it works at 192 kHz, hence the resample
+_STEREO_MIX = ("aformat=channel_layouts=5.1,pan=stereo|FL<FC+0.6*FL+0.4*BL|FR<FC+0.6*FR+0.4*BR,"
+               "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000")
+
+
+def stereo_args(settings, info):
+    """(map, options) of the extra stereo track, which comes after the other audio."""
+    if not (src := stereo_source(settings, info)):
+        return [], []
+    n = len(output_streams(settings, info)[0])
+    return ["-map", f"0:{src['index']}"], [
+        f"-c:a:{n}", "aac", f"-b:a:{n}", f"{STEREO_KBPS}k", f"-filter:a:{n}", _STEREO_MIX, f"-disposition:a:{n}", "0",
+        f"-metadata:s:a:{n}", "title=Stereo (clear dialogue)",
+        # the surround track's bitrate, which mkvmerge writes as a tag
+        *(x for k in ("BPS", "BPS-eng") for x in (f"-metadata:s:a:{n}", f"{k}="))]
+
+
 def audio_args(settings, info):
     a = settings.get("audio") or {"mode": "copy"}
     if a.get("mode", "copy") == "copy":
@@ -312,7 +332,9 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
     sub_args = []
     for i, s in enumerate(subs):  # mov_text (mp4) can't go into mkv as-is, and is the only kind that goes into mp4
         sub_args += [f"-c:s:{i}", "mov_text" if mp4 else "srt" if s["codec"] == "mov_text" else "copy"]
-    maps = [x for s in (*audio, *subs) for x in ("-map", f"0:{s['index']}")]
+    stereo_map, stereo = stereo_args(settings, info)
+    maps = [*(x for s in audio for x in ("-map", f"0:{s['index']}")), *stereo_map,
+            *(x for s in subs for x in ("-map", f"0:{s['index']}"))]
     for i, (path, c) in enumerate(zip(covers, info.get("covers", [])), info.get("attachments", 0)):
         kind = {"mjpeg": "jpeg"}.get(c["codec"], c["codec"]) or "jpeg"  # None: a format ffmpeg can't name
         sub_args += ["-attach", str(path), f"-metadata:s:t:{i}", f"mimetype=image/{kind}",
@@ -330,7 +352,7 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
             *maps, *([] if mp4 else ["-map", "0:t?"]),
             # passthrough: some DVD rips open with frames timed before the file's start, which ffmpeg otherwise drops
             *video_args(settings, info), *([] if copy else ["-fps_mode", "passthrough"]),
-            *audio_args(settings, info), *sub_args, "-c:t", "copy", *tag,
+            *audio_args(settings, info), *stereo, *sub_args, "-c:t", "copy", *tag,
             *(x for k in _LOCATION if settings.get("no_location") for x in ("-metadata", f"{k}=")),
             "-max_muxing_queue_size", "4096", *bsf,
             "-progress", "pipe:1", "-nostats", *fmt, str(dst)]

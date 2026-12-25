@@ -48,7 +48,7 @@ async function pollEstimate() {
 async function pollScore() {
   clearTimeout(state.scoreTimer);
   if (!state.file || !state.info || !$("encoder").value || state.autoBusy || copying()) return;
-  const videoOnly = () => { const { audio, kbps, ...v } = settings(); return v; };
+  const videoOnly = () => { const { audio, kbps, add_stereo, ...v } = settings(); return v; };
   const file = state.file, key = qs(videoOnly()), target = vmafTarget(), rule = qs(ruleParams());
   const current = () => file === state.file && key === qs(videoOnly()) && target === vmafTarget() && rule === qs(ruleParams());
   let t;

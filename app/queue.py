@@ -253,6 +253,7 @@ class JobRequest(BaseModel):
     delete_bigger: bool = True  # delete an encode that came out bigger than its original (which is always kept)
     tonemap: bool = False  # HDR files are tonemapped to SDR; SDR files are encoded as usual
     langs: str = ""  # keep only these audio/subtitle languages, e.g. "eng, jpn"; empty: all tracks
+    add_stereo: bool = False  # add a stereo mix with clearer dialogue to files that only have surround
     crop: bool = False  # cut off black bars, measured per file when the job starts
     container: Container = "mkv"
     fit_mb: float | None = Field(None, gt=0, le=1e6)  # make a file no bigger than this, whatever quality that allows
@@ -268,7 +269,8 @@ WAITING = ("queued", "running", "held")  # jobs not finished: a file in one of t
 def _job_settings(req: JobRequest) -> dict:
     """The encode settings a request asks for, checked."""
     settings = settings_from(req.encoder, req.quality, req.preset, req.audio, req.kbps, req.max_height,
-                             langs=req.langs, crop=req.crop, tonemap=req.tonemap, container=req.container)
+                             langs=req.langs, crop=req.crop, tonemap=req.tonemap, container=req.container,
+                             add_stereo=req.add_stereo and req.fit_mb is None)  # a size limit has room for one track
     if req.tonemap and not ff.options.TONEMAP:
         raise HTTPException(400, "this machine can't tonemap HDR to SDR")
     if req.fit_mb is not None:

@@ -236,6 +236,19 @@ def output_streams(settings, info):
     return audio, [s for s in subs if s["codec"] in MP4_SUBS] if is_mp4(settings) else subs
 
 
+def stereo_source(settings, info):
+    """The surround track an extra stereo track is made from, or None: when it's off, nothing kept is surround, or that
+    language has a stereo track already. Commentaries count as neither."""
+    a = settings.get("audio") or {}
+    if not a.get("add_stereo"):
+        return None
+    kept = [t for t in kept_streams(info, a.get("langs"))[0] if "comment" not in (t.get("title") or "").lower()]
+    first = next((t for t in kept if (t.get("channels") or 0) > 2), None)
+    if first and any(t.get("channels") == 2 and t.get("lang") == first.get("lang") for t in kept):
+        return None
+    return first
+
+
 def mp4_losses(settings, info):
     """What an MP4 made with these settings can't carry over from this file, in words. Nothing for MKV."""
     if not is_mp4(settings):

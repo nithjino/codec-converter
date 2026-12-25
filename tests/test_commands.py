@@ -171,3 +171,17 @@ def test_only_a_copied_video_keeps_dynamic_hdr():
     assert ff.video_args({"encoder": "libsvtav1"}, {**av1, "dv_compat": 1})
     with pytest.raises(ValueError, match="profile 10"):  # like profile 5: no HDR10 picture underneath
         ff.video_args({"encoder": "libsvtav1"}, {**av1, "dv_compat": 0})
+
+
+def test_extra_stereo_only_where_a_language_has_none():
+    def pick(*tracks, **audio):
+        info = {"audio": [{"index": i, "channels": ch, "lang": lang, "title": title} for i, (ch, lang, title) in enumerate(tracks, 1)],
+                "subs": []}
+        t = ff.probing.stereo_source({"audio": {"add_stereo": True, **audio}}, info)
+        return t and t["index"]
+    assert pick((6, "eng", None)) == 1
+    assert pick((6, "eng", None), add_stereo=False) is None
+    assert pick((2, "eng", None)) is None and pick((1, "eng", None)) is None and pick() is None
+    assert pick((8, "eng", None), (2, "eng", None)) is None
+    assert pick((6, "eng", None), (2, "eng", "Director's Commentary"), (2, "ger", None)) == 1
+    assert pick((6, "ger", None), (6, "eng", None), langs=["eng"]) == 2

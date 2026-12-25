@@ -408,3 +408,31 @@ def test_health_finds_damage(long_clips, tmp_path):
     assert "ffprobe failed" in ff.health(tmp_path / "junk.mkv")
     with pytest.raises(ff.Cancelled):
         ff.health(long_clips[0], True, lambda: False)
+
+
+@pytest.mark.parametrize(("container", "mode"), [("mkv", "copy"), ("mkv", "opus"), ("mp4", "copy")])
+def test_extra_stereo_track(tmp_path, container, mode):
+    src, dst = tmp_path / "a.mkv", tmp_path / f"b.{container}"
+    # five quiet seconds, then a tone in the centre and right only
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=12", "-f", "lavfi", "-i",
+           "aevalsrc=0|0.03*sin(550*2*PI*t)*gt(t\\,5)|0.03*sin(880*2*PI*t)*gt(t\\,5)|0|0|0:c=5.1:s=48000:d=12", "-f", "lavfi", "-i", "sine=duration=12",
+           "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "ac3", "-metadata:s:a:0", "language=eng",
+           "-metadata:s:a:0", "BPS=448000", "-metadata:s:a:1", "title=Commentary", "-disposition:a:0", "default", str(src))
+    info = ff.probe(src)
+    settings = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "container": container,
+                "audio": {"mode": mode, "kbps": 128, "langs": [], "add_stereo": True}}
+    ff.encode(src, dst, settings, info, lambda *a: None, lambda p: None)
+    ff.verify(dst, info["duration"], keys=ff.check_output(src, info, dst, settings))
+    out = ff.probe(dst)["audio"]
+    assert [t["channels"] for t in out] == [6, 1, 2] and out[2]["lang"] == "eng"
+    if container == "mkv":
+        assert "Stereo" in out[2]["title"] and out[2]["bitrate"] != 448000
+
+    def level(track, start):
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-ss", str(start), "-t", "3", "-i", str(dst), "-map", f"0:a:{track}", "-af", "volumedetect",
+                            "-f", "null", "-"], capture_output=True, text=True, check=True)
+        return float(r.stderr.split("mean_volume: ")[1].split()[0])
+    assert level(2, 1.9) < -60 and level(2, 5.1) > -45  # the tone is there, and starts where it did
+    est = ff.estimate([(1000, 1)], {**info, "audio": [{**t, "bitrate": 1000} for t in info["audio"]]}, settings["audio"])
+    plain = ff.estimate([(1000, 1)], {**info, "audio": [{**t, "bitrate": 1000} for t in info["audio"]]}, {**settings["audio"], "add_stereo": False})
+    assert est["audio"] - plain["audio"] == pytest.approx(24_000 * info["duration"])

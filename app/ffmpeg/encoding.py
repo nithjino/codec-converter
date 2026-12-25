@@ -24,7 +24,7 @@ from .commands import (
     video_args,
 )
 from .encoders import SOURCE_IN, _stderr, run
-from .probing import _chapters, is_mp4, output_streams, probe, side_data
+from .probing import _chapters, is_mp4, output_streams, probe, side_data, stereo_source
 from .quality import Cancelled
 from .stills import _check, _check_video_goes_on
 
@@ -220,9 +220,9 @@ def health(path, every_frame=False, keep_going=lambda: True):
 
 def _plan_streams(settings, info):
     """How many streams of each kind the encode should have: one video, the audio and subtitles Keep languages
-    keeps, and every attachment, cover art included."""
+    keeps, with the added stereo track, and every attachment, cover art included."""
     audio, subs = output_streams(settings, info)
-    return {"video": 1, "audio": len(audio), "subtitle": len(subs),
+    return {"video": 1, "audio": len(audio) + bool(stereo_source(settings, info)), "subtitle": len(subs),
             "attachment": 0 if is_mp4(settings) else info.get("attachments", 0) + len(info.get("covers", []))}
 
 

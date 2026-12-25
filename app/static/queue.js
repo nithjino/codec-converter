@@ -38,6 +38,7 @@ async function queue(paths, label, folder = false) {
     ...(has("crop") ? [["Black bars", s.crop ? "Cropped, measured per file" : "Kept"]] : []),
     ["Content", { auto: "Detected per file", anime: "Animation", live: "Live action" }[$("content").value]],
     ["Audio", s.audio === "copy" ? (s.container === "mp4" ? "Copied; kinds MP4 can't hold become AAC" : "Copied unchanged") : `${s.audio === "opus" ? "Opus" : "AAC"}, ${s.kbps} kbps per track`],
+    ...(s.add_stereo ? [["Stereo", "A track with clearer dialogue is added to videos that only have surround"]] : []),
     ["Tracks", s.langs ? `${s.langs}, plus untagged tracks, forced subtitles and any file's only audio or subtitle language` : "All audio and subtitles"],
     ["Saved to", output ? `${output}/…` : "Next to the original"],
   ], warn: [cpu && "CPU encoding is much slower: a film can take hours.",

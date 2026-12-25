@@ -67,6 +67,7 @@ function settings() {
   if (cropOn()) s.crop = true;
   if (tonemapOn()) s.tonemap = true;
   if (has("mp4")) s.container = $("container").value;
+  if (has("add_stereo") && $("add-stereo").checked) s.add_stereo = true;
   return s;
 }
 
@@ -159,6 +160,7 @@ async function loadCaps() {
   state.watchMinutes = caps.watch_minutes ?? 30;
   showPresets();
   $("trash-row").hidden = !state.features.includes("trash");
+  $("add-stereo-row").hidden = !has("add_stereo");
   $("linked-row").hidden = !has("linked");
   $("health-open").hidden = !has("health");
   $("rename-row").hidden = !state.features.includes("rename");

@@ -79,6 +79,7 @@ The size estimate encodes 4 seconds at each frame and scales up to the full leng
 - **Content** is Auto, Animation or Live Action. Animation is encoded in 10-bit, even from an 8-bit source, because flat colour bands in 8-bit. H.264 is the exception, since few players play 10-bit H.264. libx265 also gets the settings from [kokomins' anime guide](https://kokomins.wordpress.com/2019/10/10/anime-encoding-guide-for-x265-and-why-to-never-use-flac/). Auto decides from the path, such as a folder named "anime" or a fansub name like `[Group] Title - 01.mkv`. **Detect animation with a local AI model** in Settings, Video, also checks the picture with OpenAI's CLIP model. It downloads about 240 MB once and runs on the CPU, and nothing is uploaded.
 - **Audio** is copied by default, or re-encoded to Opus or AAC. Copied Blu-ray PCM becomes lossless FLAC, since MKV can't hold it. The recommendation turns FLAC, PCM and ALAC into Opus, because those tracks carry no Atmos or DTS:X. It still copies TrueHD and DTS-HD MA.
 - **Keep languages** in Settings, Output, drops audio and subtitle tracks in other languages. It starts as `eng, jpn, kor`. Untagged tracks, forced subtitles and a file's only subtitle track are always kept. If no audio track matches, all audio is kept, so an encode is never silent. Use the codes in the file, usually three letters such as `eng`. Teletext and EIA-608 captions are always dropped, since MKV can't hold them.
+- **Add a stereo track to surround videos** in Settings, Output, keeps the surround track as the default and adds a stereo one next to it, with louder dialogue and evened-out volume (AAC, 192 kbps). It is made from the first surround track that is kept. A video that already has stereo in that language doesn't get one.
 - **Crop black bars** in Settings, Video, cuts letterbox bars before encoding. ffmpeg checks 40 points through the film and keeps every area that had picture at any of them. A short full-frame scene between those points, such as an IMAX shot, could be cut, so it is off by default. VMAF compares the encode with the same area of the original.
 
 ## HDR
@@ -115,7 +116,7 @@ The encode goes next to the original, so `Movie.mkv` becomes `Movie-encoded.mkv`
 
 Every encode is checked after it finishes:
 
-- It has one video stream, the audio and subtitles Keep languages kept, and every attachment.
+- It has one video stream, the audio and subtitles Keep languages kept, the added stereo track, and every attachment.
 - Its chapters start where the source's do.
 - Its bit depth, colour tags and HDR metadata match the plan, or it is SDR when tonemapped.
 - It has the same frames as the source, each at the same time. This catches dropped or repeated frames, which still play.

@@ -6,9 +6,18 @@ import statistics
 from pathlib import Path
 
 from . import options
-from .commands import DEINT, _tonemap, _tonemapper, crop_of, length, out_size, tonemaps
+from .commands import (
+    DEINT,
+    STEREO_KBPS,
+    _tonemap,
+    _tonemapper,
+    crop_of,
+    length,
+    out_size,
+    tonemaps,
+)
 from .encoders import ENCODERS, SAMPLE_SECONDS, SOURCE_IN, run
-from .probing import _seek, kept_streams
+from .probing import _seek, kept_streams, stereo_source
 from .stills import _encode_clip, _intact, _lock_for, settings_key
 
 
@@ -219,6 +228,8 @@ def estimate(samples, info, audio_settings):
             audio = None
     else:
         audio = int(a.get("kbps", 128)) * 1000 / 8 * len(kept) * secs
+    if audio is not None and stereo_source({"audio": a}, info):
+        audio += STEREO_KBPS * 1000 / 8 * secs
     total = video + (audio or 0) if video is not None else None
     return {"video": video, "audio": audio, "total": total, "source": info["size"],
             "low": max(0, total - spread) if spread is not None else None,
