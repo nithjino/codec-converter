@@ -117,11 +117,13 @@ def _drive_root(p: Path) -> Path:
     return root
 
 
-def _to_trash(job, src: Path):
-    """Move src into the trash folder at the top of its own drive: a rename, never a copy."""
+def _to_trash(job, src: Path, links: list[Path] | None = None):
+    """Move src into the trash folder at the top of its own drive: a rename, never a copy.
+    links: the names that were hardlinks of src and now belong to the encode, for Restore."""
     root = _drive_root(src)
     to = root / TRASH_DIR / f"{int(time.time())}-{job['id']}" / src.relative_to(root)
-    entry = {"job_id": job["id"], "src": job["src"], "path": rel(to), "until": time.time() + TRASH_DAYS * 86400}
+    entry = {"job_id": job["id"], "src": job["src"], "path": rel(to), "until": time.time() + TRASH_DAYS * 86400,
+             "links": [rel(p) for p in links or []]}
     with _jobs_cv:
         trash.insert(0, entry)  # first: _trash_entry must find it before one left by a crash just before the move
         job["trashed_until"] = entry["until"]
@@ -206,6 +208,23 @@ def _repoint(job, links: list[tuple[Path, Path]], moved: dict[Path, Path], final
             job["error"] = "; ".join(filter(None, [job["error"], f"symlink {rel(p)} not updated: {e}"]))
 
 
+OTHER_LINKS = "it has other hardlinks, such as a torrent that may still be seeding"
+
+
+def _leave_linked(job, src: Path) -> bool:
+    """Whether to leave this original alone because other hardlinks share its data; then the job is skipped, or held
+    until release_unlinked finds them gone. Before the encode, which would only take up more space."""
+    if not job.get("delete_original") or job.get("linked", "follow") == "follow" or src.stat().st_nlink == 1:
+        return False
+    with _jobs_cv:
+        if job["state"] == "running":  # not cancelled meanwhile
+            if job["linked"] == "skip":
+                job.update(state="skipped", error=f"{OTHER_LINKS}; left as it is")
+            else:
+                job.update(state="held", waits_for_links=True, error=f"{OTHER_LINKS}; it starts within an hour of them going")
+    return True
+
+
 class Bigger(Exception):
     """An encode that came out no smaller than its original: never checked, never replaces it."""
 
@@ -233,6 +252,8 @@ def _delete_original(job, src, dst, info):
         if info["duration"] - got > max(2.0, 0.01 * info["duration"]):
             raise RuntimeError(f"output runs {got:.0f} s, source {info['duration']:.0f} s")
         if (n := src.stat().st_nlink - 1) > 0:
+            if job.get("linked", "follow") != "follow":  # checked before the encode too: this one was made meanwhile
+                raise RuntimeError(OTHER_LINKS)
             hard = _other_links(src)
             if len(hard) != n:
                 raise RuntimeError(f"found {len(hard)} of its {n} other hardlink(s) under the media folder")
@@ -254,7 +275,7 @@ def _delete_original(job, src, dst, info):
                 raise RuntimeError("a new hardlink to it appeared while relinking")
         links = _symlinks_to({src.resolve(), *hard})  # a relinked hardlink's old name resolves to itself
         if job.get("trash"):
-            _to_trash(job, src)
+            _to_trash(job, src, hard)
         else:
             src.unlink()
         ff.sync(src.parent)
@@ -376,7 +397,7 @@ def _worker():
             # outside ENCODE_HOURS nothing wakes the worker when the window opens: check again each minute
             while not (job := _next_job()):
                 _jobs_cv.wait(timeout=60 if ENCODE_HOURS else None)
-            job["state"] = "running"
+            job.update(state="running", error=None)
         _save_jobs()
         dst = media(job["dst"])
         resume = job.pop("check_only", False)
@@ -395,6 +416,8 @@ def _worker():
             if not job.get("quick") and (info["remuxed"] if copy else info["tagged"]):
                 job["state"] = "skipped"
                 job["error"] = f"already {'converted' if copy else 'encoded'} by codec-converter"
+                continue
+            if not resume and _leave_linked(job, src):
                 continue
             info = ff.trimmed(info, job["settings"].get("trim"))
             if job["settings"].get("anime", False) is None:  # decided once and kept, so a retry encodes the same

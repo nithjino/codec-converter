@@ -206,7 +206,7 @@ def _load_jobs():
     for j in loaded:
         for k, v in (("relinked", []), ("rename", False), ("trash", False), ("renamed", False), ("trashed_until", None),
                      ("delete_bigger", True), ("src_key", None), ("quick", False), ("allow_bigger", False),
-                     ("est_range", None)):
+                     ("est_range", None), ("linked", "follow"), ("waits_for_links", False)):
             j.setdefault(k, v)  # saved by a version without it
         if j["state"] == "running":  # interrupted by the restart: it starts over, so its half-written file is useless
             j.update(state="queued", progress=0.0, paused=False, speed=None, eta=None, check_only=False)
@@ -239,6 +239,9 @@ class JobRequest(BaseModel):
     delete_bad_output: bool = False  # delete the encode if it fails the decode check; False: keep it, flagged
     rename: bool = False  # with delete_original: the encode takes the original's name (as .mkv)
     trash: bool = False  # with delete_original: move the original to a trash folder for TRASH_DAYS instead
+    # with delete_original, when the original has other hardlinks, such as a torrent that's still seeding: point them at
+    # the encode, skip the file, or hold the job until they are gone
+    linked: Literal["follow", "skip", "wait"] = "follow"
     thorough_check: bool = False  # decode every frame and all the audio; False: read it all, decode 20 samples
     delete_bigger: bool = True  # delete an encode that came out bigger than its original (which is always kept)
     tonemap: bool = False  # HDR files are tonemapped to SDR; SDR files are encoded as usual
@@ -290,6 +293,7 @@ def _new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
            "allow_bigger": settings["encoder"] == "copy" or "fit_bytes" in settings, "quick": False,
            "src_key": None,  # the source's size and time when its encode starts
            "original_deleted": False, "relinked": [],
+           "linked": req.linked, "waits_for_links": False,  # the second: held by the worker, not by the user
            "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
            "paused": False, "speed": None, "eta": None}
     if est and est["samples"]:
@@ -475,7 +479,7 @@ def hold_jobs(req: HoldMany):
         hit = [j for j in jobs if j["state"] == ("queued" if req.on else "held") and q in j["src"].casefold()
                and not j.get("quick")]
         for j in hit:
-            j["state"] = "held" if req.on else "queued"
+            j.update(state="held" if req.on else "queued", waits_for_links=False)
         _jobs_cv.notify_all()
     _save_jobs()
     return {"changed": len(hit)}
@@ -488,10 +492,31 @@ def hold_job(job_id: int, req: Toggle):
         job = _job(job_id)
         if job["state"] != ("queued" if req.on else "held"):
             raise HTTPException(409, "only a waiting job can be held" if req.on else "this job isn't held")
-        job["state"] = "held" if req.on else "queued"
+        job.update(state="held" if req.on else "queued", waits_for_links=False)
         _jobs_cv.notify_all()
     _save_jobs()
     return {"ok": True}
+
+
+def release_unlinked():
+    """Put the jobs that waited for their original's other hardlinks to go back in line, once they are gone."""
+    with _jobs_cv:
+        held = [j for j in jobs if j["state"] == "held" and j["waits_for_links"]]
+    free = set()
+    for j in held:  # not under the lock: a sleeping drive takes a while to answer
+        try:
+            if media(j["src"]).stat().st_nlink == 1:
+                free.add(j["id"])
+        except OSError:  # gone, or its drive isn't mounted: looked at again next hour
+            pass
+    if not free:
+        return
+    with _jobs_cv:
+        for j in jobs:
+            if j["id"] in free and j["state"] == "held" and j["waits_for_links"]:
+                j.update(state="queued", waits_for_links=False, error=None)
+        _jobs_cv.notify_all()
+    _save_jobs()
 
 
 @router.post("/api/jobs/{job_id}/pause")
@@ -547,8 +572,8 @@ def cancel_job(job_id: int):
 @router.post("/api/jobs/{job_id}/restore")
 def restore_original(job_id: int):
     """Put a trashed original back, in its old folder even if that was renamed or removed since. An encode that took its
-    name goes back to its -encoded name first, unless it's no longer there.
-    shortcut: hardlinks and symlinks moved to the encode stay on it; restoring them would need their old names recorded."""
+    name goes back to its -encoded name first, unless it's no longer there. Hardlinks moved to the encode come back too.
+    shortcut: symlinks moved to the encode stay on it; restoring them would need their old names and targets recorded."""
     with _jobs_cv:
         job = _job(job_id)
         entry = _trash_entry(job)
@@ -569,6 +594,7 @@ def restore_original(job_id: int):
                 job.update(dst=rel(back), renamed=False)
             src.parent.mkdir(parents=True, exist_ok=True)
             kept.rename(src)
+            _links_back(job, entry.get("links", []), src)  # entries from before links were recorded have none
         except OSError as e:
             raise RuntimeError(f"couldn't restore the original: {e}") from e
         trash.remove(entry)
@@ -583,6 +609,27 @@ def restore_original(job_id: int):
 
 def _trash_entry(job):
     return next((t for t in trash if t["job_id"] == job["id"] and t["src"] == job["src"]), None)
+
+
+def _links_back(job, links: list[str], src: Path):
+    """Make the names that were hardlinks of the restored original links to it again, unless something else has
+    taken their place."""
+    encode = media(job["dst"])
+    for name in links:
+        p = MEDIA_ROOT / name
+        now = p.with_suffix(encode.suffix)  # the name it got when it was moved to the encode
+        try:
+            if not now.samefile(encode) or (now != p and p.exists()):
+                continue
+            tmp = p.with_name(f".{p.name}.relink")
+            tmp.unlink(missing_ok=True)
+            os.link(src, tmp)
+            tmp.replace(p)  # atomic: the name never goes missing
+            if now != p:
+                now.unlink()
+            job["relinked"] = [x for x in job["relinked"] if x != rel(now)]
+        except OSError as e:  # the original itself is back; this link stays on the encode
+            print(f"couldn't link {name} to the restored original: {e}", flush=True)
 
 
 def _tidy(d: Path):

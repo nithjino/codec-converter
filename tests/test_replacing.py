@@ -1,4 +1,5 @@
 """When an original is deleted, trashed or kept, and the links to it: the second half of app/worker.py."""
+import functools
 import json
 import os
 import shutil
@@ -123,6 +124,64 @@ def test_hardlinks_follow_the_encode(replacing, tmp_path):
     assert not r.src.exists() and not (lib / "ep1.mp4").exists()
     assert (lib / "ep1.mkv").stat().st_ino == r.out.stat().st_ino and r.out.stat().st_nlink == 2
     assert [p.name for p in lib.iterdir()] == ["ep1.mkv"]  # no .relink temp left behind
+
+
+def test_linked_originals_can_be_skipped_or_wait(replacing, monkeypatch):
+    r, queue = replacing, replacing.main.queue
+    fake_encode(r.main, monkeypatch, 100)
+    monkeypatch.setattr(ff, "probe", functools.cache(ff.probe))
+    torrent = r.root / "Movies" / "torrent.mkv"
+    os.link(r.src, torrent)
+    j = r.run(linked="skip")
+    assert j["state"] == "skipped" and "still be seeding" in j["error"] and not r.out.exists(), j
+    j = r.run(linked="wait")  # returns once no job is queued or running
+    assert j["state"] == "held" and j["waits_for_links"] and not r.out.exists() and torrent.samefile(r.src), j
+    queue.release_unlinked()
+    assert queue._job(j["id"])["state"] == "held"  # still linked
+    torrent.unlink()
+    r.c.post("/api/queue", json={"paused": True})
+    for on in (False, True):  # released, then held by hand: only the user releases it now
+        r.c.post(f"/api/jobs/{j['id']}/hold", json={"on": on})
+    queue.release_unlinked()
+    assert queue._job(j["id"])["state"] == "held"
+    queue._job(j["id"])["waits_for_links"] = True
+    queue.release_unlinked()
+    assert queue._job(j["id"])["state"] == "queued" and queue._job(j["id"])["error"] is None
+
+
+def test_a_link_made_during_the_encode_keeps_the_original(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src, dst = root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep1-encoded.mkv"
+    shutil.copy(src, dst)
+    os.link(src, root / "Movies" / "torrent.mkv")
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}, "linked": "skip"}
+    main.worker._delete_original(job, src, dst, ff.probe(src))
+    assert "seeding" in job["error"] and src.exists() and (root / "Movies" / "torrent.mkv").samefile(src)
+
+
+@pytest.mark.parametrize("rename", [False, True])
+def test_restore_brings_hardlinks_back(clip, tmp_path, monkeypatch, rename):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    s01, movies = root / "Show" / "S01", root / "Movies"
+    src = (s01 / "ep1.mkv").rename(s01 / "ep1.mp4")  # another ending than the encode's, so the links are renamed too
+    dst = s01 / "ep1-encoded.mkv"
+    shutil.copy(src, dst)
+    data = src.stat().st_ino
+    for n in ("a.mp4", "b.mp4"):
+        os.link(src, movies / n)
+    job = {"id": 1, "src": "Show/S01/ep1.mp4", "dst": main.library.rel(dst), "settings": {}, "state": "done", "error": None,
+           "relinked": [], "original_deleted": False, "trash": True, "rename": rename, "renamed": False, "trashed_until": None}
+    main.queue.jobs[:] = [job]
+    main.worker._delete_original(job, src, dst, ff.probe(src))
+    assert job["error"] is None and sorted(job["relinked"]) == ["Movies/a.mkv", "Movies/b.mkv"]
+    (movies / "b.mkv").unlink()
+    (movies / "b.mkv").write_bytes(b"something else")  # replaced since: not ours to touch
+    main.queue.restore_original(1)
+    assert src.stat().st_ino == data and (movies / "a.mp4").stat().st_ino == data and not (movies / "a.mkv").exists()
+    assert (movies / "b.mkv").read_bytes() == b"something else" and not (movies / "b.mp4").exists()
+    assert dst.exists() and job["relinked"] == ["Movies/b.mkv"]
 
 
 def test_symlinks_follow_the_encode(clip, tmp_path, monkeypatch):

@@ -261,7 +261,7 @@
           <label class="check">
             <input type="checkbox" id="delete-original">
             <span>Delete original after a successful encode
-              <small>Only after verification. Hardlinks and symlinks to the original will point to the encoded file.</small>
+              <small>Only after verification. Symlinks to the original will point to the encoded file.</small>
             </span>
           </label>
           <div class="prefs-dependent">
@@ -270,6 +270,14 @@
               <span>Keep deleted originals in a trash folder for <span id="trash-days"></span> days
                 <small>A hidden folder on the same drive. Restore one from the queue; its space is freed when the days are up.</small>
               </span>
+            </label>
+            <label class="field" id="linked-row" hidden>If the original has other hardlinks
+              <select id="linked">
+                <option value="follow">Point them at the encode</option>
+                <option value="skip">Skip the file</option>
+                <option value="wait">Wait until they are gone</option>
+              </select>
+              <small>A torrent that's still seeding often shares its file with your library through a hardlink. Pointing it at the encode breaks the seeding. A torrent seeding straight from the library has no hardlink, so it can't be noticed.</small>
             </label>
             <label class="check" id="rename-row" hidden>
               <input type="checkbox" id="rename-output">

@@ -49,7 +49,10 @@ $("trash-original").checked = store.trashOriginal === "1";
 $("trash-original").addEventListener("change", () => { store.trashOriginal = $("trash-original").checked ? "1" : ""; });
 $("rename-output").checked = store.renameOutput === "1";
 $("rename-output").addEventListener("change", () => { store.renameOutput = $("rename-output").checked ? "1" : ""; });
+$("linked").value = ["follow", "skip", "wait"].includes(store.linked) ? store.linked : "follow";
+$("linked").addEventListener("change", () => { store.linked = $("linked").value; });
 function syncFileOptions() {
+  $("linked").disabled = !$("delete-original").checked;
   $("trash-original").disabled = !$("delete-original").checked;
   $("rename-output").disabled = !$("delete-original").checked || !!$("output").value.trim();
 }

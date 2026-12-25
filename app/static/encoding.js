@@ -159,6 +159,7 @@ async function loadCaps() {
   state.watchMinutes = caps.watch_minutes ?? 30;
   showPresets();
   $("trash-row").hidden = !state.features.includes("trash");
+  $("linked-row").hidden = !has("linked");
   $("rename-row").hidden = !state.features.includes("rename");
   $("crop-row").hidden = !state.features.includes("crop");
   $("trash-days").textContent = caps.trash_days;

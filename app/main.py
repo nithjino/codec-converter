@@ -97,7 +97,7 @@ def prune_cache(now: float | None = None):
 def _prune_loop():
     while True:
         # apart, so a preview file vanishing mid-scan never holds up the trash
-        for task in (prune_cache, queue.purge_trash, quick.purge_quick):
+        for task in (prune_cache, queue.purge_trash, queue.release_unlinked, quick.purge_quick):
             try:
                 task()
             except Exception as e:  # noqa: BLE001 - logged; the loop must keep running, so it's tried again next hour
@@ -118,7 +118,7 @@ def capabilities():
             "thorough_speed": queue.queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
             "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "delete_bigger", "prefs_merge", "clear_keeps_trash",
-                         "mp4", "quick", "goals", "hdr_guard",
+                         "mp4", "quick", "goals", "hdr_guard", "linked",
                          *(["fit", "motion"] if "libx264" in library.available else []),
                          *(["tonemap"] if ff.options.TONEMAP else []), *(["hdr_preview"] if ff.options.AVIF_STILLS else [])], "max_parallel": library.MAX_PARALLEL,
             "login": library.LOGIN, "quick_hours": library.QUICK_HOURS, "watch_minutes": watch.WATCH_MINUTES}

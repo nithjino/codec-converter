@@ -23,6 +23,7 @@ async function queue(paths, label, folder = false) {
   }
   const showHdr = has("tonemap") && (!openHdr || openHdr.hdr);
   const trash = del && has("trash") && $("trash-original").checked;
+  const linked = del && has("linked") ? $("linked").value : "follow";
   const rename = del && !output && has("rename") && $("rename-output").checked;
   const enc = state.encoders[s.encoder];
   const cpu = enc.kind === "cpu";
@@ -44,7 +45,7 @@ async function queue(paths, label, folder = false) {
     tm && showHdr && tonemapWarn(openHdr),
     tm && showHdr && del && LOST_HDR,
     thorough && `Thorough integrity check: ${thoroughWarn(openHdr).replace(/^Adds/, "adds")}`,
-    del && `Originals are ${trash ? `moved to a trash folder for ${$("trash-days").textContent} days` : "deleted"} after each successful encode, and their hardlinks and symlinks elsewhere are pointed at the encoded file.`,
+    del && `Originals are ${trash ? `moved to a trash folder for ${$("trash-days").textContent} days` : "deleted"} after each successful encode, and ${linked === "follow" ? "their hardlinks and symlinks" : "symlinks to them"} elsewhere are pointed at the encoded file.${{ follow: "", skip: " Files with other hardlinks are skipped.", wait: " Files with other hardlinks wait until those are gone." }[linked]}`,
     rename && `Each encode takes its original's name (as .${s.container ?? "mkv"}).`,
     del && has("hdr_guard") && !copying() && !tm && (!openHdr || openHdr.dynamic_hdr?.length > 0) && "Encodes lose Dolby Vision and HDR10+, so an original that has either is kept.",
     s.container === "mp4" && del && "MP4 can't hold picture subtitles, subtitle styling, fonts or cover art. An original that has any is kept.",
@@ -59,7 +60,7 @@ async function queue(paths, label, folder = false) {
     const r = await (await api(watch ? "/api/watches" : "/api/jobs", post({ paths, ...s, quality: auto ? null : Number(s.quality), kbps: Number(s.kbps),
         max_height: s.max_height ? Number(s.max_height) : null, auto_target: auto ? vmafTarget() : null, vmaf_rule: rp.rule, vmaf_gap: rp.gap ?? null,
         anime: $("content").value === "auto" ? null : $("content").value === "anime", // null: detected per file
-        output: output || null, delete_original: del, delete_bad_output: delBad, thorough_check: thorough, trash, rename,
+        output: output || null, delete_original: del, delete_bad_output: delBad, thorough_check: thorough, trash, rename, linked,
         tonemap: tm, delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
         ...(choice === "watch_only" && { watch_only: true }) }))).json();
     const bad = r.bad_names ?? []; // an older backend sends none
@@ -98,7 +99,7 @@ function toggleJob(id, what, on) {
 }
 
 async function restore(id) {
-  if (!(await ask({ title: "Restore the original?", text: "The original goes back to its place from the trash. The encode stays, under its -encoded name.", ok: "Restore" }))) return;
+  if (!(await ask({ title: "Restore the original?", text: "The original goes back to its place from the trash, and so do its hardlinks. The encode stays, under its -encoded name.", ok: "Restore" }))) return;
   act("Couldn't restore", refreshJobs, `/api/jobs/${id}/restore`, { method: "POST" });
 }
 

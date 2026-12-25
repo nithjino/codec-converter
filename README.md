@@ -141,9 +141,11 @@ An encode that comes out bigger than the original never replaces it. **Delete en
 
 The encode is saved to disk before the original is touched. Otherwise the original stays, and the job says why. Other hardlinks to the original, and symlinks to it inside the libraries, are pointed at the encode. The libraries are searched for symlinks at most once an hour, so one made since the last search is missed and stops working.
 
+**If the original has other hardlinks** changes what happens to them. A torrent that is still seeding often shares its file with the library through a hardlink, and pointing it at the encode breaks the seeding. *Skip the file* leaves such files alone. *Wait until they are gone* holds the job, checks every hour, and encodes the file once the original has no other hardlinks. A torrent that seeds straight from the library has no hardlink, so the app can't notice it. Don't queue those until they are done.
+
 Two more options go with it, both off by default:
 
-- **Keep deleted originals in a trash folder** moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, so clearing the queue keeps that job. It is deleted for good after `TRASH_DAYS`, 7 by default.
+- **Keep deleted originals in a trash folder** moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, with its hardlinks, so clearing the queue keeps that job. It is deleted for good after `TRASH_DAYS`, 7 by default.
 - **Give the encode the original's name** renames `Movie-encoded.mkv` to `Movie.mkv` (or `Movie.mp4`), so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
 
 ## Queue
