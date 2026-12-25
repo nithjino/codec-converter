@@ -32,6 +32,9 @@ PARALLEL_JOBS = int(os.environ.get("PARALLEL_JOBS") or 1)
 MAX_PARALLEL = 4
 # Where to send "queue finished" / "encode failed" messages: an ntfy topic, Discord webhook or Gotify URL; empty: off
 NOTIFY_URL = os.environ.get("NOTIFY_URL", "").strip()
+# Servers told when an encode replaces a file: {name: (address, key)}, for those with an address
+SERVERS = {n: (url, os.environ.get(f"{n.upper()}_KEY", "").strip()) for n in ("Jellyfin", "Plex", "Sonarr", "Radarr")
+           if (url := os.environ.get(f"{n.upper()}_URL", "").strip())}
 # The opt-in local animation detector's packages and model, set up from Settings; never pruned
 ANIME_MODEL_DIR = CACHE_ROOT / "anime-model"
 APP_USER = os.environ.get("APP_USER", "")

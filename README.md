@@ -175,6 +175,17 @@ Set `API_TOKEN` in `.env` to at least 16 characters. `openssl rand -hex 24` make
 
 **Sonarr and Radarr.** Watch the folder here first. In Sonarr or Radarr, add a **Webhook** connection for *On File Import* and *On File Upgrade*, with the URL `http://<host-ip>:8090/api/hooks/new-files`, the method POST, any user name and the token as the password. New files are then queued as soon as they are imported, without the wait for the next check.
 
+The other way round, the app can tell Sonarr, Radarr, Jellyfin and Plex when an encode has replaced a file, so they show the new one at once. Put their addresses and API keys in `.env`:
+
+```bash
+JELLYFIN_URL=http://192.168.1.5:8096
+JELLYFIN_KEY=...
+```
+
+`PLEX_`, `SONARR_` and `RADARR_` work the same. Plex's key is its [X-Plex-Token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). They may mount your videos under another path. Folders are matched by name, so a library folder in Jellyfin or Plex needs the same last name as a folder here, such as `/data/Movies` for `Movies`. **Settings, Servers** shows whether each one answers and matches.
+
+**Pause while someone is watching**, on the same page, freezes the running encodes while something plays on Jellyfin or Plex. They carry on from the same frame when it stops or is paused.
+
 **A script or a phone shortcut** converts a video in four requests:
 
 ```bash
@@ -253,6 +264,7 @@ The server is Python, in `app/`. Each feature has its own file, which starts by 
 | `quick.py` | Quick convert |
 | `scans.py` | Savings finder |
 | `watch.py` | Watched folders, and the Sonarr and Radarr webhook |
+| `servers.py` | Tells Jellyfin, Plex, Sonarr and Radarr about replaced files, and asks who is watching |
 | `detect.py` | The optional animation detector |
 
 Everything that runs ffmpeg is in `app/ffmpeg/`, and the files above call it as `ff.`:

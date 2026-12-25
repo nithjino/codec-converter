@@ -128,10 +128,12 @@ async function refreshJobs() {
     if (document.activeElement !== $("parallel")) $("parallel").value = state.parallel;
     $("gpu-decode").checked = q.gpu_decode !== false;
     $("deinterlace").checked = q.deinterlace === true;
+    $("stream-pause").checked = q.stream_pause === true;
     if (document.activeElement !== $("audio-retry")) $("audio-retry").value = q.audio_retry || "off";
     $("queue-pause").textContent = q.paused ? "Resume all" : "Pause all";
     const hold = q.paused && q.reason ? `Paused because ${q.reason}\nRebuild or restart the container, then click Resume all.`
       : q.paused ? "Paused: no new jobs start until you click Resume all. A running job finishes." + (has("quick") ? " Quick converts still run." : "")
+      : q.watching ? `Paused while someone is watching on ${q.watching}. It carries on by itself.`
       : !q.in_window ? `Waiting for encode hours (${q.hours.replace(/\d+/g, (h) => `${h.padStart(2, "0")}:00`)})` : "";
     const left = q.left == null ? "" : `About ${fmtLeft(q.left)} left for ${q.left_jobs} job${q.left_jobs > 1 ? "s" : ""}`;
     $("queue-status").textContent = [hold, left].filter(Boolean).join("\n");

@@ -28,7 +28,7 @@ def test_queue_pause_and_move_to_top(clip, tmp_path, monkeypatch):
     media_folder(clip, tmp_path, monkeypatch)
     main = fresh_main()
     with signed_in(main) as c:
-        assert c.get("/api/queue").json() == {"paused": False, "reason": None, "parallel": 1, "gpu_decode": True, "deinterlace": False, "audio_retry": None, "thorough_speed": None, "hours": "", "in_window": True,
+        assert c.get("/api/queue").json() == {"paused": False, "reason": None, "parallel": 1, "gpu_decode": True, "deinterlace": False, "stream_pause": False, "watching": None, "audio_retry": None, "thorough_speed": None, "hours": "", "in_window": True,
                                               "left": None, "left_jobs": 0, "running_progress": None,
                                               "counts": dict.fromkeys(main.queue.JOB_FILTERS, 0)}
         assert c.post("/api/queue", json={"paused": True}).json()["paused"]

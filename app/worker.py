@@ -11,7 +11,10 @@ import urllib.request
 from contextlib import suppress
 from pathlib import Path
 
+from fastapi import HTTPException
+
 from . import ffmpeg as ff
+from . import servers
 from .library import (
     CACHE_ROOT,
     ENCODE_HOURS,
@@ -27,6 +30,7 @@ from .library import (
     with_crop,
 )
 from .queue import (
+    Toggle,
     _count,
     _jobs_cv,
     _procs,
@@ -34,6 +38,7 @@ from .queue import (
     _set_estimate,
     in_window,
     jobs,
+    pause_job,
     queue_state,
     trash,
 )
@@ -375,7 +380,36 @@ def _after_job(job):
 # ---------- the loop each worker thread runs ----------
 
 def _may_start() -> bool:
-    return not queue_state["paused"] and in_window(time.localtime().tm_hour, ENCODE_HOURS)
+    return (not queue_state["paused"] and not queue_state["watching"]
+            and in_window(time.localtime().tm_hour, ENCODE_HOURS))
+
+
+STREAM_SECONDS = 20
+_stream_paused: set[int] = set()  # jobs paused for this stream: one the user resumes meanwhile isn't paused again
+
+
+def _stream_pass():
+    """Pause the queue and its running encodes while someone is watching, and carry on afterwards. Not quick converts."""
+    on = servers.watching() if queue_state["stream_pause"] else None  # asked without the lock: a server can be slow
+    with _jobs_cv:
+        was, queue_state["watching"] = queue_state["watching"], on
+        for i in [j["id"] for j in jobs if j["state"] == "running" and not j.get("quick")
+                  and bool(j["paused"]) != bool(on) and (j["id"] in _stream_paused) != bool(on)]:
+            with suppress(HTTPException):  # already checking its output: too late to pause, and nearly done
+                pause_job(i, Toggle(on=bool(on)))
+                _stream_paused.add(i)
+        if was and not on:
+            _stream_paused.clear()
+            _jobs_cv.notify_all()
+
+
+def _stream_loop():
+    while True:
+        try:
+            _stream_pass()
+        except Exception as e:  # noqa: BLE001 - logged; the loop must keep running, or a paused queue stays paused
+            print(f"checking for streams failed: {e}", flush=True)
+        time.sleep(STREAM_SECONDS)
 
 
 def _next_job():
@@ -509,6 +543,8 @@ def _worker():
                 job["error"] = f"original kept: {bad}" if job.get("delete_original") else f"check failed: {bad}"
             elif job.get("delete_original"):
                 _delete_original(job, src, dst, info)
+                if job["original_deleted"]:
+                    servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in job["relinked"])])
             with _jobs_cv:
                 _count(job)
                 job["state"] = "done"

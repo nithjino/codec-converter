@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from . import ffmpeg as ff
+from . import servers
 from .library import (
     CACHE_ROOT,
     ENCODE_HOURS,
@@ -65,6 +66,8 @@ def _save_jobs():
 totals = {"before": 0, "after": 0}
 queue_state: dict = {"paused": False, "reason": None, "parallel": PARALLEL_JOBS, "gpu_decode": True,
                      "deinterlace": False,  # off: it can leave artifacts, so interlaced videos are refused instead
+                     "stream_pause": False,  # pause while someone is watching on Jellyfin or Plex
+                     "watching": None,  # the server someone is watching on, while that pauses the queue
                      "audio_retry": None,  # reason: why the queue paused itself
                      "thorough_speed": None}  # pixels/s the last Thorough check decoded, for the page's time estimate
 watches: list[dict] = []
@@ -94,6 +97,7 @@ def _load_totals():
         queue_state.update(json.loads(QUEUE_FILE.read_text()))
     except (FileNotFoundError, ValueError):  # none yet, or corrupt: not paused
         pass
+    queue_state["watching"] = None  # asked again; without the server in .env, nothing would ever clear it
     ff.options.GPU_DECODE = queue_state["gpu_decode"]
     ff.options.DEINTERLACE = queue_state["deinterlace"]
     try:
@@ -171,6 +175,7 @@ class QueueState(BaseModel):
     parallel: int | None = Field(None, ge=1, le=MAX_PARALLEL)
     gpu_decode: bool | None = None
     deinterlace: bool | None = None
+    stream_pause: bool | None = None
     audio_retry: Literal["off", "opus", "aac"] | None = None  # re-encode the audio when copied audio is damaged
 
 
@@ -187,6 +192,8 @@ def set_queue(req: QueueState):
             queue_state["gpu_decode"] = ff.options.GPU_DECODE = req.gpu_decode
         if req.deinterlace is not None:
             queue_state["deinterlace"] = ff.options.DEINTERLACE = req.deinterlace
+        if req.stream_pause is not None:
+            queue_state["stream_pause"] = req.stream_pause
         if req.audio_retry is not None:
             queue_state["audio_retry"] = None if req.audio_retry == "off" else req.audio_retry
         _jobs_cv.notify_all()
@@ -599,6 +606,7 @@ def restore_original(job_id: int):
             raise RuntimeError(f"couldn't restore the original: {e}") from e
         trash.remove(entry)
         job.update(original_deleted=False, trashed_until=None)
+    servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in entry.get("links", []))])
     _tidy(kept.parent)
     _save_jobs()
     return {"ok": True}

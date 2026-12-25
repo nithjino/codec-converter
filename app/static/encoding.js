@@ -180,6 +180,8 @@ async function loadCaps() {
   $("vmaf-target").value = store.vmafTarget || caps.vmaf_target;
   $("vmaf-rule-row").hidden = !has("vmaf_rule");
   $("anime-model-row").hidden = !has("anime_model");
+  $("prefs-tab-servers").hidden = !has("servers");
+  $("stream-pause-row").hidden = !has("stream_pause");
   $("prefs-tab-video").hidden = !["vmaf_rule", "tonemap", "crop", "deinterlace", "anime_model"].some(has);
   $("prefs-tab-performance").hidden = !["parallel", "gpu_decode"].some(has);
   if ($("prefs").open) refreshAnimeModel();

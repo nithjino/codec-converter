@@ -244,6 +244,7 @@
           <button type="button" id="prefs-tab-output" role="tab" aria-controls="prefs-output" aria-selected="true">Output</button>
           <button type="button" id="prefs-tab-video" role="tab" aria-controls="prefs-video" aria-selected="false" tabindex="-1" hidden>Video</button>
           <button type="button" id="prefs-tab-performance" role="tab" aria-controls="prefs-performance" aria-selected="false" tabindex="-1" hidden>Performance</button>
+          <button type="button" id="prefs-tab-servers" role="tab" aria-controls="prefs-servers" aria-selected="false" tabindex="-1" hidden>Servers</button>
           <button type="button" id="prefs-tab-verification" role="tab" aria-controls="prefs-verification" aria-selected="false" tabindex="-1">Verification</button>
         </div>
         <div id="prefs-output" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-output" tabindex="0">
@@ -348,6 +349,18 @@
             <input type="checkbox" id="gpu-decode">
             <span>Decode on the GPU
               <small>Encodes read the source on the GPU, which leaves the CPU almost free during a GPU encode and gives a CPU encoder more of it. Sources the GPU can't read (such as 10-bit H.264) are read on the CPU automatically. With two encodes at once the queue runs about 10% slower, because both share one decoder. A change applies when the next job starts.</small>
+            </span>
+          </label>
+        </div>
+        <div id="prefs-servers" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-servers" tabindex="0" hidden>
+          <div class="field">Jellyfin, Plex, Sonarr and Radarr
+            <small>When an encode replaces a file, these are told to look at its folder again. Set them up in .env.</small>
+            <ul id="server-list" role="status"></ul>
+          </div>
+          <label class="check" id="stream-pause-row" hidden>
+            <input type="checkbox" id="stream-pause">
+            <span>Pause while someone is watching
+              <small>Asks Jellyfin and Plex every 20 seconds. While something plays, running encodes freeze and no new ones start. They carry on when it stops or is paused. Quick converts still run, and so does an encode you resume yourself.</small>
             </span>
           </label>
         </div>

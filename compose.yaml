@@ -20,6 +20,14 @@ services:
       PARALLEL_JOBS: ${PARALLEL_JOBS:-1}
       TZ: ${TZ:-}
       NOTIFY_URL: ${NOTIFY_URL:-}
+      JELLYFIN_URL: ${JELLYFIN_URL:-}
+      JELLYFIN_KEY: ${JELLYFIN_KEY:-}
+      PLEX_URL: ${PLEX_URL:-}
+      PLEX_KEY: ${PLEX_KEY:-}
+      SONARR_URL: ${SONARR_URL:-}
+      SONARR_KEY: ${SONARR_KEY:-}
+      RADARR_URL: ${RADARR_URL:-}
+      RADARR_KEY: ${RADARR_KEY:-}
       TRASH_DAYS: ${TRASH_DAYS:-7}
     volumes:
       # The whole mounts folder, so drives mounted after the container starts still show up (rslave).

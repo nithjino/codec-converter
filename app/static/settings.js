@@ -121,7 +121,22 @@ $("prefs-open").addEventListener("click", () => {
   $("prefs").showModal();
   prefsTabs.querySelector('[aria-selected="true"]').focus();
   refreshAnimeModel();
+  refreshServers();
 });
+
+async function refreshServers() {
+  if (!has("servers")) return;
+  const show = (...rows) => $("server-list").replaceChildren(...rows);
+  if (!$("server-list").children.length) show(el("li", { className: "muted", textContent: "Checking…" }));
+  try {
+    const servers = await (await api("/api/servers")).json();
+    show(...servers.map((s) => el("li", {}, el("strong", { textContent: s.name }), " ",
+      el("span", { className: s.ok ? "good" : "bad", textContent: s.ok ? "connected" : s.error }))));
+    if (!servers.length) show(el("li", { className: "muted", textContent: "None set up." }));
+  } catch (e) {
+    show(el("li", { className: "bad", textContent: e.message }));
+  }
+}
 
 async function refreshAnimeModel() {
   if (!has("anime_model")) return;
@@ -145,6 +160,9 @@ $("gpu-decode").addEventListener("change", () => {
 $("deinterlace").addEventListener("change", async () => {
   await act("Couldn't change it", refreshJobs, "/api/queue", post({ deinterlace: $("deinterlace").checked }));
   onSettingsChange(); // the open video may be encodable now, or no longer
+});
+$("stream-pause").addEventListener("change", () => {
+  act("Couldn't change it", refreshJobs, "/api/queue", post({ stream_pause: $("stream-pause").checked }));
 });
 $("audio-retry").addEventListener("change", () => {
   act("Couldn't change it", refreshJobs, "/api/queue", post({ audio_retry: $("audio-retry").value }));
