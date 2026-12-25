@@ -169,7 +169,8 @@ def video_args(settings, info):
     if info.get("dv_profile") == 5:
         raise ValueError("Dolby Vision profile 5 can't be re-encoded: the output would show green and purple colours")
     # encoders here mark every frame progressive, so players would show the comb lines
-    if info.get("interlaced") and not (options.DEINTERLACE or settings.get("deinterlace")):
+    if info.get("interlaced") and not (
+            options.DEINTERLACE or info.get("deinterlace") or settings.get("deinterlace")):
         raise ValueError("interlaced video can't be encoded: the output would show comb lines on movement. "
                          "Deinterlace in Settings, Video, removes them")
     anime = settings.get("anime")

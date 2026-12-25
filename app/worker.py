@@ -400,9 +400,10 @@ def _worker():
                                    "anime": detect_anime(src, info, CACHE_ROOT / ff.file_key(src))}
             if job["settings"].get("crop") is True:  # measured once; the box is kept, so a retry encodes the same
                 job["settings"] = with_crop(job["settings"], src, info, CACHE_ROOT / ff.file_key(src))
-            if ff.options.DEINTERLACE and info["interlaced"]:  # kept, so turning it off in Settings can't fail this job midway
-                job["settings"] = {**job["settings"], "deinterlace": True}
-            gpu_decode = ff.gpu_decodes(job["settings"], info)  # read once: the same goes for GPU decoding
+            # both read once, so turning them off in Settings can't fail this job midway; not saved with the job: a retry
+            # goes by the setting again
+            info = {**info, "deinterlace": ff.options.DEINTERLACE}
+            gpu_decode = ff.gpu_decodes(job["settings"], info)
             if resume:
                 pass
             elif job["settings"].get("auto_target") is not None and job["settings"]["quality"] is None:

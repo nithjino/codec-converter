@@ -312,7 +312,7 @@ def test_a_failed_check_encodes_once_more_on_cpu_decode(clip, tmp_path, monkeypa
             ff.options.GPU_DECODE = True
 
 
-def test_turning_deinterlace_off_never_fails_a_running_job(tmp_path, monkeypatch):
+def test_turning_deinterlace_off_spares_the_running_job_but_not_its_retry(tmp_path, monkeypatch):
     main = empty_app(tmp_path, monkeypatch, LOGIN="off")
     src = main.library.MEDIA_ROOT / "Show" / "a.mkv"
     src.write_bytes(b"x")
@@ -323,14 +323,17 @@ def test_turning_deinterlace_off_never_fails_a_running_job(tmp_path, monkeypatch
         ff.options.DEINTERLACE = False  # turned off in Settings just after the job started
     def encode(_src, _dst, settings, info, **_k):
         seen.append(ff.video_args(settings, info))  # raises when it's refused
-        raise ff.Outgrown("far enough")
+        raise RuntimeError("far enough")
     monkeypatch.setattr(main.worker, "_check_size", check_size)
     monkeypatch.setattr(ff, "encode", encode)
     with TestClient(main.app) as c:
         c.post("/api/queue", json={"deinterlace": True})
         c.post("/api/jobs", json={"paths": ["Show/a.mkv"], "encoder": "libx264", "quality": 30})
         j = finished_jobs(c)[-1]
-        assert seen and j["state"] == "skipped" and j["settings"]["deinterlace"], j
+        assert len(seen) == 1 and j["error"] == "far enough", j
+        c.post(f"/api/jobs/{j['id']}/retry")
+        j = finished_jobs(c)[-1]
+        assert len(seen) == 1 and "interlaced video can't be encoded" in j["error"], j
 
 
 def test_damaged_audio_retries_with_chosen_codec(clip, tmp_path, monkeypatch):
