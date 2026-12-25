@@ -209,7 +209,9 @@ def video_args(settings, info):
     if not e["qmin"] <= q <= e["qmax"]:
         raise ValueError(f"quality {q} out of range for {name}")
     rate = [e["qflag"], str(q)] if not settings.get("video_kbps") else ["-b:v", f"{settings['video_kbps']}k"]
-    args += ["-c:v", name, *e["extra"], *(e["anime"] if anime else []), *rate]
+    if (grain := settings.get("grain")) and not e["grain"]:
+        raise ValueError(f"{name} can't recreate film grain")
+    args += ["-c:v", name, *e["extra"], *(e["anime"] if anime else []), *(x.format(grain) for x in e["grain"] if grain), *rate]
     preset = settings.get("preset") or e["pdef"]
     if e["presets"]:
         if preset not in e["presets"]:

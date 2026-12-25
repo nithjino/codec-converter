@@ -126,12 +126,14 @@ def parse_langs(langs: str) -> list[str]:
 
 def settings_from(encoder: str, quality: int | None, preset: str | None, audio: str = "copy", kbps: int = 128,
                   max_height: int | None = None, anime: bool = False, langs: str = "", crop: bool = False,
-                  tonemap: bool = False, container: str = "mkv", add_stereo: bool = False):
+                  tonemap: bool = False, container: str = "mkv", add_stereo: bool = False, grain: int = 0):
     if encoder not in available:
         raise HTTPException(400, f"encoder {encoder!r} not available")
     e = ff.ENCODERS[encoder]
     if audio not in ("copy", *ff.AUDIO_CODECS):
         raise HTTPException(400, "bad audio mode")
+    if grain and not (e["grain"] and 0 < grain <= 50):
+        raise HTTPException(400, f"{encoder} can't recreate film grain at {grain}")
     if max_height not in (None, *ff.MAX_HEIGHTS):
         raise HTTPException(400, "bad max_height")
     return {"encoder": encoder, "quality": e["qdef"] if quality is None else quality,
@@ -139,6 +141,7 @@ def settings_from(encoder: str, quality: int | None, preset: str | None, audio: 
             "audio": {"mode": audio, "kbps": kbps, "langs": parse_langs(langs),
                       **({"add_stereo": True} if add_stereo else {})},
             "anime": anime, "crop": crop, **({"tonemap": True} if tonemap else {}),  # only when set: old cache keys stay
+            **({"grain": grain} if grain else {}),
             **({"container": "mp4"} if container == "mp4" else {})}
 
 

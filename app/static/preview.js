@@ -156,6 +156,7 @@ function showRecommended(r) {
     if (rec.preset) $("preset").value = rec.preset;
     $("max-height").value = rec.max_height || "";
     $("content").value = "auto"; // the recommendation used the detected content
+    $("grain").value = "0";
     $("audio").value = rec.audio;
     if (rec.kbps) $("kbps").value = rec.kbps;
     onSettingsChange();
@@ -269,7 +270,7 @@ function showEncoded() {
     $("warning").hidden = true;
     return loadImg($("enc"), $("orig").dataset.want);
   }
-  $("enc-label").textContent = `${e.codec} q${s.quality}${e.presets.length ? " · " + s.preset : ""}${s.max_height ? ` · ${s.max_height}p` : ""}${s.anime ? " · animation" : ""}${!s.crop ? "" : state.info.crop ? ` · cropped to ${state.info.crop[0]}×${state.info.crop[1]}` : " · no black bars"}`;
+  $("enc-label").textContent = `${e.codec} q${s.quality}${e.presets.length ? " · " + s.preset : ""}${s.max_height ? ` · ${s.max_height}p` : ""}${s.anime ? " · animation" : ""}${s.grain ? ` · grain ${s.grain}` : ""}${!s.crop ? "" : state.info.crop ? ` · cropped to ${state.info.crop[0]}×${state.info.crop[1]}` : " · no black bars"}`;
   const eight = state.info.ten_bit && !e.ten_bit && !s.tonemap;
   const warn = [
     eight && (state.info.hdr ? `This source is HDR; ${s.encoder} only does 8-bit, so HDR can't be kept and the encode will fail its check. Choose HEVC or AV1${has("tonemap") ? ", or tonemap it to SDR" : ""}.`

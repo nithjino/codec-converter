@@ -76,8 +76,8 @@ async function pollScore() {
 // Auto quality: the slider follows what a queued job would pick for the open file, so the preview,
 // size estimate and VMAF line all show what the queue will actually do.
 const autoParams = () => {
-  const { encoder, preset, max_height, anime } = settings();
-  return { path: state.file, encoder, preset, anime, target: vmafTarget(), ...ruleParams(), ...tonemapParam(), ...(max_height ? { max_height } : {}), ...cropParam() };
+  const { encoder, preset, max_height, anime, grain } = settings();
+  return { path: state.file, encoder, preset, anime, target: vmafTarget(), ...ruleParams(), ...tonemapParam(), ...(max_height ? { max_height } : {}), ...(grain ? { grain } : {}), ...cropParam() };
 };
 // While it measures (state.autoBusy) the size and VMAF wait: at the slider's old quality they'd only slow it down.
 function autoDone(status) {

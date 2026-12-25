@@ -2,7 +2,7 @@
 import subprocess
 
 import pytest
-from helpers import HDR_INFO, MULTI
+from helpers import HDR_INFO, MULTI, ffmpeg
 
 from app import ffmpeg as ff
 
@@ -149,3 +149,23 @@ def test_vmaf_tonemaps_hdr(clip, tmp_path):
     size = (info["width"], info["height"])
     mapped, raw = ff.quality.vmaf(hdr, info, 1.0, 4.0, enc, size), ff.quality.vmaf(hdr, {**info, "hdr": False}, 1.0, 4.0, enc, size)
     assert 0 < mapped < 100 and abs(mapped - raw) > 0.5  # scored after tone mapping, not on raw PQ pixels
+
+
+def test_film_grain_is_scored_without_its_grain(tmp_path, monkeypatch):
+    if "libsvtav1" not in ff.detect_encoders():
+        pytest.skip("no SVT-AV1")
+    monkeypatch.setattr(ff.quality, "TUNE_CLIPS", 1)
+    src = tmp_path / "grainy.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2", "-vf", "noise=alls=10:allf=t", "-c:v", "libx264",
+           "-preset", "ultrafast", "-crf", "8", str(src))
+    info = ff.probe(src)
+    base = {"encoder": "libsvtav1", "quality": 34, "preset": "10", "max_height": None, "grain": 40}
+    r = ff.score(src, info, base, tmp_path / "c")
+    clip = tmp_path / "clip.mkv"
+    ff.stills._encode_clip(src, info, 0.0, 2.0, base, clip, "clip")
+    plain = ff.quality.vmaf(src, info, 0.0, 2.0, clip, (640, 360))
+    assert r["vmaf"] > plain + 1, (r, plain)  # the grain itself costs it nothing
+    small = ff.score(src, info, {**base, "max_height": 240}, tmp_path / "c")
+    assert small["vmaf"] < r["vmaf"] - 2  # a smaller picture still does
+    assert ff.settings_key(base) != ff.settings_key({**base, "grain": 8}) != ff.settings_key({**base, "grain": None})
+    assert not list((tmp_path / "c").rglob("*.mkv"))

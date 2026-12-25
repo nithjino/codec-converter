@@ -50,6 +50,8 @@ function showThorough() {
 const cropOn = () => has("crop") && $("crop").checked;
 const cropParam = () => (cropOn() ? { crop: true } : {});
 
+const canGrain = () => has("grain") && !!state.encoders[$("encoder").value]?.grain?.length;
+
 // nothing to sample or score then
 const copying = () => $("encoder").value === "copy";
 
@@ -65,6 +67,7 @@ function settings() {
   };
   if ($("max-height").value) s.max_height = $("max-height").value; // omitted = keep source size
   if (cropOn()) s.crop = true;
+  if (canGrain() && $("grain").value !== "0") s.grain = Number($("grain").value);
   if (tonemapOn()) s.tonemap = true;
   if (has("mp4")) s.container = $("container").value;
   if (has("add_stereo") && $("add-stereo").checked) s.add_stereo = true;
@@ -125,6 +128,7 @@ function onEncoderChange() {
   const presetName = (p) => [p, e.preset_labels[p], p === e.pdef && "default"].filter(Boolean).join(" · ");
   $("preset").replaceChildren(...e.presets.map((p) => el("option", { value: p, textContent: presetName(p), selected: p === e.pdef })));
   $("preset-wrap").hidden = !e.presets.length;
+  $("grain-row").hidden = !canGrain();
   document.querySelector(".quality").hidden = document.querySelector(".target").hidden = copying();
   for (const id of ["max-height", "content", "motion"]) $(id).disabled = copying();
   onSettingsChange();
@@ -133,6 +137,7 @@ function onEncoderChange() {
 
 let debounce;
 function onSettingsChange() {
+  $("grain-hint").hidden = $("grain").value === "0";
   $("quality-val").value = $("quality").value;
   const { value, min, max } = $("quality");
   $("quality").style.setProperty("--fill", `${100 * (value - min) / (max - min || 1)}%`);
@@ -214,7 +219,7 @@ const BUILT_IN = {
     encoders: ["copy"], audio: "copy", container: "mp4" },
 };
 const SAVED = "preset:"; // kept with the other settings, one each; a deleted one is empty
-const PRESET_FIELDS = ["encoder", "quality", "preset", "max-height", "audio", "kbps", "container", "vmaf-target"];
+const PRESET_FIELDS = ["encoder", "quality", "preset", "max-height", "audio", "kbps", "container", "vmaf-target", "grain"];
 const savedPresets = () => Object.keys(store).filter((k) => k.startsWith(SAVED) && store[k]).map((k) => k.slice(SAVED.length)).sort();
 const encoderFor = (p) => p.encoders.find((e) => state.encoders[e]);
 const presetSdr = () => has("tonemap") && !!BUILT_IN[$("goal").value]?.sdr; // for folders too, whose HDR isn't known yet
@@ -234,6 +239,7 @@ function setControls(values) {
   $("encoder").value = values.encoder;
   $("max-height").value = values["max-height"] ?? "";
   $("auto-quality").checked = values.auto ?? false;
+  $("grain").value = values.grain ?? "0";
   if (values["vmaf-target"]) $("vmaf-target").value = values["vmaf-target"];
   if (values.sdr != null && state.info?.hdr) { $("hdr-choice").value = values.sdr ? "sdr" : "keep"; onHdrChange(); }
   onEncoderChange();

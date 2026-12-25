@@ -3,7 +3,7 @@
 closeOnBackdrop($("prefs")); // settings save as they change, so closing loses nothing
 
 $("encoder").addEventListener("change", onEncoderChange);
-for (const id of ["quality", "preset", "audio", "kbps", "max-height", "content"]) $(id).addEventListener("input", onSettingsChange);
+for (const id of ["quality", "preset", "audio", "kbps", "max-height", "content", "grain"]) $(id).addEventListener("input", onSettingsChange);
 $("settings").addEventListener("submit", (e) => e.preventDefault()); // Enter in the target box would reload the page
 let targetDebounce;
 $("vmaf-target").addEventListener("input", () => {
@@ -12,7 +12,7 @@ $("vmaf-target").addEventListener("input", () => {
   clearTimeout(targetDebounce);
   targetDebounce = setTimeout(() => { if (state.info) { autoPick(); showRecommendation(); pollScore(); } }, 500);
 });
-for (const id of ["preset", "max-height", "content"]) $(id).addEventListener("input", autoPick);
+for (const id of ["preset", "max-height", "content", "grain"]) $(id).addEventListener("input", autoPick);
 $("container").value = store.container === "mp4" ? "mp4" : "mkv";
 $("container").addEventListener("input", () => { store.container = $("container").value; onSettingsChange(); });
 

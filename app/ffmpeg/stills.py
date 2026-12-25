@@ -61,6 +61,8 @@ def settings_key(settings, info=None):
         v["crop"] = settings["crop"]
     if settings.get("tonemap"):  # which tonemapper: another one is another picture
         v["tonemap"] = (options.TONEMAP or {}).get("name")
+    if settings.get("grain"):
+        v["grain"] = settings["grain"]
     if info and info.get("interlaced"):  # never reuse what was measured with the comb lines left in
         v["deint"] = DEINT
     if info and info.get("clip"):  # a trim is measured on its own stretch of the file

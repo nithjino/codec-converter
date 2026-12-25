@@ -163,6 +163,10 @@
         <label class="option" title="Anime and other animation band in flat colour, so they're encoded in 10-bit (x265 and x264 also get animation tuning). Auto decides from the folder or file name, or with the local model if it's on in Settings, per file when you queue a folder.">Content
           <select id="content"><option value="auto">Auto</option><option value="anime">Animation</option><option value="live">Live Action</option></select>
         </label>
+        <label class="option" id="grain-row" hidden title="Grain costs a lot of space to keep as it is. AV1 can take it out, compress the clean picture, and tell the player to draw grain like it.">Film grain
+          <select id="grain"><option value="0">Keep as it is</option><option value="8">Recreate, light</option><option value="15">Recreate, medium</option><option value="30">Recreate, heavy</option></select>
+          <small id="grain-hint" hidden>Use it only on grainy films: on a clean picture it softens fine detail. VMAF is measured without the grain and can't see that, so compare both sides.</small>
+        </label>
         <label class="option" id="hdr-choice-row" hidden title="This video is HDR. SDR players show HDR too dark or washed out; tonemapping makes a version that looks right on them, but the HDR is gone from the encode.">HDR
           <select id="hdr-choice"><option value="keep">Keep HDR</option><option value="sdr">Tonemap to SDR</option></select>
           <small id="hdr-choice-hint"></small>

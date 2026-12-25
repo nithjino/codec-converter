@@ -20,10 +20,10 @@ _SVT_LABELS = {str(p): _SVT_BANDS[p // 2] for p in range(14)}  # SVT-AV1 presets
 
 
 def _enc(codec, kind, qflag, qmin, qmax, qdef, presets=None, pdef=None, ten_bit=True, better="lower", extra=(),
-         pad_to=None, preset_labels=None, anime=()):
+         pad_to=None, preset_labels=None, anime=(), grain=()):
     return {"codec": codec, "kind": kind, "qflag": qflag, "qmin": qmin, "qmax": qmax, "qdef": qdef,
             "presets": presets or [], "pdef": pdef, "ten_bit": ten_bit, "better": better, "extra": list(extra),
-            "pad_to": pad_to, "preset_labels": preset_labels or {}, "anime": list(anime)}
+            "pad_to": pad_to, "preset_labels": preset_labels or {}, "anime": list(anime), "grain": list(grain)}
 
 
 # Candidate encoders. Only those that pass a real test encode are offered (see detect_encoders).
@@ -47,7 +47,9 @@ ENCODERS = {
     "libx265": _enc("HEVC", "cpu", "-crf", 0, 51, 24, _X26X_PRESETS, "medium",
                     anime=["-x265-params", "aq-mode=3:aq-strength=0.8:bframes=8:ref=6:psy-rd=1:psy-rdoq=1"]),
     "libsvtav1": _enc("AV1", "cpu", "-crf", 0, 63, 32, [str(i) for i in range(13, -1, -1)], "6",
-                     preset_labels=_SVT_LABELS),
+                     preset_labels=_SVT_LABELS,
+                     # the grain is taken out before compressing, and players put grain like it back
+                     grain=["-svtav1-params", "film-grain={}:film-grain-denoise=1"]),
     "libx264": _enc("H.264", "cpu", "-crf", 0, 51, 21, _X26X_PRESETS, "medium", anime=["-tune", "animation"]),
     # not an encoder: the video goes over bit for bit, to change only the container, the audio or the tracks
     "copy": _enc("Unchanged", "copy", "", 0, 0, 0),

@@ -185,3 +185,12 @@ def test_extra_stereo_only_where_a_language_has_none():
     assert pick((8, "eng", None), (2, "eng", None)) is None
     assert pick((6, "eng", None), (2, "eng", "Director's Commentary"), (2, "ger", None)) == 1
     assert pick((6, "ger", None), (6, "eng", None), langs=["eng"]) == 2
+
+
+def test_film_grain_only_where_an_encoder_can():
+    info = {**HDR_INFO, "hdr": False}
+    args = ff.video_args({"encoder": "libsvtav1", "quality": 30, "grain": 15}, info)
+    assert args[args.index("-svtav1-params") + 1] == "film-grain=15:film-grain-denoise=1"
+    assert "-svtav1-params" not in ff.video_args({"encoder": "libsvtav1", "quality": 30}, info)
+    with pytest.raises(ValueError, match="film grain"):
+        ff.video_args({"encoder": "libx265", "quality": 30, "grain": 15}, info)

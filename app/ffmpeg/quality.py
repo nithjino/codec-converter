@@ -40,6 +40,31 @@ class Cancelled(Exception):
     pass
 
 
+# Recreated grain never matches the source's own, pixel by pixel, so with it VMAF drops by up to 6 points at the same
+# compression, and Auto would fight it with more bytes. So such an encode is scored without its grain, against a clip
+# that lost the same grain and next to nothing else: the score is then the compression's alone, within half a point at
+# every grain level (measured on clips with known noise). Detail lost with the grain doesn't show in it.
+_GRAIN_REF = {"quality": 4, "preset": "10"}  # a slower preset gives the same score
+_NO_GRAIN = ["-c:v", "libdav1d", "-export_side_data", "film_grain"]  # the grain is reported, not drawn
+
+
+def _grain_vmaf(ref, info, clip, out_size, tonemap):
+    """VMAF of an encoded clip against ref, a near-lossless encode of the same frames, both without their grain."""
+    w, h = out_size
+    norm = f"{_tonemap(info) + ',' if info['hdr'] and not tonemap else ''}settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", *_NO_GRAIN, "-i", str(clip), *_NO_GRAIN, "-i", str(ref),
+             "-lavfi", (f"[0:v]scale={w}:{h}:flags=bicubic,{norm}[d];[1:v]{norm}[r];"
+                       f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
+    return _vmaf_score(r)
+
+
+def _vmaf_score(r):
+    for line in reversed(r.stderr.splitlines()):
+        if "VMAF score:" in line:
+            return float(line.rsplit(":", 1)[1])
+    raise RuntimeError(f"VMAF failed: {r.stderr.strip()[-300:]}")
+
+
 def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     """VMAF of an encoded clip against the same seconds of the source. Both sides are decoded with the
     same accurate seek (a stream-copied reference starts on a different frame and ruins the score).
@@ -66,10 +91,7 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
                         f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{cut}{ref_norm}[r];"
                         f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
-    for line in reversed(r.stderr.splitlines()):
-        if "VMAF score:" in line:
-            return float(line.rsplit(":", 1)[1])
-    raise RuntimeError(f"VMAF failed: {r.stderr.strip()[-300:]}")
+    return _vmaf_score(r)
 
 
 def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lambda n: None, can_pass=None, first=None):
@@ -100,17 +122,25 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
             if not keep_going():
                 raise Cancelled
             on_step(step)
-            mkv = d / f"vmaf_{start:.3f}.mkv"
+            mkv, ref = d / f"vmaf_{start:.3f}.mkv", d / f"vmaf_ref_{start:.3f}.mkv"
             # kept per clip: a cancelled run carries on from it, so two pages cancelling each other both get done
             clip = d / f"vmaf{SCORES}_{start:.3f}.json"
             if not _intact(clip):
                 try:
                     _encode_clip(src, info, start, secs, settings, mkv, "VMAF encode")
                     nbytes = mkv.stat().st_size
-                    vm = vmaf(src, info, start, secs, mkv, size, crop_of(settings), tonemaps(settings, info))
+                    if settings.get("grain"):
+                        # at full size, so a smaller picture still costs points
+                        whole = {**settings, **_GRAIN_REF, "max_height": None}
+                        # shortcut: made again for every quality tried; keep it per search if measuring gets too slow
+                        _encode_clip(src, info, start, secs, whole, ref, "film grain reference")
+                        vm = _grain_vmaf(ref, info, mkv, out_size(whole, info), tonemaps(settings, info))
+                    else:
+                        vm = vmaf(src, info, start, secs, mkv, size, crop_of(settings), tonemaps(settings, info))
                     clip.write_text(json.dumps([nbytes, vm]))
                 finally:
                     mkv.unlink(missing_ok=True)
+                    ref.unlink(missing_ok=True)
             nbytes, vm = json.loads(clip.read_text())
             sizes.append(nbytes)
             scores.append(vm)
@@ -168,7 +198,8 @@ def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: Tr
     encoder = base["encoder"]
     e = ENCODERS[encoder]
     base = {"encoder": encoder, "preset": base.get("preset") or e["pdef"], "max_height": base.get("max_height"),
-            "anime": base.get("anime"), "crop": base.get("crop"), "tonemap": base.get("tonemap")}
+            "anime": base.get("anime"), "crop": base.get("crop"), "tonemap": base.get("tonemap"),
+            "grain": base.get("grain")}
     # the default keeps the cache names from before rules
     rule_tag = "" if rule == "both" else f"_{rule}{gap:g}" if rule == "average" and gap is not None else f"_{rule}"
     out = cache / f"tune{SCORES}_{settings_key({**base, 'quality': None}, info)}_{target:g}{rule_tag}.json"
