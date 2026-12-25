@@ -141,7 +141,7 @@ function closeOnBackdrop(d) {
 // take over an open question, whose OK would then answer both.
 let asking = Promise.resolve();
 const ask = (question) => (asking = asking.then(() => showAsk(question)));
-function showAsk({ title, text = "", rows = [], warn = "", ok = "OK", choices = [], cancel = true }) {
+function showAsk({ title, text = "", rows = [], warn = "", ok = "OK", choices = [], cancel = true, rules }) {
   const d = $("confirm");
   $("confirm-title").textContent = title;
   $("confirm-text").textContent = text;
@@ -153,6 +153,10 @@ function showAsk({ title, text = "", rows = [], warn = "", ok = "OK", choices = 
   $("confirm-ok").textContent = ok;
   $("confirm-choices").replaceChildren(...choices.map(([value, label]) => el("button", { value, textContent: label })));
   $("confirm-cancel").hidden = !cancel;
+  $("confirm-rules").hidden = !rules;
+  $("rule-codec").value = rules?.codec ?? "any";
+  $("rule-gb").value = rules?.min_gb || "";
+  $("rule-days").value = rules?.min_days || "";
   d.returnValue = "";
   d.showModal();
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "cancel" ? "" : d.returnValue), { once: true }));

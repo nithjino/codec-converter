@@ -53,21 +53,23 @@ async function queue(paths, label, folder = false) {
     .filter(Boolean).join("\n"),
     // an older server ignores watch_only and would queue the whole folder: offered only when it says it has it
     text: watchable ? `Queue + watch also queues videos that appear in this folder later, with these same settings and file handling.${has("watch_only") ? " Watch only leaves the videos here now alone and queues just the new ones." : ""} It checks every ${plural(state.watchMinutes, "minute")}; stop it under Watched.` : "",
-    choices: watchable ? [...(has("watch_only") ? [["watch_only", "Watch only"]] : []), ["watch", "Queue + watch"]] : [] });
+    choices: watchable ? [...(has("watch_only") ? [["watch_only", "Watch only"]] : []), ["watch", "Queue + watch"]] : [],
+    rules: watchable && has("watch_rules") ? {} : undefined });
   if (!choice) return;
   const watch = choice === "watch" || choice === "watch_only";
+  const rules = rulesNow();
   try {
     const r = await (await api(watch ? "/api/watches" : "/api/jobs", post({ paths, ...s, quality: auto ? null : Number(s.quality), kbps: Number(s.kbps),
         max_height: s.max_height ? Number(s.max_height) : null, auto_target: auto ? vmafTarget() : null, vmaf_rule: rp.rule, vmaf_gap: rp.gap ?? null,
         anime: $("content").value === "auto" ? null : $("content").value === "anime", // null: detected per file
         output: output || null, delete_original: del, delete_bad_output: delBad, thorough_check: thorough, trash, rename, linked,
         tonemap: tm, delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
-        ...(choice === "watch_only" && { watch_only: true }) }))).json();
+        ...(watch && has("watch_rules") && { rules }), ...(choice === "watch_only" && { watch_only: true }) }))).json();
     const bad = r.bad_names ?? []; // an older backend sends none
     if (bad.length) await ask({ title: `Skipped ${plural(bad.length, "file")}`, cancel: false,
       text: `${bad.length > 1 ? "These names aren't" : "This name isn't"} UTF-8, so the queue can't take ${bad.length > 1 ? "them" : "it"}. Rename ${bad.length > 1 ? "them" : "it"}, then queue again: ${bad.slice(0, 10).join(", ")}${bad.length > 10 ? ", …" : ""}` });
     const encoded = r.already_encoded ? `${plural(r.already_encoded, "file")} already encoded` : "";
-    if (watch) { toast(`Watching ${label} for new videos${r.added.length ? `; queued ${plural(r.added.length, "file")}` : ""}`); refreshWatches(); }
+    if (watch) { toast(`Watching ${label} for new videos${rulesNote(rules) && choice === "watch" ? "; videos here that match are queued in a moment" : ""}${r.added.length ? `; queued ${plural(r.added.length, "file")}` : ""}`); refreshWatches(); }
     if (watch && r.added.length) setQueueOpen(true);
     else if (watch) { /* nothing to queue yet is normal for a watch */ }
     else if (!r.added.length) ask({ title: "Nothing new to queue", text: encoded ? `All of them are already encoded or in the queue (${encoded}).` : "No videos here, or they're already in the queue.", cancel: false });

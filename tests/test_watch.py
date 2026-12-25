@@ -117,3 +117,40 @@ def test_watch_only_and_stopping_a_watch(clip, tmp_path, monkeypatch):
         assert [j["src"] for j in main.queue.jobs] == ["Show/S01/ep2.mkv"]
         assert c.post("/api/watches/999", json={"paused": True}).status_code == 404
         assert c.delete(f"/api/watches/{w['id']}").json() == {"ok": True} and not c.get("/api/watches").json()
+
+
+def test_watch_rules_pick_what_is_queued(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    s01 = root / "Show" / "S01"
+    (s01 / "ep1.mkv").unlink()
+    day = 86400
+    codecs = {"h264": "h264", "mpeg2": "mpeg2video", "hevc": "hevc", "young": "h264", "small": "h264"}
+    monkeypatch.setattr(ff, "quick_info", lambda f: {"codec": codecs[f.stem], "tagged": False, "remuxed": False})
+    for name in codecs:
+        with open(s01 / f"{name}.mkv", "wb") as f:
+            f.truncate(1_000_000 if name == "small" else 3_000_000)  # sparse; each its own time, for its own file key
+        t = time.time() - (2 if name == "young" else 40 + len(name)) * day
+        os.utime(s01 / f"{name}.mkv", (t, t))
+    main = fresh_main()
+    names = lambda: sorted(os.path.basename(j["src"])[:-4] for j in main.queue.jobs)
+    job = {"paths": ["Show"], "encoder": "libx264", "quality": 30}
+    with signed_in(main) as c:
+        c.post("/api/queue", json={"paused": True})
+        for bad in ({"codec": "vp6"}, {"min_gb": -1}, {"min_days": "nan"}):
+            assert c.post("/api/watches", json={**job, "rules": bad}).status_code == 422
+        r = c.post("/api/watches", json={**job, "rules": {"codec": "h264", "min_gb": 0.002, "min_days": 30}}).json()
+        assert r["added"] == [] and r["watch"]["rules"]["codec"] == "h264" and "rules" not in r["watch"]["request"]
+        poll(names, lambda n: n == ["h264"])  # picked in the background: the rest are too new, too small or another codec
+        main.watch._watch_pass()
+        assert names() == ["h264"]
+        url = f"/api/watches/{r['watch']['id']}"
+        assert c.post(url, json={"rules": {"codec": "older", "min_gb": 0.002, "min_days": 30}}).json()["paused"] is False
+        poll(names, lambda n: n == ["h264", "mpeg2"])
+        assert c.post(url, json={"paused": True}).json()["rules"]["codec"] == "older"  # stopping it keeps the rules
+        c.post(url, json={"paused": False})
+        t = time.time() - 31 * day
+        os.utime(s01 / "young.mkv", (t, t))  # time passes
+        main.watch._watch_pass()
+        assert names() == ["h264", "mpeg2", "young"]
+        c.post(url, json={"rules": {}})
+        poll(names, lambda n: n == sorted(codecs))

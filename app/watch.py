@@ -2,7 +2,9 @@
 
 A watch queues new videos that appear in a folder, with the queue settings in force when it was made.
 Files there at the start are queued right away (like the + button), unless it's watch-only, and remembered as seen;
-later passes queue only files not seen before, by ff.file_key, so a replaced file counts as new."""
+later passes queue only files not seen before, by ff.file_key, so a replaced file counts as new.
+With rules, only files that match them are queued. The others aren't remembered: one can match later, once it's old
+enough or the rules change."""
 import json
 import os
 import re
@@ -10,9 +12,10 @@ import subprocess
 import threading
 import time
 from contextlib import suppress
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import ffmpeg as ff
 from . import queue
@@ -26,29 +29,51 @@ WATCH_MINUTES = float(os.environ.get("WATCH_MINUTES") or 30)
 SETTLE_SECONDS = 600  # a file changed more recently may still be downloading or copying: it waits for a later pass
 
 
+MODERN = ("hevc", "av1", "vp9", "vvc")  # what the "older" rule leaves alone
+
+
+class Rules(BaseModel):
+    codec: Literal["any", "h264", "older"] = "any"
+    min_gb: float = Field(default=0, ge=0, allow_inf_nan=False)
+    min_days: float = Field(default=0, ge=0, allow_inf_nan=False)  # since the file last changed
+
+
+class WatchRequest(JobRequest):
+    rules: Rules = Rules()
+
+
+def _codec_ok(rules: Rules, codec) -> bool:
+    return rules.codec == "any" or (codec == "h264" if rules.codec == "h264" else codec not in MODERN)
+
+
 def _watch_summary(w):
     return {k: v for k, v in w.items() if k != "seen"}
 
 
 @router.post("/api/watches")
-def add_watch(req: JobRequest):
-    """Queue a folder now, unless watch_only, and watch it for new videos."""
+def add_watch(req: WatchRequest):
+    """Queue a folder now, unless watch_only, and watch it for new videos. With rules, a pass in the background picks
+    what to queue now: it has to probe the files first."""
     if len(req.paths) != 1 or not (d := safe_path(req.paths[0])).is_dir():
         raise HTTPException(400, "a watch needs exactly one folder")
     p = rel(d)
     if any(w["path"] == p for w in watches):
         raise HTTPException(409, f"{p} is already watched")
+    pick = not req.watch_only and req.rules != Rules()
     seen = []
-    for f in _videos_under(d):
+    for f in [] if pick else _videos_under(d):
         with suppress(OSError):  # vanished: nothing to remember
             seen.append(ff.file_key(f))
-    # validates the settings too, with no paths for watch_only: a bad request saves no watch
-    r = add_jobs(req.model_copy(update={"paths": []}) if req.watch_only else req)
+    # validates the settings too, even with no paths: a bad request saves no watch
+    r = add_jobs(req.model_copy(update={"paths": []}) if req.watch_only or pick else req)
     with _jobs_cv:
-        w = {"id": next(queue._watch_ids), "path": p, "request": req.model_dump(exclude={"paths", "watch_only"}), "seen": seen,
+        w = {"id": next(queue._watch_ids), "path": p, "request": req.model_dump(exclude={"paths", "watch_only", "rules"}),
+             "rules": req.rules.model_dump(), "seen": seen,
              "created": time.time(), "last_check": None, "added": 0, "error": None, "paused": False}
         watches.append(w)
     _save_jobs()
+    if pick:
+        threading.Thread(target=_watch_pass, daemon=True).start()
     return {**r, "watch": _watch_summary(w)}
 
 
@@ -64,16 +89,22 @@ def _watch(watch_id):
 
 
 class WatchState(BaseModel):
-    paused: bool
+    paused: bool | None = None
+    rules: Rules | None = None
 
 
 @router.post("/api/watches/{watch_id}")
 def set_watch(watch_id: int, req: WatchState):
-    """Stop or start a watch. Started again, it queues what arrived while it was stopped."""
+    """Stop or start a watch, or change its rules. Started again, it queues what arrived while it was stopped."""
     with _jobs_cv:
         w = _watch(watch_id)
-        w["paused"] = req.paused
+        if req.paused is not None:
+            w["paused"] = req.paused
+        if req.rules is not None:
+            w["rules"] = req.rules.model_dump()
     _save_jobs()
+    if req.rules is not None:
+        threading.Thread(target=_watch_pass, daemon=True).start()
     return _watch_summary(w)
 
 
@@ -115,10 +146,15 @@ def _check_watches(now, ready: set[str]):
         try:
             d = safe_path(w["path"])  # 404 while its drive isn't mounted
             seen, fresh, ours = set(w["seen"]), [], []
+            rules = Rules(**w.get("rules", {}))  # watches saved before rules existed have none
             for f in _videos_under(d):
                 try:
                     key = ff.file_key(f)
-                    if key in seen or (f.name not in ready and now - f.stat().st_mtime < SETTLE_SECONDS):
+                    st = f.stat()
+                    age = now - st.st_mtime
+                    if key in seen or (f.name not in ready and age < SETTLE_SECONDS):
+                        continue
+                    if st.st_size < rules.min_gb * 1024**3 or age < rules.min_days * 86400:
                         continue
                     if key not in _scan_cache:  # the savings finder's probe cache: one quick ffprobe per file
                         q = ff.quick_info(f)
@@ -130,7 +166,10 @@ def _check_watches(now, ready: set[str]):
                 q = _scan_cache[key]
                 # a file whose video we only copied can still be encoded, but not copied again and again
                 done = q.get("tagged") or (q.get("remuxed") and w["request"]["encoder"] == "copy")
-                (ours if done else fresh).append((f, key))
+                if done:
+                    ours.append((f, key))
+                elif _codec_ok(rules, q.get("codec")):
+                    fresh.append((f, key))
             r = add_jobs(JobRequest(**w["request"], paths=[rel(f) for f, _ in fresh])) if fresh else {"added": []}
             w.update(seen=[*w["seen"], *(k for _, k in (*fresh, *ours))], added=w["added"] + len(r["added"]),
                      error=None)

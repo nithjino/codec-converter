@@ -395,6 +395,8 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
 #help p { margin-bottom: 16px; color: var(--soft); }
 #confirm-text:not([hidden]) + #confirm-rows { margin-top: 16px; }
 #confirm .warn { white-space: pre-line; margin-top: 16px; padding: 10px 12px; border-radius: 6px; background: #3b2424; color: var(--bad); }
+#confirm-rules:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); align-items: end; gap: 12px; border: 0; padding: 0; margin: 18px 0 0; min-width: 0; }
+#confirm-rules legend { padding: 0; margin-bottom: 8px; color: var(--soft); font-weight: 500; }
 /* Quick convert */
 #quick { width: min(560px, calc(100vw - 28px)); }
 .quick-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }

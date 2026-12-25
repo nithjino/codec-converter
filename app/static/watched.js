@@ -3,6 +3,18 @@
 $("watched-toggle").addEventListener("click", () => setDrawerOpen("watched", !$("watched").classList.contains("open")));
 $("watched-close").addEventListener("click", () => { setDrawerOpen("watched", false); $("watched-toggle").focus(); });
 
+// Enter in a field would press the dialog's first button, Cancel
+$("confirm-rules").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.tagName === "INPUT") e.preventDefault(); });
+const rulesNow = () => ({ codec: $("rule-codec").value, min_gb: Number($("rule-gb").value), min_days: Number($("rule-days").value) });
+const rulesNote = (r) => [{ h264: "H.264", older: "older than HEVC" }[r?.codec], r?.min_gb && `${r.min_gb} GB or more`,
+  r?.min_days && `unchanged for ${plural(r.min_days, "day")}`].filter(Boolean).join(", ");
+
+async function editRules(w) {
+  if (!(await ask({ title: `Rules for ${w.path}`, ok: "Save", rules: w.rules ?? {},
+    text: "Videos already queued stay in the queue. The folder is checked again when you save." }))) return;
+  act("Couldn't change the rules", refreshWatches, `/api/watches/${w.id}`, post({ rules: rulesNow() }));
+}
+
 async function refreshWatches() {
   $("watched-toggle").hidden = !has("watch");
   if (!has("watch")) return;
@@ -20,7 +32,8 @@ async function refreshWatches() {
       return el("li", { className: w.paused ? "held" : "" },
         el("div", { className: "name", textContent: w.path, title: w.path }),
         el("div", { className: "meta" },
-          el("span", { textContent: `${w.paused ? "Stopped · " : ""}${r.encoder} ${q}${files ? ` · ${files}` : ""} · ${checked} · ${plural(w.added, "file")} queued since` }),
+          el("span", { textContent: `${w.paused ? "Stopped · " : ""}${r.encoder} ${q}${files ? ` · ${files}` : ""}${rulesNote(w.rules) ? ` · only ${rulesNote(w.rules)}` : ""} · ${checked} · ${plural(w.added, "file")} queued since` }),
+          has("watch_rules") ? el("button", { type: "button", textContent: "Rules", title: `Choose which videos in ${w.path} are queued`, onclick: () => editRules(w) }) : "",
           ...(w.paused ? [
             el("button", { type: "button", textContent: "Start", title: `Watch ${w.path} again; videos that arrived while it was stopped are queued at the next check`, onclick: () => setWatchPaused(w, false) }),
             el("button", { type: "button", textContent: "Remove", title: `Remove ${w.path} from watched folders`, onclick: () => removeWatch(w) }),

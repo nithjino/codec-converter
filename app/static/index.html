@@ -468,9 +468,21 @@
       <p id="confirm-title" class="dialog-title"></p>
       <p id="confirm-text"></p>
       <dl id="confirm-rows"></dl>
+      <fieldset id="confirm-rules" hidden>
+        <legend>When watching, queue only videos that match</legend>
+        <label class="field">Video codec
+          <select id="rule-codec">
+            <option value="any">Any</option>
+            <option value="h264">H.264 only</option>
+            <option value="older">Older than HEVC, VP9 and AV1</option>
+          </select>
+        </label>
+        <label class="field">Minimum GB<input id="rule-gb" type="number" min="0" step="any" inputmode="decimal" placeholder="Any size"></label>
+        <label class="field">Days unchanged<input id="rule-days" type="number" min="0" step="any" inputmode="decimal" placeholder="Any age"></label>
+      </fieldset>
       <p id="confirm-warn" class="warn" role="alert" hidden></p>
       <div class="dialog-actions">
-        <button value="cancel" id="confirm-cancel" class="quiet">Cancel</button>
+        <button value="cancel" id="confirm-cancel" class="quiet" formnovalidate>Cancel</button>
         <span id="confirm-choices"></span>
         <button value="ok" id="confirm-ok" class="primary" autofocus>OK</button>
       </div>

@@ -169,6 +169,8 @@ The queue survives restarts. An encode cut off by a restart starts over.
 
 When you queue a folder, the confirmation offers **Queue + watch** and **Watch only**. A watched folder is checked every 30 minutes, or as often as `WATCH_MINUTES` says, and new videos are queued with the same settings. A file must stay unchanged for 10 minutes first, so downloads can finish. **Watched** in the header lists the folders, where you can stop, start or remove each one.
 
+A watch can have rules, so that only some videos are queued: only H.264 or only codecs older than HEVC, only files of at least so many GB, and only files that haven't changed for so many days. Set them in the same confirmation, or later with **Rules** under **Watched**. Videos that don't match are looked at again at every check, so a file is queued once it's old enough. The rules don't apply to the plain **Queue** button.
+
 ## Scripts, phones, Sonarr and Radarr
 
 Set `API_TOKEN` in `.env` to at least 16 characters. `openssl rand -hex 24` makes a good one. Requests can then send it as `Authorization: Bearer <token>`, as `X-Api-Key`, or as the password of basic authentication. It works for `/api/` only.
