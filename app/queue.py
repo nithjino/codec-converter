@@ -20,7 +20,6 @@ from . import ffmpeg as ff
 from . import servers
 from .library import (
     CACHE_ROOT,
-    ENCODE_HOURS,
     HISTORY_FILE,
     JOBS_FILE,
     MAX_PARALLEL,
@@ -34,6 +33,7 @@ from .library import (
     _probe_cache,
     _videos_under,
     available,
+    config,
     detector,
     encoded_path,
     media,
@@ -82,7 +82,7 @@ def in_window(hour: int, spec: str) -> bool:
         return True
     m = re.fullmatch(r"(\d{1,2})\s*-\s*(\d{1,2})", spec)
     if not m or int(m[1]) > 23 or int(m[2]) > 24:
-        raise ValueError(f"ENCODE_HOURS must look like 1-8 or 22-6, not {spec!r}")
+        raise ValueError(f"encode hours must look like 1-8 or 22-6, not {spec!r}")
     start, end = int(m[1]), int(m[2]) % 24
     return start <= hour < end if start < end else hour >= start or hour < end
 
@@ -183,7 +183,7 @@ def get_queue():
     with _jobs_cv:  # counts for the queue badge and Show menu, so the page never needs every job
         counts = {name: sum(map(keep, jobs)) for name, keep in JOB_FILTERS.items()}
         running = next((j["progress"] for j in jobs if j["state"] == "running"), None)
-    return {**queue_state, "hours": ENCODE_HOURS, "in_window": in_window(time.localtime().tm_hour, ENCODE_HOURS),
+    return {**queue_state, "hours": config["encode_hours"], "in_window": in_window(time.localtime().tm_hour, config["encode_hours"]),
             "left": left, "left_jobs": n, "counts": counts, "running_progress": running}
 
 
@@ -278,7 +278,7 @@ class JobRequest(BaseModel):
     delete_original: bool = False  # delete the source once its encode is done and checked
     delete_bad_output: bool = False  # delete the encode if it fails the decode check; False: keep it, flagged
     rename: bool = False  # with delete_original: the encode takes the original's name (as .mkv)
-    trash: bool = False  # with delete_original: move the original to a trash folder for TRASH_DAYS instead
+    trash: bool = False  # with delete_original: move the original to a trash folder for config's trash_days instead
     # with delete_original, when the original has other hardlinks, such as a torrent that's still seeding: point them at
     # the encode, skip the file, or hold the job until they are gone
     linked: Literal["follow", "skip", "wait"] = "follow"

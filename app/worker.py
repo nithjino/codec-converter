@@ -17,12 +17,10 @@ from . import ffmpeg as ff
 from . import servers
 from .library import (
     CACHE_ROOT,
-    ENCODE_HOURS,
     MEDIA_ROOT,
-    NOTIFY_URL,
-    TRASH_DAYS,
     TRASH_DIR,
     _walk,
+    config,
     detect_anime,
     libraries,
     media,
@@ -127,7 +125,7 @@ def _to_trash(job, src: Path, links: list[Path] | None = None):
     links: the names that were hardlinks of src and now belong to the encode, for Restore."""
     root = _drive_root(src)
     to = root / TRASH_DIR / f"{int(time.time())}-{job['id']}" / src.relative_to(root)
-    entry = {"job_id": job["id"], "src": job["src"], "path": rel(to), "until": time.time() + TRASH_DAYS * 86400,
+    entry = {"job_id": job["id"], "src": job["src"], "path": rel(to), "until": time.time() + config["trash_days"] * 86400,
              "links": [rel(p) for p in links or []]}
     with _jobs_cv:
         trash.insert(0, entry)  # first: _trash_entry must find it before one left by a crash just before the move
@@ -323,7 +321,7 @@ def _progress(job, duration, clock=time.monotonic):
 
 
 def _notify_request(url: str, title: str, text: str) -> urllib.request.Request:
-    """The POST for NOTIFY_URL, shaped for the service its URL points at: Discord webhook, Gotify or ntfy."""
+    """The POST for config's notify_url, shaped for the service its URL points at: Discord webhook, Gotify or ntfy."""
     headers = {"User-Agent": "codec-converter"}  # Discord refuses urllib's default agent
     if re.search(r"//(www\.)?discord(app)?\.com/api/webhooks/", url):
         body, headers["Content-Type"] = json.dumps({"content": f"**{title}**\n{text}"}), "application/json"
@@ -337,12 +335,12 @@ def _notify_request(url: str, title: str, text: str) -> urllib.request.Request:
 
 def _notify(title: str, text: str):
     """Send in the background: a slow or dead notification server never holds up the queue."""
-    if not NOTIFY_URL:
+    if not (url := config["notify_url"]):
         return
 
     def send():
         try:
-            urllib.request.urlopen(_notify_request(NOTIFY_URL, title, text), timeout=10).close()
+            urllib.request.urlopen(_notify_request(url, title, text), timeout=10).close()
         except Exception as e:  # noqa: BLE001 - only logged: a notification is never worth stopping for
             print(f"notification failed: {e}", flush=True)
     threading.Thread(target=send, daemon=True).start()
@@ -381,7 +379,7 @@ def _after_job(job):
 
 def _may_start() -> bool:
     return (not queue_state["paused"] and not queue_state["watching"]
-            and in_window(time.localtime().tm_hour, ENCODE_HOURS))
+            and in_window(time.localtime().tm_hour, config["encode_hours"]))
 
 
 STREAM_SECONDS = 20
@@ -414,7 +412,7 @@ def _stream_loop():
 
 def _next_job():
     """The job to start now, or None. A quick convert, which someone is waiting for, takes the next free slot before
-    anything else, also while the queue is paused or outside ENCODE_HOURS. A job waits while another writes its output
+    anything else, also while the queue is paused or outside the encode hours. A job waits while another writes its output
     (Film.mkv and Film.mp4 both make Film-encoded.mkv); the worker that finishes that one picks it next, finds the
     output and skips it."""
     running = [j for j in jobs if j["state"] == "running"]
@@ -428,9 +426,9 @@ def _next_job():
 def _worker():
     while True:
         with _jobs_cv:
-            # outside ENCODE_HOURS nothing wakes the worker when the window opens: check again each minute
+            # outside the encode hours nothing wakes the worker when the window opens: check again each minute
             while not (job := _next_job()):
-                _jobs_cv.wait(timeout=60 if ENCODE_HOURS else None)
+                _jobs_cv.wait(timeout=60 if config["encode_hours"] else None)
             job.update(state="running", error=None)
         _save_jobs()
         dst = media(job["dst"])

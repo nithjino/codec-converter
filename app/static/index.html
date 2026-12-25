@@ -250,6 +250,7 @@
           <button type="button" id="prefs-tab-output" role="tab" aria-controls="prefs-output" aria-selected="true">Output</button>
           <button type="button" id="prefs-tab-video" role="tab" aria-controls="prefs-video" aria-selected="false" tabindex="-1" hidden>Video</button>
           <button type="button" id="prefs-tab-performance" role="tab" aria-controls="prefs-performance" aria-selected="false" tabindex="-1" hidden>Performance</button>
+          <button type="button" id="prefs-tab-schedule" role="tab" aria-controls="prefs-schedule" aria-selected="false" tabindex="-1" hidden>Schedule</button>
           <button type="button" id="prefs-tab-servers" role="tab" aria-controls="prefs-servers" aria-selected="false" tabindex="-1" hidden>Servers</button>
           <button type="button" id="prefs-tab-verification" role="tab" aria-controls="prefs-verification" aria-selected="false" tabindex="-1">Verification</button>
         </div>
@@ -283,6 +284,10 @@
               <span>Keep deleted originals in a trash folder for <span id="trash-days"></span> days
                 <small>A hidden folder on the same drive. Restore one from the queue; its space is freed when the days are up.</small>
               </span>
+            </label>
+            <label class="field" id="trash-days-row" hidden>Days to keep them in the trash
+              <input type="number" id="trash-days-set" min="1" max="365" inputmode="numeric">
+              <small>Counts for originals trashed from now on.</small>
             </label>
             <label class="field" id="linked-row" hidden>If the original has other hardlinks
               <select id="linked">
@@ -364,10 +369,31 @@
             </span>
           </label>
         </div>
+        <div id="prefs-schedule" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-schedule" tabindex="0" hidden>
+          <label class="check">
+            <input type="checkbox" id="hours-on">
+            <span>Only start encodes at certain hours
+              <small>An encode that's running when the hours end still finishes. Quick converts run at any time.</small>
+            </span>
+          </label>
+          <div class="prefs-dependent">
+            <div class="gap-row hours-row">
+              <label>From <select id="hours-from"></select></label>
+              <label>until <select id="hours-to"></select></label>
+            </div>
+          </div>
+          <label class="field">Time zone
+            <select id="timezone"><option value="">The server's own</option></select>
+            <small>The hours go by this clock. It says <span id="clock"></span> now.</small>
+          </label>
+          <label class="field">Minutes between checks of watched folders
+            <input type="number" id="watch-minutes" min="1" max="1440" inputmode="numeric">
+          </label>
+        </div>
         <div id="prefs-servers" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-servers" tabindex="0" hidden>
-          <div class="field">Jellyfin, Plex, Sonarr and Radarr
-            <small>When an encode replaces a file, these are told to look at its folder again. Set them up in .env.</small>
-            <ul id="server-list" role="status"></ul>
+          <div class="field">Media servers
+            <small>When an encode replaces a file, these are told to look at its folder again. Enter the address as this app's server reaches it: localhost usually doesn't work from inside Docker.</small>
+            <div id="server-list"></div>
           </div>
           <label class="check" id="stream-pause-row" hidden>
             <input type="checkbox" id="stream-pause">
@@ -375,6 +401,17 @@
               <small>Asks Jellyfin and Plex every 20 seconds. While something plays, running encodes freeze and no new ones start. They carry on when it stops or is paused. Quick converts still run, and so does an encode you resume yourself.</small>
             </span>
           </label>
+          <h3>Notifications</h3>
+          <div class="field">
+            <label for="notify-url">Send messages to</label>
+            <input type="text" id="notify-url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="notify-hint">
+            <small id="notify-hint">An ntfy topic (https://ntfy.sh/your-topic), a Discord webhook, or a Gotify address ending in /message?token=... You hear when an encode fails, when an original is kept because a check failed, and when the queue is done.</small>
+            <div class="gap-row">
+              <button type="button" id="notify-save">Save and send a test</button>
+              <button type="button" id="notify-off" hidden>Turn off</button>
+            </div>
+            <small id="notify-status" role="status"></small>
+          </div>
         </div>
         <div id="prefs-verification" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-verification" tabindex="0" hidden>
           <label class="check">

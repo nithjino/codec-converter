@@ -19,23 +19,30 @@ HISTORY_FILE = CACHE_ROOT / "history.json"  # what finished encodes saved, by da
 TOTALS_FILE = CACHE_ROOT / "totals.json"  # all-time sizes of finished encodes: dismissing a job keeps them
 QUEUE_FILE = CACHE_ROOT / "queue.json"  # paused or not, so a pause survives a restart
 SCANS_FILE = CACHE_ROOT / "scans.json"  # the savings finder's scan list and per-file probe cache
+SETTINGS_FILE = CACHE_ROOT / "settings.json"  # what was changed of config below; holds keys, so only its owner can read it
 PREFS_FILE = CACHE_ROOT / "prefs.json"  # the page's settings, so they survive rebuilds and follow you across devices
 WATCHES_FILE = CACHE_ROOT / "watches.json"  # watched folders, their queue settings and the files already seen
 TRASH_FILE = CACHE_ROOT / "trash.json"  # originals moved to a trash folder, and when each is purged
-# Opt-in per job: deleted originals wait this long in a hidden folder on their own drive, so they can be restored
-TRASH_DAYS = float(os.environ.get("TRASH_DAYS") or 7)
 TRASH_DIR = ".codec-converter-trash"
-# Hours the queue may start jobs, like "1-8" (01:00-07:59) or "22-6" (past midnight); empty: any time
-ENCODE_HOURS = os.environ.get("ENCODE_HOURS", "").strip()
 # Jobs that run at once until it's changed in Settings. AMD RX 7000 cards have two encode engines: 2 there gives
 # ~1.8x the throughput; a third gains nothing, and CPU encoders gain nothing from more than 1
 PARALLEL_JOBS = int(os.environ.get("PARALLEL_JOBS") or 1)
 MAX_PARALLEL = 4
-# Where to send "queue finished" / "encode failed" messages: an ntfy topic, Discord webhook or Gotify URL; empty: off
-NOTIFY_URL = os.environ.get("NOTIFY_URL", "").strip()
-# Servers told when an encode replaces a file: {name: (address, key)}, for those with an address
-SERVERS = {n: (url, os.environ.get(f"{n.upper()}_KEY", "").strip()) for n in ("Jellyfin", "Plex", "Sonarr", "Radarr")
-           if (url := os.environ.get(f"{n.upper()}_URL", "").strip())}
+SERVER_NAMES = ("Jellyfin", "Plex", "Sonarr", "Radarr")
+# Settings that .env starts and the Settings window changes, while the app runs: read them where they're used. config.py
+# loads and saves them.
+config: dict = {
+    # hours the queue may start jobs, like "1-8" (01:00-07:59) or "22-6" (past midnight); empty: any time
+    "encode_hours": os.environ.get("ENCODE_HOURS", "").strip(),
+    "timezone": "",  # the clock those hours go by, like "Europe/London"; empty: the server's own, which TZ sets
+    # deleted originals wait this long in a hidden folder on their own drive, when a job asks for it
+    "trash_days": float(os.environ.get("TRASH_DAYS") or 7),
+    "watch_minutes": float(os.environ.get("WATCH_MINUTES") or 30),  # between checks of the watched folders
+    # where to send "queue finished" and "encode failed": an ntfy topic, Discord webhook or Gotify URL; empty: off
+    "notify_url": os.environ.get("NOTIFY_URL", "").strip(),
+    # told when an encode replaces a file: {name: [address, key]}, for those with an address
+    "servers": {n: [url, os.environ.get(f"{n.upper()}_KEY", "").strip()] for n in SERVER_NAMES
+                if (url := os.environ.get(f"{n.upper()}_URL", "").strip())}}
 # The opt-in local animation detector's packages and model, set up from Settings; never pruned
 ANIME_MODEL_DIR = CACHE_ROOT / "anime-model"
 APP_USER = os.environ.get("APP_USER", "")

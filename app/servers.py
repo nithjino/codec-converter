@@ -10,16 +10,12 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from fastapi import APIRouter
-
-from .library import SERVERS, libraries, rel
-
-router = APIRouter()
+from .library import SERVER_NAMES, config, libraries, rel
 
 
-def _call(name: str, path: str, body=None):
-    """The server's answer from JSON, or None when it's empty."""
-    url, key = SERVERS[name]
+def _call(name: str, path: str, body=None, at=None):
+    """The server's answer from JSON, or None when it's empty. at: another (address, key) than the saved one."""
+    url, key = at or config["servers"][name]
     auth = {"Jellyfin": {"Authorization": f'MediaBrowser Token="{key}"'}, "Plex": {"X-Plex-Token": key}}
     req = urllib.request.Request(url.rstrip("/") + path, data=None if body is None else json.dumps(body).encode(), headers={
         "Accept": "application/json", "Content-Type": "application/json", **auth.get(name, {"X-Api-Key": key})})
@@ -66,12 +62,12 @@ def _tell(name: str, folders: set[str]):
 def changed(paths: list[Path]):
     """Tell every server to look at these files' folders again. In the background, and only logged when it fails: a
     server that's down never holds up the queue, and finds the change in its own next scan."""
-    if not SERVERS:
+    if not config["servers"]:
         return
     folders = {rel(p.parent) for p in paths}
 
     def send():
-        for name in SERVERS:
+        for name in config["servers"]:
             try:
                 _tell(name, folders)
             except Exception as e:  # noqa: BLE001 - see above
@@ -87,13 +83,13 @@ def _playing(name: str) -> bool:
     return any(s.get("Player", {}).get("state") != "paused" for s in sessions)
 
 
-PLAYERS = [n for n in SERVERS if n in ("Jellyfin", "Plex")]
+PLAYERS = ("Jellyfin", "Plex")
 _down: set[str] = set()  # servers that didn't answer the last time: logged once, not at every check
 
 
 def watching() -> str | None:
     """The name of a server someone is watching on, or None. One that doesn't answer counts as nobody."""
-    for name in PLAYERS:
+    for name in [n for n in PLAYERS if n in config["servers"]]:
         try:
             playing = _playing(name)
         except Exception as e:  # noqa: BLE001 - whatever is wrong with it, the queue must go on
@@ -107,22 +103,42 @@ def watching() -> str | None:
     return None
 
 
-def _status(name: str) -> dict:
+def _why(e: Exception) -> str:
+    """What went wrong, for the page."""
+    if isinstance(e, urllib.error.HTTPError):
+        return "it refused the key" if e.code in (401, 403) else f"it answered {e}"
+    if isinstance(e, ValueError):  # a web page, or another program's answer
+        return "something answers there, but it isn't this server. Check the address and port"
+    e = getattr(e, "reason", e)  # out of urllib's wrapping
+    return f"no answer: {getattr(e, 'strerror', None) or e}"  # "Connection refused", without its number
+
+
+def check(name: str, at=None) -> str | None:
+    """Why the server can't be used, or None. at: as in _call."""
     try:
-        if name in PLAYERS:
-            matched = any(_theirs(lib, root) for _, root in _roots(name) for lib in libraries())
-            return {"name": name, "ok": matched, "error": None if matched else
-                    "connected, but none of its library folders has the name of one of yours, so it can't be told about changes"}
-        _call(name, "/api/v3/system/status")
+        path, kind = {"Jellyfin": ("/Library/VirtualFolders", list), "Plex": ("/library/sections", dict)}.get(
+            name, ("/api/v3/system/status", dict))
+        if not isinstance(_call(name, path, at=at), kind):
+            raise ValueError  # noqa: TRY004 - told apart in _why
     except Exception as e:  # noqa: BLE001 - shown in Settings
-        # "Connection refused", without urllib's wrapping; an HTTP error's reason would lose its number
-        why = e if isinstance(e, urllib.error.HTTPError) else getattr(e, "reason", e)
-        return {"name": name, "ok": False, "error": str(why)}
-    return {"name": name, "ok": True, "error": None}
+        return _why(e)
+    return None
 
 
-@router.get("/api/servers")
-def list_servers():
-    """Each server set up in .env, asked now whether it answers."""
+def _status(name: str) -> dict:
+    if name not in config["servers"]:
+        return {"name": name, "url": "", "ok": False, "error": None}
+    error = check(name)
+    if not error and name in PLAYERS:
+        try:
+            if not any(_theirs(lib, root) for _, root in _roots(name) for lib in libraries()):
+                error = "connected, but none of its library folders has the name of one of yours, so it can't be told about changes"
+        except Exception as e:  # noqa: BLE001 - as in check
+            error = _why(e)
+    return {"name": name, "url": config["servers"][name][0], "ok": not error, "error": error}  # never the key
+
+
+def statuses() -> list[dict]:
+    """Every server, asked now whether it answers when it's set up."""
     with ThreadPoolExecutor(4) as pool:
-        return list(pool.map(_status, SERVERS))
+        return list(pool.map(_status, SERVER_NAMES))

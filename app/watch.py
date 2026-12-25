@@ -6,7 +6,6 @@ later passes queue only files not seen before, by ff.file_key, so a replaced fil
 With rules, only files that match them are queued. The others aren't remembered: one can match later, once it's old
 enough or the rules change."""
 import json
-import os
 import re
 import subprocess
 import threading
@@ -19,13 +18,12 @@ from pydantic import BaseModel, Field
 
 from . import ffmpeg as ff
 from . import queue
-from .library import _videos_under, rel, safe_path
+from .library import _videos_under, config, rel, safe_path
 from .queue import JobRequest, _jobs_cv, _save_jobs, add_jobs, watches
 from .scans import _save_scans, _scan_cache, _scans_cv
 
 router = APIRouter()
 
-WATCH_MINUTES = float(os.environ.get("WATCH_MINUTES") or 30)
 SETTLE_SECONDS = 600  # a file changed more recently may still be downloading or copying: it waits for a later pass
 
 
@@ -218,8 +216,12 @@ async def new_files(request: Request):
 
 
 def _watch_loop():
+    last = time.monotonic()  # a new watch queues its folder itself, so the first pass can wait
     while True:
-        time.sleep(max(60, WATCH_MINUTES * 60))  # a new watch queues its folder itself, so the first pass can wait
+        time.sleep(60)  # short, so a changed interval counts at once
+        if time.monotonic() - last < config["watch_minutes"] * 60:
+            continue
+        last = time.monotonic()
         try:
             _watch_pass()
         except Exception as e:  # noqa: BLE001 - logged; the loop must keep running

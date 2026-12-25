@@ -79,14 +79,37 @@ def test_server_status(fake, tmp_path, monkeypatch):
         assert not s["ok"] and "none of its library folders" in s["error"]
     monkeypatch.setenv("SONARR_KEY", "wrong")
     with signed_in(fresh_main()) as c:
-        assert "401" in c.get("/api/servers").json()[2]["error"]
+        assert "refused the key" in c.get("/api/servers").json()[2]["error"]
     monkeypatch.setenv("SONARR_KEY", "")
     with pytest.raises(RuntimeError, match="SONARR_KEY"), signed_in(fresh_main()):
         pass
 
 
+def test_connecting_from_the_page(fake, tmp_path, monkeypatch):
+    for n in ("PLEX", "SONARR", "RADARR"):
+        monkeypatch.setenv(f"{n}_URL", "")
+    main = empty_app(tmp_path, monkeypatch)
+    sonarr = "/api/servers/Sonarr"
+    with signed_in(main) as c:
+        assert [bool(s["url"]) for s in c.get("/api/servers").json()] == [True, False, False, False]
+        assert "refused the key" in c.post(sonarr, json={"url": fake.url, "key": "wrong"}).json()["detail"]
+        assert c.post(sonarr, json={"url": "ftp://x", "key": "secret"}).status_code == 400
+        assert c.post(sonarr, json={"url": fake.url}).status_code == 400  # no key yet
+        assert "Sonarr" not in main.library.config["servers"]  # nothing that fails is saved
+        assert c.post(sonarr, json={"url": fake.url.removeprefix("http://") + "/", "key": "secret"}).status_code == 200
+        assert c.post(sonarr, json={"url": fake.url}).status_code == 200  # the same address keeps its key
+        r = c.post(sonarr, json={"url": "http://127.0.0.1:1"})  # another one never gets the saved key
+        assert r.status_code == 400 and "address changed" in r.json()["detail"]
+        assert c.delete("/api/servers/Jellyfin").status_code == 200  # also when it came from .env
+        assert "secret" not in c.get("/api/servers").text + c.get("/api/config").text
+    assert main.library.SETTINGS_FILE.stat().st_mode & 0o777 == 0o600
+    main = fresh_main()
+    with signed_in(main):
+        assert main.library.config["servers"] == {"Sonarr": [fake.url, "secret"]}
+
+
 def test_who_is_watching(fake, tmp_path, monkeypatch, capsys):
-    servers = empty_app(tmp_path, monkeypatch).servers
+    servers = empty_app(tmp_path, monkeypatch).worker.servers
     assert servers.watching() is None
     playing = {"NowPlayingItem": {"Name": "Film"}, "PlayState": {"IsPaused": False}}
     fake.answers["/Sessions"] = [{"UserName": "idle"}, playing]

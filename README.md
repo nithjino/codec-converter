@@ -21,7 +21,7 @@ Click **Quick convert** in the header, or drop a video anywhere on the page. Cho
 
 You can trim the video first, except when only changing it to MP4. **Compare first** opens it in the preview.
 
-The video is uploaded to your own server and nowhere else. The upload and its results are deleted after 24 hours without use. An upload needs free disk space of twice its size plus 2 GB. A quick convert goes ahead of everything in the queue. If every encode slot is busy, it takes the next one that frees up. It also runs while the queue is paused and outside `ENCODE_HOURS`, and **Hold all**, **Retry failed** and **Clear** leave it alone. The result has no GPS location in it.
+The video is uploaded to your own server and nowhere else. The upload and its results are deleted after 24 hours without use. An upload needs free disk space of twice its size plus 2 GB. A quick convert goes ahead of everything in the queue. If every encode slot is busy, it takes the next one that frees up. It also runs while the queue is paused and outside the encode hours, and **Hold all**, **Retry failed** and **Clear** leave it alone. The result has no GPS location in it.
 
 ## Presets
 
@@ -147,7 +147,7 @@ The encode is saved to disk before the original is touched. Otherwise the origin
 
 Two more options go with it, both off by default:
 
-- **Keep deleted originals in a trash folder** moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, with its hardlinks, so clearing the queue keeps that job. It is deleted for good after `TRASH_DAYS`, 7 by default.
+- **Keep deleted originals in a trash folder** moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, with its hardlinks, so clearing the queue keeps that job. It is deleted for good after 7 days, or as many as you set below it.
 - **Give the encode the original's name** renames `Movie-encoded.mkv` to `Movie.mkv` (or `Movie.mp4`), so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
 
 ## Queue
@@ -161,7 +161,7 @@ The queue survives restarts. An encode cut off by a restart starts over.
 
 - **Pause all** stops new jobs from starting, except quick converts. **Top** moves a job to the front, and **Hold** skips it until you **Release** it.
 - **Pause** on a running job freezes it, and **Resume** carries on from the same frame.
-- `ENCODE_HOURS` in `.env` starts jobs only in those hours, such as `1-8` or `22-6`, by the container's clock. Set `TZ` for local time.
+- **Only start encodes at certain hours** in Settings, Schedule, keeps the queue to those hours, such as 22:00 to 06:00. Pick your time zone there too: the container's clock is UTC unless `TZ` is set.
 - **Encodes at once** in Settings, Performance, runs 1 to 4 jobs together. It starts from `PARALLEL_JOBS` in `.env`. RX 7000 cards have two encoders, so 2 finishes about 1.8 times sooner there. More than that gains nothing.
 - **Decode on the GPU** in Settings, Performance, on by default, reads the source on the GPU, which leaves the CPU almost free. Sources the GPU can't read are read on the CPU.
 
@@ -173,7 +173,7 @@ The queue survives restarts. An encode cut off by a restart starts over.
 
 **The pulse button** next to it checks the videos in a folder for damage, without encoding or changing anything. *Quick check* reads each file through and decodes 20 short parts. *Every frame* decodes all of it, which misses nothing but takes minutes per film. The result lists each damaged file with the error ffmpeg gave. The check runs at the lowest CPU priority, so encodes come first, and a restart carries on where it was.
 
-When you queue a folder, the confirmation offers **Queue + watch** and **Watch only**. A watched folder is checked every 30 minutes, or as often as `WATCH_MINUTES` says, and new videos are queued with the same settings. A file must stay unchanged for 10 minutes first, so downloads can finish. **Watched** in the header lists the folders, where you can stop, start or remove each one.
+When you queue a folder, the confirmation offers **Queue + watch** and **Watch only**. A watched folder is checked every 30 minutes, or as often as Settings, Schedule says, and new videos are queued with the same settings. A file must stay unchanged for 10 minutes first, so downloads can finish. **Watched** in the header lists the folders, where you can stop, start or remove each one.
 
 A watch can have rules, so that only some videos are queued: only H.264 or only codecs older than HEVC, only files of at least so many GB, and only files that haven't changed for so many days. Set them in the same confirmation, or later with **Rules** under **Watched**. Videos that don't match are looked at again at every check, so a file is queued once it's old enough. The rules don't apply to the plain **Queue** button.
 
@@ -183,14 +183,7 @@ Set `API_TOKEN` in `.env` to at least 16 characters. `openssl rand -hex 24` make
 
 **Sonarr and Radarr.** Watch the folder here first. In Sonarr or Radarr, add a **Webhook** connection for *On File Import* and *On File Upgrade*, with the URL `http://<host-ip>:8090/api/hooks/new-files`, the method POST, any user name and the token as the password. New files are then queued as soon as they are imported, without the wait for the next check.
 
-The other way round, the app can tell Sonarr, Radarr, Jellyfin and Plex when an encode has replaced a file, so they show the new one at once. Put their addresses and API keys in `.env`:
-
-```bash
-JELLYFIN_URL=http://192.168.1.5:8096
-JELLYFIN_KEY=...
-```
-
-`PLEX_`, `SONARR_` and `RADARR_` work the same. Plex's key is its [X-Plex-Token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). They may mount your videos under another path. Folders are matched by name, so a library folder in Jellyfin or Plex needs the same last name as a folder here, such as `/data/Movies` for `Movies`. **Settings, Servers** shows whether each one answers and matches.
+The other way round, the app can tell Sonarr, Radarr, Jellyfin and Plex when an encode has replaced a file, so they show the new one at once. Connect them in **Settings, Servers**, with their address, such as `http://192.168.1.5:8096`, and an API key. Plex's key is its [X-Plex-Token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). They may mount your videos under another path. Folders are matched by name, so a library folder in Jellyfin or Plex needs the same last name as a folder here, such as `/data/Movies` for `Movies`. The same page shows whether each one answers and matches.
 
 **Pause while someone is watching**, on the same page, freezes the running encodes while something plays on Jellyfin or Plex. They carry on from the same frame when it stops or is paused.
 
@@ -217,7 +210,7 @@ sh setup.sh
 docker compose up -d
 ```
 
-The script asks where your videos are and what to sign in with. It finds the GPU and the user and group IDs itself, and writes `.env`. Each folder inside the one you name becomes a library. Every other setting is explained in [.env.example](.env.example).
+The script asks where your videos are and what to sign in with. It finds the GPU and the user and group IDs itself, and writes `.env`. Each folder inside the one you name becomes a library. Everyday settings are on the page, in **Settings**. The rest are explained in [.env.example](.env.example).
 
 Open `http://<host-ip>:8090` from any machine on the LAN. To update, run `docker compose pull && docker compose up -d`.
 
@@ -265,6 +258,7 @@ The server is Python, in `app/`. Each feature has its own file, which starts by 
 |---|---|
 | `main.py` | Starts the app, saves the page's settings, clears old previews |
 | `library.py` | Reads `.env` settings, checks paths, turns goals into encode settings |
+| `config.py` | The `.env` settings that the Settings window can change: hours, trash days, notifications, media servers |
 | `login.py` | Sign-in and `API_TOKEN` |
 | `preview.py` | Browsing, stills, clips, size estimate, VMAF |
 | `queue.py` | Adding, holding, retrying and clearing jobs, totals, the trash |
@@ -317,8 +311,8 @@ The tests are in `tests/`, one file for each app file: `tests/test_queue.py` tes
 
 - **Login.** The sign-in page checks `APP_USER` and `APP_PASSWORD`, and the app won't start without them unless `LOGIN=off`. A session lasts 30 days, but a restart signs you out. After 10 wrong passwords in a minute, sign-in pauses for a minute. The app uses plain HTTP, so keep it on your LAN.
 - **No login.** `LOGIN=off` in `.env` removes the sign-in page. Anyone who can reach the port can then queue encodes and delete originals, so use it only on a network you trust, or behind a proxy that signs people in. Changes sent by other websites you have open are still refused.
-- **Notifications.** Set `NOTIFY_URL` to an ntfy topic, a Discord webhook or a Gotify URL. You get a message when an encode fails, when an original is kept because a check failed, and when the queue empties.
-- **Settings.** They are saved on the server in `CACHE_DIR/prefs.json`, so they are the same on every device and survive rebuilds.
+- **Notifications.** Enter an ntfy topic, a Discord webhook or a Gotify URL in Settings, Servers. You get a message when an encode fails, when an original is kept because a check failed, and when the queue empties.
+- **Settings.** They are saved on the server in `CACHE_DIR/prefs.json`, so they are the same on every device and survive rebuilds. Encode hours, trash days, the watch interval, notifications and media servers are in `settings.json` there. It holds the servers' API keys, so only the app's user can read it. They start from `.env`, and what you change on the page wins.
 - **Cache.** Preview clips are deleted once measured. Folders unused for 7 days are deleted, then the oldest ones until the cache is under `CACHE_MAX_GB`, 5 by default.
 - **Libraries.** Each library is a folder under `MOUNTS_DIR` listed in `LIBRARIES`. Nothing else is reachable. Drives mounted after the container starts still appear.
 

@@ -3,7 +3,6 @@
 Each feature has its own file here, and README.md says which. A feature's web addresses are on its router."""
 import json
 import os
-import re
 import shutil
 import threading
 import time
@@ -15,8 +14,8 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import config, library, login, preview, queue, quick, scans, watch, worker
 from . import ffmpeg as ff
-from . import library, login, preview, queue, quick, scans, servers, watch, worker
 
 
 @asynccontextmanager
@@ -28,14 +27,9 @@ async def lifespan(_app):
     library.available[:] = [*ff.detect_encoders(), "copy"]
     ff.options.TONEMAP = ff.detect_tonemapper()
     ff.options.AVIF_STILLS = ff.detect_avif()
-    queue.in_window(0, library.ENCODE_HOURS)  # a malformed ENCODE_HOURS fails at startup, not in the worker
     if not 1 <= library.PARALLEL_JOBS <= library.MAX_PARALLEL:
         raise RuntimeError(f"PARALLEL_JOBS must be 1 to {library.MAX_PARALLEL}")
-    if library.NOTIFY_URL and not re.match(r"https?://", library.NOTIFY_URL):
-        raise RuntimeError("NOTIFY_URL must start with http:// or https://")
-    for name, (url, key) in library.SERVERS.items():
-        if not re.match(r"https?://", url) or not key:
-            raise RuntimeError(f"{name.upper()}_URL must start with http:// or https://, and {name.upper()}_KEY must be set")
+    config.load()
     queue._load_jobs()
     queue._load_totals()
     scans._load_scans()
@@ -47,15 +41,14 @@ async def lifespan(_app):
     for kind in ("savings", "health"):
         threading.Thread(target=scans._scan_worker, args=(kind,), daemon=True).start()
     threading.Thread(target=watch._watch_loop, daemon=True).start()
-    if servers.PLAYERS:
-        threading.Thread(target=worker._stream_loop, daemon=True).start()
+    threading.Thread(target=worker._stream_loop, daemon=True).start()
     yield
 
 
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)  # the queue list polled every 2 s: 1.5 MB -> ~20 KB
 app.middleware("http")(login.require_login)
-for feature in (login, preview, scans, queue, quick, servers, watch):
+for feature in (login, preview, scans, queue, quick, config, watch):
     app.include_router(feature.router)
 
 
@@ -117,17 +110,17 @@ def _prune_loop():
 def capabilities():
     return {"encoders": [{"name": n, **ff.ENCODERS[n]} for n in library.available],
             "max_heights": ff.MAX_HEIGHTS, "libraries": library.libraries(),
-            "vmaf_target": ff.VMAF_TARGET, "tune_clips": ff.TUNE_CLIPS, "trash_days": library.TRASH_DAYS,
+            "vmaf_target": ff.VMAF_TARGET, "tune_clips": ff.TUNE_CLIPS, "trash_days": library.config["trash_days"],
             # {"name", "label", "fps4k"}: the tonemapper found at startup and its measured speed; None: none works
             "tonemap": ff.options.TONEMAP,
             # pixels per second a Thorough check decoded on this machine; None: not measured yet
             "thorough_speed": queue.queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
             "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "delete_bigger", "prefs_merge", "clear_keeps_trash",
-                         "mp4", "quick", "goals", "hdr_guard", "history", "grain", "add_stereo", "health", "watch_rules", "linked", "servers", *(["stream_pause"] if servers.PLAYERS else []),
+                         "mp4", "quick", "goals", "hdr_guard", "history", "grain", "add_stereo", "health", "watch_rules", "linked", "config",
                          *(["fit", "motion"] if "libx264" in library.available else []),
                          *(["tonemap"] if ff.options.TONEMAP else []), *(["hdr_preview"] if ff.options.AVIF_STILLS else [])], "max_parallel": library.MAX_PARALLEL,
-            "login": library.LOGIN, "quick_hours": library.QUICK_HOURS, "watch_minutes": watch.WATCH_MINUTES}
+            "login": library.LOGIN, "quick_hours": library.QUICK_HOURS, "watch_minutes": library.config["watch_minutes"]}
 
 
 prefs: dict[str, str] = {}

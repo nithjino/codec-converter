@@ -370,8 +370,15 @@ dialog::backdrop { background: rgb(3 4 7 / .72); }
 .gap-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; font-weight: 400; }
 .gap-row label { display: flex; align-items: center; gap: 6px; }
 #vmaf-gap { width: 64px; }
+.hours-row label { white-space: nowrap; font-size: 13px; }
+#trash-days-set, #watch-minutes { justify-self: start; width: 90px; }
+#server-list details { border-top: 1px solid var(--line); }
+#server-list details:last-child { border-bottom: 1px solid var(--line); }
+#server-list summary { padding: 10px 2px; cursor: pointer; }
+#server-list summary span { font-weight: 400; }
+#server-list details > div { display: grid; gap: 12px; padding: 2px 2px 16px; }
 #parallel { justify-self: start; width: auto; min-width: 80px; }
-#prefs input[type=text] { padding: 9px 11px; }
+#prefs input:is([type=text], [type=password]) { padding: 9px 11px; }
 .check { display: flex; gap: 12px; font-size: 13px; font-weight: 500; margin-top: 16px; cursor: pointer; }
 .check input { margin-top: 2px; }
 .check small { display: block; margin-top: 3px; }

@@ -61,7 +61,7 @@ def test_quick_jobs_take_the_next_free_slot_even_when_paused(tmp_path, monkeypat
     assert pick(job(1, "running"), job(3), job(4, quick=True)) == 4  # the next one is its, wherever it is in line
     assert pick(job(1, "running", True), job(3)) == 3
     for stop in (lambda: main.queue.queue_state.update(paused=True), lambda: monkeypatch.setattr(main.worker, "_may_start", lambda: False)):
-        stop()  # paused, then outside ENCODE_HOURS
+        stop()  # paused, then outside the encode hours
         assert pick(job(1), job(2, quick=True), job(3, quick=True)) == 2
         assert pick(job(1)) is None
 

@@ -46,7 +46,7 @@ $("delete-original").checked = store.deleteOriginal === "1";
 $("delete-original").addEventListener("change", () => { store.deleteOriginal = $("delete-original").checked ? "1" : ""; syncFileOptions(); showHdrMode(); });
 // off unless chosen, and only with Delete original: without it there's nothing to trash or rename
 $("trash-original").checked = store.trashOriginal === "1";
-$("trash-original").addEventListener("change", () => { store.trashOriginal = $("trash-original").checked ? "1" : ""; });
+$("trash-original").addEventListener("change", () => { store.trashOriginal = $("trash-original").checked ? "1" : ""; syncFileOptions(); });
 $("rename-output").checked = store.renameOutput === "1";
 $("rename-output").addEventListener("change", () => { store.renameOutput = $("rename-output").checked ? "1" : ""; });
 $("linked").value = ["follow", "skip", "wait"].includes(store.linked) ? store.linked : "follow";
@@ -54,6 +54,7 @@ $("linked").addEventListener("change", () => { store.linked = $("linked").value;
 function syncFileOptions() {
   $("linked").disabled = !$("delete-original").checked;
   $("trash-original").disabled = !$("delete-original").checked;
+  $("trash-days-set").disabled = !$("delete-original").checked || !$("trash-original").checked;
   $("rename-output").disabled = !$("delete-original").checked || !!$("output").value.trim();
 }
 syncFileOptions();
@@ -123,20 +124,157 @@ $("prefs-open").addEventListener("click", () => {
   $("prefs").showModal();
   prefsTabs.querySelector('[aria-selected="true"]').focus();
   refreshAnimeModel();
+  refreshConfig();
   refreshServers();
 });
 
+// The settings the server keeps for itself. Keys and the notification address never come back from it.
+const hourOptions = () => Array.from({ length: 24 }, (_, h) => el("option", { value: h, textContent: `${String(h).padStart(2, "0")}:00` }));
+$("hours-from").append(...hourOptions());
+$("hours-to").append(...hourOptions());
+$("hours-from").value = 1;
+$("hours-to").value = 8;
+$("timezone").append(...Intl.supportedValuesOf("timeZone").map((z) => el("option", { value: z, textContent: z.replaceAll("_", " ") })));
+
+function showConfig(c) {
+  state.config = c;
+  const hours = c.encode_hours.match(/\d+/g);
+  $("hours-on").checked = !!hours;
+  $("hours-from").disabled = $("hours-to").disabled = !hours;
+  if (hours) [$("hours-from").value, $("hours-to").value] = [Number(hours[0]), hours[1] % 24];
+  if (![...$("timezone").options].some((o) => o.value === c.timezone)) $("timezone").append(el("option", { value: c.timezone, textContent: c.timezone }));
+  $("timezone").value = c.timezone;
+  $("clock").textContent = c.clock;
+  $("watch-minutes").value = state.watchMinutes = c.watch_minutes;
+  $("trash-days-set").value = $("trash-days").textContent = c.trash_days;
+  $("notify-url").placeholder = c.notify ? `Set up, at ${c.notify}` : "Off";
+  $("notify-off").hidden = !c.notify;
+  showNotifyButton();
+}
+async function refreshConfig() {
+  if (!has("config")) return;
+  try {
+    showConfig(await (await api("/api/config")).json());
+  } catch (e) {
+    toast(`Couldn't load settings: ${e.message}`);
+  }
+}
+const saveConfig = async (change) => showConfig(await (await api("/api/config", post(change))).json());
+async function changeConfig(change) {
+  try {
+    await saveConfig(change);
+    refreshJobs(); // it may wait for its hours now, or no longer
+  } catch (e) {
+    ask({ title: "Couldn't change it", text: e.message, cancel: false });
+    refreshConfig();
+  }
+}
+const saveHours = () => changeConfig({ encode_hours: $("hours-on").checked ? `${$("hours-from").value}-${$("hours-to").value}` : "" });
+for (const id of ["hours-on", "hours-from", "hours-to"]) $(id).addEventListener("change", saveHours);
+$("timezone").addEventListener("change", () => changeConfig({ timezone: $("timezone").value }));
+for (const [id, key] of [["watch-minutes", "watch_minutes"], ["trash-days-set", "trash_days"]]) {
+  $(id).addEventListener("change", () => {
+    const { valueAsNumber: n, min, max } = $(id);
+    if (n >= min && n <= max) return changeConfig({ [key]: n });
+    $(id).value = state.config?.[key] ?? "";
+    toast(`Enter a number from ${min} to ${max}`);
+  });
+}
+
+const showNotifyButton = () => {
+  const typed = $("notify-url").value.trim();
+  $("notify-save").textContent = typed || !state.config?.notify ? "Save and send a test" : "Send a test";
+  $("notify-save").disabled = !typed && !state.config?.notify;
+};
+$("notify-url").addEventListener("input", showNotifyButton);
+const notifyStatus = (text, bad) => { $("notify-status").textContent = text; $("notify-status").className = bad ? "bad" : "good"; };
+$("notify-save").addEventListener("click", async () => {
+  const url = $("notify-url").value.trim();
+  $("notify-save").disabled = true;
+  notifyStatus("Sending…");
+  let saved = false;
+  try {
+    if (url) {
+      await saveConfig({ notify_url: url });
+      saved = true;
+      $("notify-url").value = "";
+    }
+    await api("/api/config/notify-test", { method: "POST" });
+    notifyStatus("Sent. Check that the test message arrived.");
+  } catch (e) {
+    notifyStatus(`${saved ? "Saved, but the test failed" : "That didn't work"}: ${e.message}`, true);
+  }
+  showNotifyButton();
+});
+$("notify-off").addEventListener("click", async () => {
+  await changeConfig({ notify_url: "" });
+  notifyStatus("");
+});
+
+// Pressing Enter in a field does what its button does; it would close Settings otherwise
+const onEnter = (input, button) => input.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  button.click();
+});
+onEnter($("notify-url"), $("notify-save"));
+
+const serverRows = {};
+for (const [name, port, where] of [
+  ["Jellyfin", 8096, "In Jellyfin: Dashboard, API Keys."],
+  ["Plex", 32400, el("span", {}, "Your ", el("a", { href: "https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/", target: "_blank", rel: "noopener", textContent: "X-Plex-Token" }), ".")],
+  ["Sonarr", 8989, "In Sonarr: Settings, General."],
+  ["Radarr", 7878, "In Radarr: Settings, General."],
+]) {
+  const status = el("span", { className: "muted" });
+  const url = el("input", { type: "text", inputMode: "url", placeholder: `http://192.168.1.5:${port}`, autocomplete: "off", autocapitalize: "off", spellcheck: false });
+  // new-password: otherwise a browser fills in the password for this page, and it would be sent to that server
+  const key = el("input", { type: "password", autocomplete: "new-password" });
+  const message = el("small", { className: "bad" });
+  message.setAttribute("role", "status");
+  const connect = el("button", { type: "button", textContent: "Connect" });
+  const remove = el("button", { type: "button", textContent: "Disconnect", hidden: true });
+  const change = async (opts, doing) => {
+    connect.disabled = remove.disabled = true;
+    message.textContent = "";
+    connect.textContent = doing;
+    try {
+      await api(`/api/servers/${name}`, opts);
+      key.value = "";
+      url.value = url.defaultValue = "";
+      await refreshServers();
+    } catch (e) {
+      message.textContent = `Couldn't ${opts.method === "DELETE" ? "disconnect" : "connect"}: ${e.message}`;
+    }
+    connect.disabled = remove.disabled = false;
+    connect.textContent = url.defaultValue ? "Save" : "Connect";
+  };
+  connect.addEventListener("click", () => change(post({ url: url.value, key: key.value }), "Connecting…"));
+  remove.addEventListener("click", () => change({ method: "DELETE" }, "Disconnecting…"));
+  onEnter(url, connect);
+  onEnter(key, connect);
+  serverRows[name] = (s) => {
+    status.className = !s.url ? "muted" : s.ok ? "good" : "bad";
+    status.textContent = !s.url ? "not connected" : s.ok ? "connected" : s.error;
+    if (url.value === url.defaultValue) url.value = s.url; // not over an address being typed
+    url.defaultValue = s.url;
+    key.placeholder = s.url ? "Saved. Leave blank to keep it" : "";
+    remove.hidden = !s.url;
+    if (!connect.disabled) connect.textContent = s.url ? "Save" : "Connect";
+  };
+  $("server-list").append(el("details", {}, el("summary", {}, el("strong", { textContent: name }), " ", status),
+    el("div", {}, el("label", { className: "field" }, "Address", url),
+      el("label", { className: "field" }, name === "Plex" ? "Token" : "API key", key, el("small", {}, where)),
+      el("div", { className: "gap-row" }, connect, remove), message)));
+}
 async function refreshServers() {
-  if (!has("servers")) return;
-  const show = (...rows) => $("server-list").replaceChildren(...rows);
-  if (!$("server-list").children.length) show(el("li", { className: "muted", textContent: "Checking…" }));
+  if (!has("config")) return;
   try {
     const servers = await (await api("/api/servers")).json();
-    show(...servers.map((s) => el("li", {}, el("strong", { textContent: s.name }), " ",
-      el("span", { className: s.ok ? "good" : "bad", textContent: s.ok ? "connected" : s.error }))));
-    if (!servers.length) show(el("li", { className: "muted", textContent: "None set up." }));
+    for (const s of servers) serverRows[s.name](s);
+    $("stream-pause-row").hidden = !servers.some((s) => s.url && ["Jellyfin", "Plex"].includes(s.name));
   } catch (e) {
-    show(el("li", { className: "bad", textContent: e.message }));
+    toast(`Couldn't check the media servers: ${e.message}`);
   }
 }
 
