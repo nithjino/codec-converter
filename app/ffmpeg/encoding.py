@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path
 
@@ -23,8 +24,9 @@ from .commands import (
     video_args,
 )
 from .encoders import SOURCE_IN, _stderr, run
-from .probing import _chapters, is_mp4, output_streams, side_data
-from .stills import _check
+from .probing import _chapters, is_mp4, output_streams, probe, side_data
+from .quality import Cancelled
+from .stills import _check, _check_video_goes_on
 
 CHECK_SAMPLES, CHECK_SECONDS = 20, 2  # quick integrity check
 
@@ -171,6 +173,49 @@ def verify(path, duration, thorough=False, keys=None):
                                       strict=True):
                 if err:
                     raise RuntimeError(f"the streaming segment from {k[1]:.1f} s doesn't decode on its own: {err}")
+
+
+def _quietly(args, keep_going):
+    """Errors ffmpeg reports for args, run behind everything else on the CPU. keep_going is asked every second."""
+    args = ["nice", "-n", "19", "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *args]
+    with tempfile.TemporaryFile() as log:  # a badly damaged file can log more than a pipe holds
+        p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log)
+        try:
+            while p.poll() is None:
+                if not keep_going():
+                    raise Cancelled
+                with suppress(subprocess.TimeoutExpired):
+                    p.wait(1)
+        finally:
+            p.kill()  # does nothing to one that has ended
+            p.wait()
+        log.seek(0)
+        text = log.read(1_000_000).decode(errors="replace")
+    r = subprocess.CompletedProcess(args, p.returncode, "", _stderr(["ffmpeg"], p.returncode, text))
+    return _decode_errors(r) or (f"ffmpeg exited {p.returncode}" if p.returncode else "")
+
+
+def health(path, every_frame=False, keep_going=lambda: True):
+    """What is wrong with a video that's already in the library, in one line, or "" when it's fine. Without every_frame,
+    the file is read through and CHECK_SAMPLES short stretches are decoded, as in verify. verify itself is stricter: it
+    fails seeks that only our own encodes promise."""
+    try:
+        info = probe(path)
+        if info["duration"] > 60:  # a last frame can last a few seconds, so a short clip says nothing
+            _check_video_goes_on(path, info, info["duration"] * 0.95, 1)
+    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    streams = ["-map", "0:V", "-map", "0:a?"]
+    decode = [*streams, "-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "null", "-"]
+    if not every_frame and info["duration"] >= CHECK_SAMPLES * CHECK_SECONDS * 5:
+        step = (info["duration"] - CHECK_SECONDS) / (CHECK_SAMPLES - 1)
+        checks = [["-i", str(path), *streams, "-c", "copy", "-f", "null", "-"]]
+        checks += [["-ss", f"{i * step:.3f}", "-t", str(CHECK_SECONDS), "-i", str(path), *decode] for i in range(CHECK_SAMPLES)]
+        if not any(_quietly(c, keep_going) for c in checks):
+            return ""
+        # a seek into a healthy file can complain too, when it lands between keyframes: only a decode from the start tells
+    lines = re.sub(r" @ 0x[0-9a-f]+", "", _quietly(["-i", str(path), *decode], keep_going)).splitlines()
+    return "" if not lines else lines[0][:300] + (f" (and {len(lines) - 1} more)" if lines[1:] else "")
 
 
 def _plan_streams(settings, info):

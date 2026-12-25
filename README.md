@@ -167,6 +167,8 @@ The queue survives restarts. An encode cut off by a restart starts over.
 
 **Find savings**, above the file list, ranks the videos in a folder by how much an encode would likely save. It reads each file's details without encoding, so it is a rough guide. Queue with Auto to measure each file. Scans run in the background and are listed under **Scans**.
 
+**The pulse button** next to it checks the videos in a folder for damage, without encoding or changing anything. *Quick check* reads each file through and decodes 20 short parts. *Every frame* decodes all of it, which misses nothing but takes minutes per film. The result lists each damaged file with the error ffmpeg gave. The check runs at the lowest CPU priority, so encodes come first, and a restart carries on where it was.
+
 When you queue a folder, the confirmation offers **Queue + watch** and **Watch only**. A watched folder is checked every 30 minutes, or as often as `WATCH_MINUTES` says, and new videos are queued with the same settings. A file must stay unchanged for 10 minutes first, so downloads can finish. **Watched** in the header lists the folders, where you can stop, start or remove each one.
 
 A watch can have rules, so that only some videos are queued: only H.264 or only codecs older than HEVC, only files of at least so many GB, and only files that haven't changed for so many days. Set them in the same confirmation, or later with **Rules** under **Watched**. Videos that don't match are looked at again at every check, so a file is queued once it's old enough. The rules don't apply to the plain **Queue** button.

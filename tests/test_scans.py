@@ -95,3 +95,40 @@ def test_scans_survive_restart(clip, tmp_path, monkeypatch):
         after = poll(lambda: c.get(f"/api/scans/{sid}").json(), lambda s: s["state"] in ("done", "failed"))
         assert after["state"] == "done" and after["result"] == before, after
         assert c.post("/api/scans", json={"path": "Show/S01"}).json()["id"] == sid + 1  # ids carry on
+
+
+def test_health_scan(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    s01 = root / "Show" / "S01"
+    (s01 / "bad.mkv").write_bytes(b"not a video")
+    shutil.copy(clip[1], s01 / "ep1-encoded.mkv")  # ours are checked too
+    main = fresh_main()
+    monkeypatch.setattr(main.worker, "_worker", lambda: None)
+    asked = []
+    monkeypatch.setattr(ff, "health", lambda f, full, go: asked.append(f.name) or ("broken" if f.name == "bad.mkv" else ""))
+    with signed_in(main) as c:
+        done = lambda i: poll(lambda: c.get(f"/api/scans/{i}").json(), lambda s: s["state"] in ("done", "failed"))
+        savings = c.post("/api/scans", json={"path": "Show"}).json()["id"]
+        sid = c.post("/api/scans", json={"path": "Show", "kind": "health", "every_frame": True}).json()["id"]
+        s = done(sid)
+        assert s["result"]["files"] == [{"path": "Show/S01/bad.mkv", "error": "broken"}] and s["result"]["total"] == 3, s
+        assert "checked" not in s and done(savings)["result"]["unreadable"] == 1  # each kind keeps its own scan of a folder
+        assert {x["id"]: x["bad"] for x in c.get("/api/scans").json()} == {savings: None, sid: 1}
+        again = c.post("/api/scans", json={"path": "Show", "kind": "health"}).json()["id"]
+        done(again)
+        assert len(asked) == 6 and {x["id"] for x in c.get("/api/scans").json()} == {savings, again}  # checked anew
+    # a restart in the middle: what was checked isn't checked again
+    saved = json.loads(main.library.SCANS_FILE.read_text())
+    s = next(x for x in saved["scans"] if x["id"] == again)
+    s.update(state="running", result=None, checked={ff.file_key(s01 / "bad.mkv"): "broken", ff.file_key(s01 / "ep1.mkv"): ""})
+    for x in saved["scans"]:
+        if x["id"] == savings:
+            del x["kind"]  # as saved before the health check existed
+    main.library.SCANS_FILE.write_text(json.dumps(saved))
+    asked.clear()
+    main = fresh_main()
+    monkeypatch.setattr(main.worker, "_worker", lambda: None)
+    with signed_in(main) as c:
+        s = poll(lambda: c.get(f"/api/scans/{again}").json(), lambda s: s["state"] == "done")
+        assert asked == ["ep1-encoded.mkv"] and len(s["result"]["files"]) == 1
+        assert c.get(f"/api/scans/{savings}").json()["kind"] == "savings"

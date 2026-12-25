@@ -1,24 +1,28 @@
-// The savings finder and the Scans panel.
+// The savings finder, the health check, and the Scans panel.
 
 // Scans queue on the server and run one at a time; this page lists them in the Scans panel and shows one in #scan.
 
+const isHealth = (s) => s?.kind === "health"; // an older server sends no kind
+const scanOf = (path, health = false) => state.scans.find((x) => x.path === path && isHealth(x) === health);
+
 function scanText(s) {
-  return s.state === "running" ? (s.of ? `Checked ${s.step.toLocaleString()} of ${plural(s.of, "video")}` : "Listing videos…")
+  return s.state === "running" ? (s.of ? `Checked ${s.step.toLocaleString()} of ${plural(s.of, "video")}${s.bad ? `, ${s.bad} damaged` : ""}` : "Listing videos…")
     : s.state === "queued" ? "Waiting for the scan ahead of it"
     : s.state === "failed" ? `Scan failed: ${s.error}`
+    : isHealth(s) ? `${plural(s.total, "video")} checked, ${s.bad ? `${s.bad} damaged` : "no damage found"}`
     : !s.total ? "No videos to encode" : `${plural(s.total, "video")} · ≈ −${fmtSize(s.saving)}`;
 }
 
 function scanLabel() {
-  const s = state.scans.find((x) => x.path === state.cwd);
+  const s = scanOf(state.cwd);
   $("scan-open-label").textContent = s?.state === "running" && s.of ? `Checking ${s.step}/${s.of}…`
     : s?.state === "running" || s?.state === "queued" ? "Scan queued" : s?.state === "done" ? "Savings ready" : "Find savings";
 }
 
-async function addScan(path) {
+async function addScan(path, more = {}) {
   try {
-    const s = await (await api("/api/scans", post({ path }))).json();
-    state.scans = [...state.scans.filter((x) => x.path !== s.path), s]; // a fresh scan replaces the folder's old one
+    const s = await (await api("/api/scans", post({ path, ...more }))).json();
+    state.scans = [...state.scans.filter((x) => x.path !== s.path || isHealth(x) !== isHealth(s)), s]; // a fresh scan replaces the folder's old one
     showScan(s.id);
     refreshScans();
   } catch (e) {
@@ -26,8 +30,14 @@ async function addScan(path) {
   }
 }
 
+async function askHealth(path) {
+  const how = await ask({ title: `Check ${path} for damage?`, ok: "Quick check", choices: [["all", "Every frame"]],
+    text: "Quick check reads each video through and decodes 20 short parts of it. Every frame decodes all of it: that misses nothing, but takes minutes per film, so days for a large library. Nothing is changed. It runs beside the queue and gives way to encodes." });
+  if (how) addScan(path, { kind: "health", every_frame: how === "all" });
+}
+
 async function removeScan(s) {
-  if (s.state === "running" && !(await ask({ title: `Stop scanning ${s.path}?`, text: "What it has checked so far is kept, so scanning again is quicker.", ok: "Stop scan" }))) return;
+  if (s.state === "running" && !(await ask({ title: `Stop scanning ${s.path}?`, text: isHealth(s) ? "Checking again starts from the beginning." : "What it has checked so far is kept, so scanning again is quicker.", ok: "Stop scan" }))) return;
   act("Couldn't remove it", refreshScans, `/api/scans/${s.id}`, { method: "DELETE" });
 }
 
@@ -41,7 +51,7 @@ async function refreshScans() {
   if (turn !== scansTurn) return; // a newer refresh is on its way: this answer may lack a scan just added
   for (const s of list) {
     const was = state.scans.find((x) => x.id === s.id);
-    if (was && was.state !== "done" && s.state === "done" && state.scanShown !== s.id) toast(`Savings ready for ${s.path}`, () => showScan(s.id));
+    if (was && was.state !== "done" && s.state === "done" && state.scanShown !== s.id) toast(isHealth(s) ? `${s.path}: ${scanText(s)}` : `Savings ready for ${s.path}`, () => showScan(s.id));
   }
   state.scans = list;
   const active = list.filter((s) => s.state === "queued" || s.state === "running").length;
@@ -54,7 +64,7 @@ async function refreshScans() {
     el("button", { type: "button", className: "name", textContent: s.path, title: `Show the results for ${s.path}`, onclick: () => showScan(s.id) }),
     s.state === "running" ? el("progress", { max: 1, value: s.of ? s.step / s.of : 0 }) : "",
     el("div", { className: "meta" },
-      el("span", { textContent: s.state }),
+      el("span", { textContent: isHealth(s) ? `health check ${s.state}` : s.state }),
       el("span", { textContent: scanText(s) }),
       el("button", { type: "button", textContent: s.state === "running" ? "Stop" : "Remove", onclick: () => removeScan(s) }))));
   if (state.scanShown) updateScanDialog();
@@ -74,10 +84,11 @@ async function updateScanDialog() {
   const s = state.scans.find((x) => x.id === state.scanShown);
   if (!s) { $("scan").close(); return; } // removed, from the panel or another tab
   const done = s.state === "done";
-  $("scan-title").textContent = `Biggest likely savings in ${s.path}`;
+  $("scan-title").textContent = isHealth(s) ? `Damaged videos in ${s.path}` : `Biggest likely savings in ${s.path}`;
   $("scan-progress").hidden = s.state !== "running";
   $("scan-progress").value = s.of ? s.step / s.of : 0;
-  $("scan-top").hidden = $("scan-queue").hidden = !done;
+  $("scan-top").hidden = $("scan-queue").hidden = !done || isHealth(s);
+  $("scan-again").textContent = isHealth(s) ? "Check again" : "Scan again";
   $("scan-again").hidden = !done && s.state !== "failed";
   $("scan-close").textContent = done || s.state === "failed" ? "Close" : "Run in background";
   if (!done) {
@@ -105,6 +116,15 @@ async function updateScanDialog() {
 
 function renderScanList() {
   const { path: folder, result: { files, groups, total, unreadable } } = state.scanResult;
+  if (isHealth(state.scanResult)) {
+    $("scan-view").hidden = true;
+    $("scan-status").textContent = `${plural(total, "video")} checked${state.scanResult.every_frame ? ", every frame" : " quickly"}${unreadable ? `; ${unreadable} moved or couldn't be read` : ""}. ${files.length
+      ? "These have errors, listed as ffmpeg reports them. Some still play with a glitch. For a clean one, get a new copy." : "No damage found."}`;
+    $("scan-list").replaceChildren(...files.map((f) => el("li", {},
+      el("span", { className: "name", textContent: f.path.slice(folder.length).replace(/^\//, "") || f.path, title: f.path }),
+      el("small", { className: "bad", textContent: f.error }))));
+    return;
+  }
   const shows = state.scanView === "shows";
   for (const b of $("scan-view").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.view === state.scanView);
   $("scan-view").hidden = !total;
@@ -128,12 +148,18 @@ function renderScanList() {
 
 $("scan-open").addEventListener("click", () => {
   if (!state.cwd) return;
-  const s = state.scans.find((x) => x.path === state.cwd);
+  const s = scanOf(state.cwd);
   s ? showScan(s.id) : addScan(state.cwd);
+});
+$("health-open").addEventListener("click", () => {
+  if (!state.cwd) return;
+  const s = scanOf(state.cwd, true);
+  s ? showScan(s.id) : askHealth(state.cwd);
 });
 $("scan-again").addEventListener("click", () => {
   const s = state.scans.find((x) => x.id === state.scanShown);
-  if (s) addScan(s.path);
+  if (isHealth(s)) askHealth(s.path);
+  else if (s) addScan(s.path);
 });
 $("scan-view").addEventListener("click", (e) => {
   const view = e.target.closest("button")?.dataset.view;

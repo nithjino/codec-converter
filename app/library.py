@@ -185,8 +185,8 @@ def _walk(d: Path):
                 dirs.append(e.path)
 
 
-def _videos_under(p: Path, bad: list[str] | None = None):
-    """Videos to encode under p; our own -encoded outputs are never re-encoded. Names that aren't UTF-8 are
+def _videos_under(p: Path, bad: list[str] | None = None, encoded=False):
+    """Videos to encode under p; our own -encoded outputs are never re-encoded, so they're only listed on request. Names that aren't UTF-8 are
     left out, and added to bad for the page to show."""
     files = [p] if p.is_file() else sorted(
         f for e in _walk(p) if not e.name.startswith(".")
@@ -197,7 +197,7 @@ def _videos_under(p: Path, bad: list[str] | None = None):
             f = f.resolve()
             if not _in_library(f):
                 continue
-        if f.suffix.lower() in ff.VIDEO_EXTS and not f.stem.endswith(ENCODED_SUFFIX):
+        if f.suffix.lower() in ff.VIDEO_EXTS and (encoded or not f.stem.endswith(ENCODED_SUFFIX)):
             if _not_utf8(str(f)):
                 if bad is not None:
                     bad.append(os.fsencode(f).decode(errors="replace"))

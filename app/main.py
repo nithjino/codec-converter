@@ -44,7 +44,8 @@ async def lifespan(_app):
     threading.Thread(target=_prune_loop, daemon=True).start()  # after the loads: it saves the queue, trash and watches
     for _ in range(library.MAX_PARALLEL):  # idle ones wait; queue_state["parallel"] says how many may run
         threading.Thread(target=worker._worker, daemon=True).start()
-    threading.Thread(target=scans._scan_worker, daemon=True).start()
+    for kind in ("savings", "health"):
+        threading.Thread(target=scans._scan_worker, args=(kind,), daemon=True).start()
     threading.Thread(target=watch._watch_loop, daemon=True).start()
     if servers.PLAYERS:
         threading.Thread(target=worker._stream_loop, daemon=True).start()
@@ -123,7 +124,7 @@ def capabilities():
             "thorough_speed": queue.queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
             "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "delete_bigger", "prefs_merge", "clear_keeps_trash",
-                         "mp4", "quick", "goals", "hdr_guard", "watch_rules", "linked", "servers", *(["stream_pause"] if servers.PLAYERS else []),
+                         "mp4", "quick", "goals", "hdr_guard", "health", "watch_rules", "linked", "servers", *(["stream_pause"] if servers.PLAYERS else []),
                          *(["fit", "motion"] if "libx264" in library.available else []),
                          *(["tonemap"] if ff.options.TONEMAP else []), *(["hdr_preview"] if ff.options.AVIF_STILLS else [])], "max_parallel": library.MAX_PARALLEL,
             "login": library.LOGIN, "quick_hours": library.QUICK_HOURS, "watch_minutes": watch.WATCH_MINUTES}

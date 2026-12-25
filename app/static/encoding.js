@@ -160,6 +160,7 @@ async function loadCaps() {
   showPresets();
   $("trash-row").hidden = !state.features.includes("trash");
   $("linked-row").hidden = !has("linked");
+  $("health-open").hidden = !has("health");
   $("rename-row").hidden = !state.features.includes("rename");
   $("crop-row").hidden = !state.features.includes("crop");
   $("trash-days").textContent = caps.trash_days;

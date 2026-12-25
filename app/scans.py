@@ -1,12 +1,15 @@
-"""The savings finder: which videos in a folder would shrink most.
+"""Scans of a folder: the savings finder (which videos would shrink most) and the health check (which are damaged).
 
-Scans wait their turn and run one at a time, oldest first, in their own worker beside the encodes.
+Scans wait their turn and run one at a time, oldest first, in their own worker beside the encodes. Each kind has a
+worker of its own: checking a library can take days.
 The scan list and the probe cache are saved to SCANS_FILE, so a restart keeps results and skips re-probing."""
 import itertools
 import json
 import subprocess
 import threading
+import time
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -51,6 +54,7 @@ def _load_scans():
     except (FileNotFoundError, ValueError):  # none yet, or corrupt: start empty, files get probed again
         return
     for s in data["scans"]:
+        s.setdefault("kind", "savings")  # saved before the health check existed
         if s["state"] == "running":  # interrupted by the restart: run it again; checked files come from the cache
             s.update(state="queued", step=0)
     with _scans_cv:
@@ -95,17 +99,51 @@ def _scan(d: Path, keep_going, on_step):
             "total": len(found), "unreadable": unreadable}
 
 
-def _scan_worker():
+def _health_scan(s, keep_going, on_step):
+    """The damaged videos under the scan's folder, our own encodes included."""
+    files = _videos_under(MEDIA_ROOT / s["path"], encoded=True)
+    # {file key: what's wrong, or ""}: kept only until the scan ends, so a restart carries on. Not for the next scan: a
+    # drive going bad damages files without changing their size or date.
+    checked = s.setdefault("checked", {})
+    bad, unreadable, saved = [], 0, time.monotonic()
+    for i, f in enumerate(files):
+        if not keep_going():
+            raise ff.Cancelled
+        on_step(i, len(files))
+        try:
+            key = ff.file_key(f)
+            if key not in checked:
+                error = ff.health(f, s["every_frame"], keep_going)
+                f.stat()  # moved or replaced meanwhile, or its drive went away: that isn't damage
+                with _scans_cv:
+                    checked[key] = error
+        except OSError:
+            unreadable += 1
+            continue
+        if checked[key]:
+            bad.append({"path": rel(f), "error": checked[key]})
+        if time.monotonic() - saved > 60:
+            _save_scans()
+            saved = time.monotonic()
+    on_step(len(files), len(files))
+    return {"files": bad, "groups": [], "total": len(files) - unreadable, "unreadable": unreadable}
+
+
+def _scan_worker(kind):
     while True:
         with _scans_cv:
-            while not (s := next((x for x in scans if x["state"] == "queued"), None)):
+            while not (s := next((x for x in scans if x["state"] == "queued" and x["kind"] == kind), None)):
                 _scans_cv.wait()
             s["state"] = "running"
         try:
             # removing a scan sets it to "cancelled", which stops it at the next file
-            s["result"] = _scan(MEDIA_ROOT / s["path"], lambda s=s: s["state"] == "running",
-                                lambda n, of, s=s: s.update(step=n, of=of))
-            s["state"] = "done"
+            keep_going, on_step = lambda s=s: s["state"] == "running", lambda n, of, s=s: s.update(step=n, of=of)
+            s["result"] = (_health_scan(s, keep_going, on_step) if kind == "health"
+                           else _scan(MEDIA_ROOT / s["path"], keep_going, on_step))
+            with _scans_cv:
+                s.pop("checked", None)
+                if s["state"] == "running":
+                    s["state"] = "done"
         except ff.Cancelled:
             pass
         except Exception as e:  # noqa: BLE001 - shown in the Scans panel instead of killing the worker
@@ -116,29 +154,33 @@ def _scan_worker():
 def _scan_summary(s):
     """A scan without its file lists: the Scans panel polls this every few seconds."""
     r = s["result"]
-    return {**{k: v for k, v in s.items() if k != "result"},
+    with _scans_cv:  # the worker adds to it
+        bad = len(r["files"]) if r else sum(map(bool, s.get("checked", {}).values()))
+    return {**{k: v for k, v in s.items() if k not in ("result", "checked")}, "bad": bad if s["kind"] == "health" else None,
             "total": r and r["total"], "saving": r and sum(g["saving"] for g in r["groups"])}
 
 
 class ScanRequest(BaseModel):
     path: str
+    kind: Literal["savings", "health"] = "savings"
+    every_frame: bool = False  # for health: slow, but misses nothing
 
 
 @router.post("/api/scans")
 def add_scan(req: ScanRequest):
-    """Queue a scan of a folder; one already waiting or running for it is returned instead of a second."""
+    """Queue a scan of a folder; one of its kind already waiting or running for it is returned instead of a second."""
     d = safe_path(req.path)
     if not d.is_dir():
         raise HTTPException(400, "not a directory")
     p = rel(d)
     with _scans_cv:
-        s = next((x for x in scans if x["path"] == p and x["state"] in ("queued", "running")), None)
+        s = next((x for x in scans if (x["path"], x["kind"]) == (p, req.kind) and x["state"] in ("queued", "running")), None)
         if not s:
-            scans[:] = [x for x in scans if x["path"] != p]  # a fresh scan replaces the folder's finished one
-            s = {"id": next(_scan_ids), "path": p, "state": "queued", "step": 0, "of": None,
-                 "result": None, "error": None}
+            scans[:] = [x for x in scans if (x["path"], x["kind"]) != (p, req.kind)]  # a fresh scan replaces the folder's finished one
+            s = {"id": next(_scan_ids), "path": p, "kind": req.kind, "every_frame": req.every_frame, "state": "queued",
+                 "step": 0, "of": None, "result": None, "error": None}
             scans.append(s)
-            _scans_cv.notify()
+            _scans_cv.notify_all()  # both workers wait on it
     _save_scans()
     return _scan_summary(s)
 
@@ -156,7 +198,7 @@ def _find_scan(scan_id: int):
 
 @router.get("/api/scans/{scan_id}")
 def get_scan(scan_id: int):
-    return _find_scan(scan_id)
+    return {k: v for k, v in _find_scan(scan_id).items() if k != "checked"}
 
 
 @router.delete("/api/scans/{scan_id}")

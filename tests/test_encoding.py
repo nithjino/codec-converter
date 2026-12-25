@@ -1,4 +1,5 @@
 """Full encodes with real ffmpeg, and the checks on their output: app/ffmpeg/encoding.py."""
+import os
 import subprocess
 
 import pytest
@@ -370,3 +371,40 @@ def test_trim_keeps_exactly_its_frames(clip, phone, tmp_path, container):
             ff.trimmed(info, bad)
     with pytest.raises(ValueError, match="re-encoded"):
         ff.video_args({"encoder": "copy"}, info)
+
+
+@pytest.fixture(scope="module")
+def long_clips(tmp_path_factory):
+    """Over the length where the quick check samples: open GOPs in MKV and MPEG-TS, where a seek can land between keyframes."""
+    d = tmp_path_factory.mktemp("long")
+    mkv, ts = d / "a.mkv", d / "a.ts"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12:duration=210", "-f", "lavfi", "-i", "sine=duration=210", "-c:v", "libx264",
+           "-preset", "ultrafast", "-bf", "2", "-x264-params", "open-gop=1:keyint=60", "-c:a", "aac", str(mkv))
+    ffmpeg("-i", str(mkv), "-c", "copy", str(ts))
+    return mkv, ts
+
+
+@pytest.mark.parametrize("every_frame", [False, True])
+def test_health_passes_good_files(long_clips, every_frame):
+    for f in long_clips:
+        assert ff.health(f, every_frame) == "", f
+
+
+def test_health_finds_damage(long_clips, tmp_path):
+    data = bytearray(long_clips[0].read_bytes())
+    cut = tmp_path / "cut.mkv"  # an incomplete download
+    cut.write_bytes(data[:len(data) * 2 // 3])
+    assert "the video stops at 2:" in ff.health(cut)
+    short = tmp_path / "short.mkv"  # one frame, shown for a second: fine
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=1:duration=1", "-c:v", "libx264", str(short))
+    assert ff.health(short) == ""
+    rot = tmp_path / "rot.mkv"
+    at = len(data) // 2
+    data[at:at + 3000] = os.urandom(3000)
+    rot.write_bytes(data)
+    error = ff.health(rot, every_frame=True)
+    assert error and "0x" not in error and "\n" not in error, error
+    (tmp_path / "junk.mkv").write_bytes(b"not a video")
+    assert "ffprobe failed" in ff.health(tmp_path / "junk.mkv")
+    with pytest.raises(ff.Cancelled):
+        ff.health(long_clips[0], True, lambda: False)

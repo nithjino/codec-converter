@@ -87,7 +87,9 @@ header {
 /* Library */
 #browser, #encoding { background: var(--panel); display: flex; flex-direction: column; min-width: 0; }
 #browser { grid-area: browser; border-right: 1px solid var(--line); padding: 16px 16px 0; gap: 12px; }
-.library-head { justify-content: space-between; }
+.library-head { justify-content: flex-end; gap: 2px; }
+.library-head h2 { margin-right: auto; }
+#health-open { padding: 4px 6px; min-height: 30px; }
 #scan-open { font-size: 12px; padding: 4px; gap: 5px; color: var(--soft); min-height: 30px; }
 #scan-open .icon { color: var(--good); }
 #library { font-weight: 550; }
