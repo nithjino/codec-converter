@@ -1,0 +1,372 @@
+"""Full encodes with real ffmpeg, and the checks on their output: app/ffmpeg/encoding.py."""
+import subprocess
+
+import pytest
+from helpers import HDR_INFO, ffmpeg
+
+from app import ffmpeg as ff
+
+
+def _made(src, dst, settings, trim=None):
+    """Encode and run every check; the output's probe."""
+    s = {"quality": 30, "preset": "ultrafast", "audio": {"mode": "copy", "langs": []}, **settings}
+    info = ff.trimmed(ff.probe(src), trim)
+    ff.encode(src, dst, s, info, lambda _p: None, lambda _p: None)
+    ff.verify(dst, ff.quick_info(dst)["duration"], keys=ff.check_output(src, info, dst, s))
+    return ff.probe(dst)
+
+
+def test_verify_catches_a_broken_file(clip, tmp_path):
+    ff.verify(clip[1], 20)
+    broken = tmp_path / "broken.mkv"
+    data = clip[1].read_bytes()
+    broken.write_bytes(data[: len(data) // 2] + bytes(4096) + data[len(data) // 2 + 4096:])  # zeroed in the middle
+    with pytest.raises(RuntimeError, match="doesn't decode cleanly"):
+        ff.verify(broken, 20)
+
+
+def test_verify_quick_check_on_a_long_file(tmp_path):
+    """Past 200 s the default check reads every packet and decodes samples; damage anywhere still fails it."""
+    long = tmp_path / "long.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=24", "-f", "lavfi",
+                    "-i", "sine", "-t", "250", "-c:v", "libx264", "-c:a", "aac", str(long)], check=True)
+    ff.verify(long, 250)
+    ff.verify(long, 250, thorough=True)
+    data = long.read_bytes()
+    for name, bad in (("cut.mkv", data[: len(data) // 2]),
+                      ("zeroed.mkv", data[: len(data) // 3] + bytes(4096) + data[len(data) // 3 + 4096:])):
+        (tmp_path / name).write_bytes(bad)
+        with pytest.raises(RuntimeError, match="doesn't decode cleanly"):
+            ff.verify(tmp_path / name, 250)
+
+
+def test_verify_ignores_wrong_header_frame_rate(tmp_path):
+    """A header saying 15 fps over 30 fps frames decodes fine; verify must not call it broken."""
+    r30, odd = tmp_path / "r30.mkv", tmp_path / "odd.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=2:r=30000/1001:s=64x64",
+                    "-c:v", "libx264", str(r30)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(r30), "-c", "copy", "-r", "15000/1001", str(odd)], check=True)
+    ff.verify(odd, 2)
+    odd.write_bytes(odd.read_bytes()[:len(odd.read_bytes()) // 2])  # truncated: still caught
+    with pytest.raises(RuntimeError, match="doesn't decode cleanly"):
+        ff.verify(odd, 2)
+
+
+def test_verify_ignores_duplicate_audio_timestamps(tmp_path):
+    """Two audio packets with the same timestamp (copied from the source) play fine; verify must pass them."""
+    dup = tmp_path / "dup.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=2:r=25:s=64x64", "-f", "lavfi",
+                    "-i", "sine=d=2", "-c:v", "libx264", "-c:a", "aac",
+                    "-bsf:a", r"setts=ts=if(eq(N\,10)\,PREV_OUTPTS\,PTS)", str(dup)], check=True)
+    ff.verify(dup, 2)
+
+
+def test_verify_fails_a_keyframe_players_cant_start_from(tmp_path):
+    # open GOP: the keyframes between the forced IDRs are recovery points that need the frames before them
+    og = tmp_path / "og.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-t", 10, "-c:v", "libx264", "-x264-params",
+           "open-gop=1:keyint=24:min-keyint=24:scenecut=0", "-forced-idr", 1, "-force_key_frames",
+           "expr:gte(t,n_forced*5)", og)
+    with pytest.raises(RuntimeError, match="as after a seek"):
+        ff.verify(og, 10.0)
+
+
+def test_check_output_catches_what_decodes_fine(clip, tmp_path):
+    _, src = clip
+    meta = tmp_path / "chapters.txt"
+    meta.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=8000\ntitle=One\n"
+                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=8000\nEND=20000\ntitle=Two\n")
+    with_ch = tmp_path / "ch.mkv"
+    ffmpeg("-i", src, "-i", meta, "-map", "0", "-map_chapters", 1, "-c", "copy", with_ch)
+    info = ff.probe(with_ch)
+    assert info["chapters"] == [0.0, 8.0] and info["attachments"] == 0
+    s = {"encoder": "libx264", "quality": 30, "preset": "veryfast", "audio": {"mode": "copy"}}
+    out = tmp_path / "out.mkv"
+    ff.encode(with_ch, out, s, info, lambda f: None, lambda p: None)
+    keys = ff.check_output(with_ch, info, out, s)  # the real encode keeps everything
+    assert keys and keys[0] == (keys[0][0], 0.0)
+    ff.verify(out, info["duration"], False, keys)
+    ff.verify(out, info["duration"], True, keys)
+    bad = tmp_path / "bad.mkv"
+    ffmpeg("-i", out, "-map", "0", "-map_chapters", -1, "-c", "copy", bad)
+    with pytest.raises(RuntimeError, match="0 chapters"):
+        ff.check_output(with_ch, info, bad, s)
+    ffmpeg("-i", out, "-map", "0:v", "-c", "copy", bad)
+    with pytest.raises(RuntimeError, match="0 audio"):
+        ff.check_output(with_ch, info, bad, s)
+    ffmpeg("-i", with_ch, "-map", "0", "-vf", "select='not(eq(n\\,30))'", "-fps_mode", "passthrough",
+           "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy", bad)
+    with pytest.raises(RuntimeError, match="479 frames, the source 480"):  # one frame dropped
+        ff.check_output(with_ch, info, bad, s)
+    with pytest.raises(RuntimeError, match="planned 10-bit"):  # a 10-bit source written as 8-bit
+        ff.check_output(with_ch, {**info, "ten_bit": True}, out, {**s, "encoder": "libx265"})
+
+
+def test_check_output_passes_a_late_start_and_packets_without_pictures(tmp_path):
+    s = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": {"mode": "copy"}}
+    meta = tmp_path / "chapters.txt"
+    meta.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\n"
+                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=4000\n")
+    late = tmp_path / "late.mkv"  # starts at 0.005 s, as many Blu-ray remuxes do; the encode starts at 0
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-i", meta, "-map", "0", "-map_chapters", 1,
+           "-t", 4, "-c:v", "libx264", "-g", 48, "-output_ts_offset", 0.005, late)
+    cut = tmp_path / "cut.mp4"  # cut between keyframes: the packets before the cut are kept but discarded
+    ffmpeg("-ss", 1.5, "-i", late, "-map_chapters", -1, "-c", "copy", cut)
+    for src in (late, cut):
+        info = ff.probe(src)
+        out = tmp_path / f"{src.stem}.out.mkv"
+        ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+        ff.check_output(src, info, out, s)
+    assert ff.probe(late)["start"] == 0.005
+
+
+def test_timing_passes_frames_closer_than_the_output_clock(tmp_path):
+    # frames 10-12 come 1 and 2 microseconds after frame 9: an MKV's millisecond clock shows all four at one time
+    src, out = tmp_path / "close.mp4", tmp_path / "close.out.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 2, "-vf",
+           "settb=1/1000000,setpts='if(between(N,10,12),360000+N-9,N*40000)'", "-fps_mode", "passthrough",
+           "-enc_time_base", "1:1000000", "-c:v", "libx264", "-bf", 0, "-video_track_timescale", 1000000, src)
+    s = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": None}
+    info = ff.probe(src)
+    ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+    ff.encoding.check_timing(src, info, out)
+    # frames given one time that the source shows apart still fail
+    bad = tmp_path / "bad.mkv"
+    ffmpeg("-i", src, "-vf", "setpts='if(eq(N,30),PREV_OUTPTS,PTS)'", "-fps_mode", "passthrough",
+           "-enc_time_base", "1:1000000", "-c:v", "libx264", "-bf", 0, bad)
+    with pytest.raises(RuntimeError):
+        ff.encoding.check_timing(src, info, bad)
+
+
+def test_frames_timed_before_the_files_start_are_kept(tmp_path):
+    """A DVD rip cut at an open GOP: its first packet, which sets the file's start, is shown after the next two."""
+    whole, src, out = tmp_path / "whole.mkv", tmp_path / "src.mkv", tmp_path / "out.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", "4", "-c:v",
+                    "mpeg2video", "-bf", "2", "-g", "12", str(whole)], check=True)
+    key = [p for p in ff.encoding._packets(whole, "v:0")[0] if "K" in p["flags"]][2]
+    shift = int(key["pts"]) - 80
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(whole), "-c", "copy", "-copyts", "-avoid_negative_ts", "disabled",
+                    "-bsf:v", f"noise=drop=lt(pos\\,{key['pos']}),setts=pts=PTS-{shift}:dts=DTS-{shift}", str(src)],
+                   check=True)
+    data = bytearray(src.read_bytes())
+    data[data.index(b"\0\0\1\xb8") + 7] |= 0x40  # closed GOP, as on the discs: the decoder shows those two frames
+    src.write_bytes(data)
+    info = ff.probe(src)
+    pts = [int(p["pts"]) for p in ff.encoding._packets(src, "v:0")[0]]
+    assert min(pts) < pts[0] == info["start"] * 1000  # the file really is one of these
+    settings = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": {"mode": "copy"}}
+    ff.encode(src, out, settings, info, on_progress=lambda *a: None, set_proc=lambda p: None)
+    assert len(ff.encoding._packets(out, "v:0")[0]) == len(pts)
+    ff.encoding.check_timing(src, info, out)
+
+
+def test_encode_retries_any_failure_on_cpu_decode(tmp_path, monkeypatch):
+    calls, broken = [], []
+    def fake_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
+        calls.append(gpu_decode)
+        if gpu_decode or broken:
+            return ["sh", "-c", "echo 'some decoder error' >&2; exit 218"]
+        return ["sh", "-c", f"echo ok > '{dst}'"]
+    monkeypatch.setattr(ff.encoding, "encode_cmd", fake_cmd)
+    monkeypatch.setattr(ff.options, "GPU_DECODE", True)
+    assert ff.encode("in.mp4", tmp_path / "out.mkv", {}, {"duration": 1}, lambda f: None, lambda p: None) == 3
+    assert calls == [True, False]
+    monkeypatch.setattr(ff.options, "GPU_DECODE", False)  # already on the CPU: nothing to retry with
+    calls.clear()
+    broken.append(True)
+    with pytest.raises(RuntimeError, match="some decoder error"):
+        ff.encode("in.mp4", tmp_path / "out2.mkv", {}, {"duration": 1}, lambda f: None, lambda p: None)
+    assert calls == [False]
+
+
+def test_size_limit_retries_on_cpu_decode_once(phone, tmp_path, monkeypatch):
+    calls = []
+    def fake_run(args, *_a, **_k):
+        calls.append("-hwaccel" in args)
+        if args[-1] != "-":  # the second pass: over the limit the first time, so it encodes again
+            (tmp_path / ".f.mp4.partial").write_bytes(b"x" * (500_000 if len(calls) < 4 else 1000))
+        return (1, "decoder error") if calls[-1] else (0, "")
+    monkeypatch.setattr(ff.encoding, "_run_encode", fake_run)
+    monkeypatch.setattr(ff.options, "GPU_DECODE", True)
+    s = {"encoder": "libx264", "container": "mp4", "fit_bytes": 400_000, "preset": "medium"}
+    info = {**ff.probe(phone), "rotation": 0}  # a rotated one is never decoded on the GPU
+    assert ff.encode(phone, tmp_path / "f.mp4", s, info, lambda f: None, lambda p: None) == 1000
+    assert calls == [True, False, False, False, False]
+    calls.clear()  # the check failed after GPU decoding: the second encode must not decode the same way
+    ff.encode(phone, tmp_path / "f.mp4", s, info, lambda f: None, lambda p: None, gpu_decode=False)
+    assert not any(calls)
+
+
+def test_size_limit_is_kept(phone, tmp_path):
+    s = {"encoder": "libx264", "container": "mp4", "fit_bytes": 400_000, "preset": "medium"}
+    _made(phone, tmp_path / "f.mp4", s)
+    assert 250_000 < (tmp_path / "f.mp4").stat().st_size <= 400_000
+    info = ff.probe(phone)
+    small = ff.fit({**s, "fit_bytes": 120_000}, {**info, "width": 1920, "height": 1080})
+    assert small["max_height"] < 480 and small["audio"]["stereo"]
+    big = ff.fit({**s, "fit_bytes": 10**9}, info)  # no bloating: about the source's own bitrate
+    assert big["video_kbps"] <= 1.5 * info["video_bitrate"] / 1000 + 1 and big["max_height"] is None
+    with pytest.raises(ValueError, match="too small for 6 s"):
+        ff.fit({**s, "fit_bytes": 20_000}, info)
+
+
+def test_estimate_range_and_stopping_an_encode_that_outgrows(phone, tmp_path):
+    e = ff.estimate([(100, 1), (110, 1), (90, 1)], HDR_INFO, {"mode": "opus", "kbps": 128})
+    assert e["low"] < e["total"] < e["high"] and e["high"] - e["total"] == pytest.approx(ff.quality.RANGE * 10 / 3**0.5 * 100)
+    assert ff.estimate([(100, 1)], HDR_INFO, None)["low"] is None
+    dst, seen = tmp_path / "x.mkv", []
+    s = {"encoder": "libx264", "quality": 5, "preset": "ultrafast", "audio": {"mode": "copy"}}
+    long = tmp_path / "long.mkv"
+    ffmpeg("-stream_loop", "19", "-i", str(phone), "-c", "copy", str(long))
+    with pytest.raises(ff.Outgrown, match="bigger"):
+        ff.encode(long, dst, s, ff.probe(long), seen.append, lambda _p: None, stop_over=1_000_000)
+    assert not list(tmp_path.glob("*x.mkv*")) and 0.5 <= seen[-1] < 0.95
+
+
+def test_tonemapped_encode_is_sdr_without_hdr10_metadata(clip, tmp_path, monkeypatch):
+    monkeypatch.setattr(ff.options, "TONEMAP", {"name": "cpu", "label": "CPU", "fps4k": 24.0})
+    hdr = tmp_path / "hdr.mkv"
+    ffmpeg("-i", clip[1], "-t", 4, "-an", "-c:v", "libx265", "-crf", 20, "-preset", "ultrafast",
+           "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:"
+           "colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)"
+           "L(10000000,1):max-cll=1000,400", hdr)
+    info = ff.probe(hdr)
+    assert info["hdr"] and ff.encoding._hdr10_data(hdr, "0") == set(ff.encoding._HDR10)
+    s = {"encoder": "libx265", "quality": 30, "preset": "ultrafast", "audio": None}
+    keep, sdr = tmp_path / "keep.mkv", tmp_path / "sdr.mkv"
+    ff.encode(hdr, keep, s, info, lambda f: None, lambda p: None)
+    ff.check_output(hdr, info, keep, s)  # HDR kept: tags and HDR10 metadata carried over
+    tm = {**s, "tonemap": True}
+    assert ff.settings_key(tm) != ff.settings_key(s)
+    ff.encode(hdr, sdr, tm, info, lambda f: None, lambda p: None)
+    ff.check_output(hdr, info, sdr, tm)
+    out = ff.probe(sdr)
+    assert not out["hdr"] and out["color"]["color_transfer"] == "bt709" and not ff.encoding._hdr10_data(sdr, "v:0")
+    with pytest.raises(RuntimeError, match="colours"):  # an HDR encode where SDR was planned
+        ff.check_output(hdr, info, keep, tm)
+    with pytest.raises(RuntimeError, match="colours"):
+        ff.check_output(hdr, info, sdr, s)
+    # scored against the source through the same tonemapper: close to the untonemapped HDR encode's score
+    size = (info["width"], info["height"])
+    clip_out = tmp_path / "clip.mkv"
+    ff.stills._atomic_ffmpeg(clip_out, ff.stills._clip_cmd(hdr, info, 0.0, 3.0, tm, clip_out), "encode")
+    assert ff.quality.vmaf(hdr, info, 0.0, 3.0, clip_out, size, tonemap=True) > 80
+
+
+def test_interlaced_videos_are_refused_unless_deinterlaced(tmp_path, monkeypatch):
+    def make(name, *args):
+        subprocess.run(["ffmpeg", "-v", "error", *args, str(tmp_path / name)], check=True)
+        return ff.probe(tmp_path / name)
+    lavfi = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", "2"]
+    plain = make("plain.mp4", *lavfi, "-c:v", "libx264", "-pix_fmt", "yuv420p")
+    mpeg2 = ["-c:v", "mpeg2video", "-q:v", "3", "-flags", "+ildct+ilme"]
+    # two moments woven into each frame, as an interlaced camera films
+    interlaced = make("interlaced.ts", *lavfi, "-vf", "scroll=h=0.02,tinterlace=interleave_top,setfield=tff", *mpeg2)
+    unflagged = make("unflagged.ts", *lavfi, "-vf", "scroll=h=0.02,tinterlace=interleave_top,setfield=prog",
+                     "-c:v", "mpeg2video", "-q:v", "3")
+    clean = make("clean.ts", *lavfi, "-vf", "setfield=tff", *mpeg2)  # flagged, but no comb lines
+    s = {"encoder": "libx264", "quality": 24, "preset": "medium"}
+    assert ff.video_args(s, plain) and ff.video_args(s, clean)
+    for info, why in ((interlaced, "interlaced"), (unflagged, "interlaced")):
+        with pytest.raises(ValueError, match=why):
+            ff.video_args(s, info)
+    assert ff.settings_key(s, plain) == ff.settings_key(s) != ff.settings_key(s, interlaced)
+    monkeypatch.setattr(ff.options, "DEINTERLACE", True)  # turned on in Settings
+    assert ff.commands.DEINT not in str(ff.video_args(s, plain)) and ff.commands.DEINT not in str(ff.video_args(s, clean))
+    for name, info in (("interlaced", interlaced), ("unflagged", unflagged)):
+        src, out = tmp_path / f"{name}.ts", tmp_path / f"{name}.mkv"
+        ff.encode(src, out, {**s, "audio": {"mode": "copy"}}, info, on_progress=lambda *a: None, set_proc=lambda p: None)
+        assert not ff.probing._combed(out, 0, 1)
+        ff.encoding.check_timing(src, info, out)  # every frame kept, at its time
+        # the reference is deinterlaced too: against the combed source this scores far lower
+        clip = tmp_path / f"{name}_clip.mkv"
+        subprocess.run(ff.stills._clip_cmd(src, info, 0, 1, s, clip), check=True)
+        assert ff.quality.vmaf(src, info, 0, 1, clip, (320, 240)) > ff.quality.vmaf(src, {**info, "interlaced": False}, 0, 1, clip, (320, 240)) + 5
+
+
+@pytest.mark.parametrize("ext,seconds", [("mp4", 5), ("mkv", 220)])  # 220 s: verify samples it
+def test_encode_keeps_cover_art(tmp_path, ext, seconds):
+    cover, plain, src, out = tmp_path / "cover.png", tmp_path / "plain.mkv", tmp_path / f"src.{ext}", tmp_path / "out.mkv"
+    ffmpeg("-f", "lavfi", "-i", "color=red:size=60x90", "-frames:v", 1, cover)
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x120:rate=5", "-f", "lavfi", "-i", "sine", "-t", seconds,
+           "-c:v", "libx264", "-c:a", "aac", plain)
+    if ext == "mkv":
+        font = tmp_path / "a.ttf"
+        font.write_bytes(b"font")
+        ffmpeg("-i", plain, "-c", "copy", "-attach", font, "-metadata:s:t:0", "mimetype=font/ttf",
+               "-attach", cover, "-metadata:s:t:1", "mimetype=image/png", "-metadata:s:t:1", "filename=small_cover.png", src)
+    else:
+        ffmpeg("-i", plain, "-i", cover, "-map", 0, "-map", 1, "-c", "copy", "-disposition:v:1", "attached_pic", src)
+    s = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": None}
+    info = ff.probe(src)
+    assert len(info["covers"]) == 1 and info["attachments"] == (ext == "mkv")
+    ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+    ff.verify(out, info["duration"], keys=ff.check_output(src, info, out, s))
+    got = ff.probe(out)
+    assert [c["name"] for c in got["covers"]] == ["small_cover.png" if ext == "mkv" else "cover.png"]
+    assert got["attachments"] == info["attachments"]
+    (tmp_path / "x").mkdir()
+    assert ff.encoding.save_covers(out, got, tmp_path / "x")[0].read_bytes() == cover.read_bytes()
+    ff.encode(src, out, s, {**info, "covers": []}, lambda f: None, lambda p: None)
+    with pytest.raises(RuntimeError, match="attachment"):  # a lost cover is reported
+        ff.check_output(src, info, out, s)
+
+
+def test_copied_bluray_pcm_becomes_flac(tmp_path):
+    src, out = tmp_path / "a.m2ts", tmp_path / "out.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25", "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3", "-t", 2,
+           "-map", 0, "-map", 1, "-map", 1, "-c:v", "libx264", "-c:a:0", "ac3", "-c:a:1", "pcm_bluray", "-sample_fmt:a:1", "s32",
+           "-ac", 2, src)
+    s, info = {"encoder": "libx264", "quality": 30, "preset": "ultrafast", "audio": {"mode": "copy"}}, ff.probe(src)
+    ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+    assert [a["codec"] for a in ff.probe(out)["audio"]] == ["ac3", "flac"]
+    def samples(p):
+        return ff.encoders.run(["ffmpeg", "-v", "error", "-i", str(p), "-map", "0:a:1", "-c:a", "pcm_s32le", "-f", "md5", "-"]).stdout
+    assert samples(src) == samples(out) != ""
+
+
+@pytest.mark.parametrize("container", ["mkv", "mp4"])
+def test_upright_phone_clips_encode_upright_and_copies_keep_the_tag(phone, tmp_path, container):
+    info = ff.probe(phone)
+    assert (info["width"], info["height"]) == (360, 640)
+    assert not ff.gpu_decodes({"encoder": "libx264"}, info)  # the filter that turns it takes CPU frames
+    out = _made(phone, tmp_path / f"e.{container}", {"encoder": "libx264", "container": container})
+    assert (out["width"], out["height"], out["rotation"], out["tagged"]) == (360, 640, 0, True)
+    out = _made(phone, tmp_path / f"c.{container}", {"encoder": "copy", "quality": 0, "container": container})
+    assert out["rotation"] == info["rotation"] and out["remuxed"] and not out["tagged"]  # so it can still be encoded
+    assert ff.commands.scaled_size({**info, "width": 1080, "height": 1920}, 1080) is None  # upright 1080p is 1080p
+    assert ff.commands.scaled_size({**info, "width": 1080, "height": 1920}, 720) == (720, 1280)
+
+
+def test_mp4_converts_what_it_cannot_hold_and_says_so(tmp_path):
+    srt = tmp_path / "s.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n")
+    src = tmp_path / "a.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=4", "-f", "lavfi", "-i", "sine=d=4", "-i", str(srt), "-map", "0",
+           "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "pcm_s16le", "-c:s", "ass", "-attach", str(srt),
+           "-metadata:s:t", "mimetype=text/plain", str(src))
+    s = {"encoder": "libx265", "container": "mp4"}
+    out = _made(src, tmp_path / "a.mp4", s)
+    assert [a["codec"] for a in out["audio"]] == ["aac"] and [x["codec"] for x in out["subs"]] == ["mov_text"]
+    assert ff.mp4_losses(s, ff.probe(src)) == ["subtitle styling", "attached fonts", "pcm_s16le audio (converted to AAC)"]
+    assert ff.mp4_losses({**s, "container": "mkv"}, ff.probe(src)) == []
+    tag = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_tag_string", "-select_streams", "v", "-of",
+                          "csv=p=0", str(tmp_path / "a.mp4")], capture_output=True, text=True, check=True).stdout.strip()
+    assert tag == "hvc1"  # Apple players refuse hev1
+    with pytest.raises(ValueError, match="can't hold vp8"):
+        ff.video_args({"encoder": "copy", "container": "mp4"}, {**ff.probe(src), "video_codec": "vp8"})
+
+
+@pytest.mark.parametrize("container", ["mkv", "mp4"])
+def test_trim_keeps_exactly_its_frames(clip, phone, tmp_path, container):
+    dst = tmp_path / f"t.{container}"
+    out = _made(phone, dst, {"encoder": "libx264", "container": container}, [1.5, 4.0])
+    assert out["duration"] == pytest.approx(2.5, abs=0.15)  # copied audio starts with the picture, not at a keyframe
+    info = ff.trimmed(ff.probe(phone), [1.5, 4.5])  # the wrong part: caught
+    with pytest.raises(RuntimeError, match="frames"):
+        ff.encoding.check_timing(phone, info, dst)
+    for bad in ([4, 3], [100, None]):
+        with pytest.raises(ValueError, match="trim"):
+            ff.trimmed(info, bad)
+    with pytest.raises(ValueError, match="re-encoded"):
+        ff.video_args({"encoder": "copy"}, info)

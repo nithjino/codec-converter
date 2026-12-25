@@ -1,0 +1,360 @@
+"""When an original is deleted, trashed or kept, and the links to it: the second half of app/worker.py."""
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from helpers import (
+    empty_app,
+    fake_encode,
+    ffmpeg,
+    finished_jobs,
+    fresh_main,
+    media_folder,
+    poll,
+    signed_in,
+)
+
+from app import ffmpeg as ff
+
+
+def _checking_job(root, cache, **extra):
+    """A finished encode whose check a restart cut short, saved the way a killed container leaves it."""
+    src, dst = root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep1-encoded.mkv"
+    settings = {"encoder": "libx264", "quality": 30, "preset": "veryfast", "max_height": 480,
+                "audio": {"mode": "copy", "kbps": 128}}
+    ff.encode(src, dst, settings, ff.probe(src), on_progress=lambda *a: None, set_proc=lambda p: None)
+    cache.mkdir()
+    job = {"id": 1, "src": "Show/S01/ep1.mkv", "dst": "Show/S01/ep1-encoded.mkv", "settings": settings,
+           "state": "running", "phase": "verifying", "src_key": ff.file_key(src), "progress": 1.0, "error": None,
+           "size_in": src.stat().st_size, "size_out": None, "estimate": None, "original_deleted": False,
+           "delete_original": True, "delete_bad_output": True, **extra}
+    (cache / "jobs.json").write_text(json.dumps([job]))
+    (cache / "queue.json").write_text(json.dumps({"paused": True}))
+    return src, dst
+
+
+@pytest.fixture
+def replacing(clip, tmp_path, monkeypatch):
+    """run() encodes src to out, in another library, with Delete original on, and returns the finished job."""
+    root = media_folder(clip, tmp_path, monkeypatch)
+    (root / "Movies" / "Out").mkdir()
+    main = fresh_main()
+    with signed_in(main) as c:
+        def run(**more):
+            c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264", "quality": 30, "preset": "veryfast",
+                                      "max_height": 480, "output": "Movies/Out", "delete_original": True, **more})
+            return finished_jobs(c)[-1]
+        yield SimpleNamespace(c=c, main=main, root=root, run=run, src=root / "Show" / "S01" / "ep1.mkv",
+                              out=root / "Movies" / "Out" / "Show" / "S01" / "ep1-encoded.mkv")
+
+
+def test_a_failed_check_keeps_the_original(replacing, monkeypatch):
+    r, real = replacing, ff.probe
+    with monkeypatch.context() as m:  # the output looks truncated
+        m.setattr(ff, "probe", lambda p: {**real(p), "duration": 1.0} if p == r.out else real(p))
+        j = r.run()
+    assert j["state"] == "done" and "original kept" in j["error"] and not j["original_deleted"]
+    assert r.src.exists()
+    r.out.unlink()
+    def broken(*_a):
+        raise RuntimeError("the output doesn't decode cleanly")
+    monkeypatch.setattr(ff, "verify", broken)  # right length but doesn't decode cleanly
+    j = r.run()
+    assert "original kept: the output doesn't decode cleanly" in j["error"] and not j["original_deleted"]
+    assert r.src.exists() and r.out.exists()  # by default the encode stays too
+    r.out.unlink()
+    before = r.c.get("/api/totals").json()["before"]
+    j = r.run(delete_original=False, delete_bad_output=True)  # asked to: the encode is deleted and the job fails, for Retry
+    assert j["state"] == "failed" and j["error"].startswith("encoded file deleted:"), j
+    assert not r.out.exists() and r.src.exists()
+    assert r.c.get("/api/totals").json()["before"] == before  # a deleted encode saved nothing
+
+
+def test_cancel_during_the_check_keeps_the_original(replacing, monkeypatch):
+    r = replacing
+    queue = r.main.queue
+    monkeypatch.setattr(ff, "verify", lambda *a: queue.cancel_job(next(j["id"] for j in queue.jobs if j["state"] == "running")))
+    r.run()
+    poll(lambda: queue._procs, lambda p: not p)  # the worker is done with the job, not only marked cancelled
+    j = r.c.get("/api/jobs").json()[-1]
+    assert j["state"] == "cancelled" and not j["original_deleted"], j
+    assert r.src.exists() and r.out.exists()
+
+
+def test_hardlinks_follow_the_encode(replacing, tmp_path):
+    r = replacing
+    outside = tmp_path / "outside.mkv"  # a hardlink the media folder can't see: it would keep the data
+    os.link(r.src, outside)
+    j = r.run()
+    assert j["state"] == "done" and "found 0 of its 1" in j["error"] and not j["original_deleted"], j
+    assert r.src.exists()
+    outside.unlink()
+    r.out.unlink()
+    lib = r.root / "Movies" / "lib"  # a sorted library holding another name for the original
+    lib.mkdir()
+    os.link(r.src, lib / "ep1.mp4")
+    (lib / "ep1.mkv").write_bytes(b"other")  # the name the link would become is taken: keep everything
+    j = r.run()
+    assert "Movies/lib/ep1.mkv already exists" in j["error"] and not j["original_deleted"], j
+    assert r.src.exists() and (lib / "ep1.mp4").stat().st_ino == r.src.stat().st_ino
+    (lib / "ep1.mkv").unlink()
+    r.out.unlink()
+    j = r.run()  # the library name is pointed at the output, then the original goes
+    assert j["state"] == "done" and j["original_deleted"] and j["error"] is None, j
+    assert j["relinked"] == ["Movies/lib/ep1.mkv"]
+    assert not r.src.exists() and not (lib / "ep1.mp4").exists()
+    assert (lib / "ep1.mkv").stat().st_ino == r.out.stat().st_ino and r.out.stat().st_nlink == 2
+    assert [p.name for p in lib.iterdir()] == ["ep1.mkv"]  # no .relink temp left behind
+
+
+def test_symlinks_follow_the_encode(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src, dst = root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep1-encoded.mkv"
+    shutil.copy(src, dst)
+    movies = root / "Movies"
+    (movies / "abs.mp4").symlink_to(src)
+    (movies / "rel.mp4").symlink_to(os.path.relpath(src, movies))
+    (movies / "chain.mp4").symlink_to(movies / "abs.mp4")
+    (tmp_path / "outside.mkv").write_bytes(b"x")
+    (movies / "out.mkv").symlink_to(tmp_path / "outside.mkv")
+    # a queued folder's links become the files they point to; one outside the libraries is left out
+    assert main.library._videos_under(movies) == [src]
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}}
+    main.worker._delete_original(job, src, dst, ff.probe(src))
+    assert job["original_deleted"] and job["error"] is None and not src.exists()
+    for name in ("abs", "rel", "chain"):
+        assert not (movies / f"{name}.mp4").is_symlink()
+        assert (movies / f"{name}.mkv").resolve() == dst, name
+    assert os.path.isabs(os.readlink(movies / "abs.mkv")) and not os.path.isabs(os.readlink(movies / "rel.mkv"))
+    # a job queued under a link's own name keeps it: deleting the link would free nothing
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}}
+    main.worker._delete_original(job, movies / "abs.mkv", dst, ff.probe(dst))
+    assert not job["original_deleted"] and "symlink" in job["error"] and (movies / "abs.mkv").is_symlink()
+
+
+def test_symlink_search_is_shared_and_rechecks_each_link(tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch)
+    show = main.library.MEDIA_ROOT / "Show"
+    show.mkdir(parents=True, exist_ok=True)
+    for n in "ab":
+        (show / f"{n}.mkv").write_bytes(b"x")
+        (show / f"{n}-link.mkv").symlink_to(show / f"{n}.mkv")
+    walks, walk = [], main.library._walk
+    monkeypatch.setattr(main.worker, "_walk", lambda d: walks.append(d) or walk(d))
+    assert main.worker._symlinks_to({show / "a.mkv"}) == [(show / "a-link.mkv", show / "a.mkv")]
+    (show / "b-link.mkv").unlink()  # gone since the search
+    assert main.worker._symlinks_to({show / "b.mkv"}) == []
+    once = len(walks)
+    monkeypatch.setattr(main.worker, "_links", (time.monotonic() - main.worker.LINKS_SECONDS - 1, []))  # an hour later
+    assert main.worker._symlinks_to({show / "a.mkv"}) and len(walks) == 2 * once
+
+
+def test_replace_in_place_and_trash(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    src = root / "Show" / "S01" / "ep1.mkv"
+    encoded = root / "Show" / "S01" / "ep1-encoded.mkv"
+    main = fresh_main()
+    job = {"paths": ["Show"], "encoder": "libx264", "quality": 30, "preset": "veryfast", "max_height": 480}
+
+    def run(**kw):
+        assert c.post("/api/jobs", json={**job, **kw}).status_code == 200
+        return finished_jobs(c)[-1]
+
+    with signed_in(main) as c:
+        assert {"rename", "trash"} <= set(c.get("/api/capabilities").json()["features"])
+        for bad in ({"rename": True}, {"trash": True}, {"rename": True, "delete_original": True, "output": "Movies"}):
+            assert c.post("/api/jobs", json={**job, **bad}).status_code == 400, bad
+        original = src.read_bytes()
+        j = run(delete_original=True, rename=True, trash=True)
+        assert j["state"] == "done" and j["renamed"] and j["dst"] == "Show/S01/ep1.mkv" and j["error"] is None, j
+        assert ff.probe(src)["tagged"] and not encoded.exists()  # the encode holds the original's name
+        trashed = root / main.queue.trash[0]["path"]
+        assert trashed.read_bytes() == original and trashed.is_relative_to(root / main.library.TRASH_DIR)
+        assert j["trashed_until"] > time.time() + 6 * 86400  # TRASH_DAYS defaults to 7
+        assert c.delete(f"/api/jobs/{j['id']}").status_code == 409  # only this job can restore it: it stays
+        for which in ("completed", "done", "all"):
+            c.delete(f"/api/jobs?which={which}")
+            assert j["id"] in [x["id"] for x in c.get("/api/jobs").json()], which
+        assert run()["error"] == "already encoded by codec-converter"  # queued again: it's ours, so skipped
+
+        assert c.post(f"/api/jobs/{j['id']}/restore").status_code == 200
+        assert src.read_bytes() == original and ff.probe(encoded)["tagged"]  # encode back under its -encoded name
+        assert not main.queue.trash and not any((root / main.library.TRASH_DIR).iterdir())  # no empty folders left behind
+        j = next(x for x in c.get("/api/jobs").json() if x["id"] == j["id"])
+        assert not j["original_deleted"] and j["trashed_until"] is None and j["dst"] == "Show/S01/ep1-encoded.mkv"
+        assert c.post(f"/api/jobs/{j['id']}/restore").status_code == 409
+
+        encoded.unlink()
+        j = run(delete_original=True, rename=True)  # no trash: deleted at once, as before
+        assert j["original_deleted"] and j["renamed"] and j["trashed_until"] is None and not main.queue.trash, j
+        assert ff.probe(src)["tagged"] and not any((root / main.library.TRASH_DIR).iterdir())
+
+        mp4 = root / "Movies" / "m.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip[1]), "-c", "copy", str(mp4)], check=True)
+        (root / "Movies" / "m.mkv").write_bytes(b"other")  # the name the encode would take is taken
+        j = run(paths=["Movies/m.mp4"], delete_original=True, rename=True, trash=True)
+        assert j["original_deleted"] and not j["renamed"] and j["dst"] == "Movies/m-encoded.mkv", j
+        assert j["error"] == "kept the -encoded name: Movies/m.mkv already exists"
+        assert (root / "Movies" / "m.mkv").read_bytes() == b"other" and not mp4.exists()
+        main.queue.purge_trash(time.time() + 6 * 86400)  # not due yet
+        assert len(main.queue.trash) == 1
+        main.queue.purge_trash(time.time() + 8 * 86400)
+        assert not main.queue.trash and not any((root / main.library.TRASH_DIR).iterdir())
+        assert next(x for x in c.get("/api/jobs").json() if x["id"] == j["id"])["trashed_until"] is None
+
+
+def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIA_ROOT", str(tmp_path / "m"))
+    monkeypatch.setenv("CACHE_ROOT", str(tmp_path / "cache"))
+    main = fresh_main()
+    src = main.library.MEDIA_ROOT / "Movies" / "a.mkv"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"x")
+    job = {"id": 1, "src": "Movies/a.mkv", "trashed_until": None}
+    (main.library.MEDIA_ROOT / main.library.TRASH_DIR).write_bytes(b"")  # a file in the way: the move fails and nothing is recorded
+    with pytest.raises(RuntimeError, match="couldn't move it"):
+        main.worker._to_trash(job, src)
+    assert src.exists() and not main.queue.trash and job["trashed_until"] is None
+    (main.library.MEDIA_ROOT / main.library.TRASH_DIR).unlink()
+    monkeypatch.setattr(ff, "sync", lambda _p: (_ for _ in ()).throw(KeyboardInterrupt))  # killed right after the move
+    with pytest.raises(KeyboardInterrupt):
+        main.worker._to_trash(job, src)
+    saved = json.loads(main.library.TRASH_FILE.read_text())
+    assert not src.exists() and (main.library.MEDIA_ROOT / saved[0]["path"]).read_bytes() == b"x"
+
+
+def test_bigger_encode_never_replaces_the_original(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src, dst = root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep1-encoded.mkv"
+    fake_encode(main, monkeypatch, src.stat().st_size + 1)
+    with signed_in(main) as c:
+        job = {"paths": ["Show/S01/ep1.mkv"], "encoder": "libx264", "quality": 30, "delete_original": True}
+        c.post("/api/jobs", json=job)  # deleted by default
+        js = finished_jobs(c)
+        assert js[-1]["state"] == "skipped" and "bigger" in js[-1]["error"] and not js[-1]["original_deleted"], js[-1]
+        assert src.exists() and not dst.exists()
+        assert c.get("/api/totals").json()["before"] == 0  # nothing saved, nothing counted
+        c.post("/api/jobs", json={**job, "delete_bigger": False})  # kept, and so is the original
+        js = finished_jobs(c)
+        assert js[-1]["state"] == "done" and "original kept" in js[-1]["error"] and not js[-1]["original_deleted"]
+        assert src.exists() and dst.exists()
+
+
+def test_original_changed_during_encode_is_kept(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src = root / "Show" / "S01" / "ep1.mkv"
+    fake_encode(main, monkeypatch, 100, then=lambda p: p.open("ab").write(b"new"))  # an upgrade, a tagger
+    with signed_in(main) as c:
+        c.post("/api/jobs", json={"paths": ["Show/S01/ep1.mkv"], "encoder": "libx264", "quality": 30,
+                                  "delete_original": True})
+        js = finished_jobs(c)
+        assert "changed while it was being encoded" in js[-1]["error"] and not js[-1]["original_deleted"], js[-1]
+        assert src.exists()
+        assert c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264", "tonemap": True}).status_code == (
+            200 if ff.options.TONEMAP else 400)
+
+
+def test_a_source_replaced_while_queued_is_judged_by_its_new_size(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src = root / "Show" / "S01" / "ep1.mkv"
+    small = tmp_path / "small.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-t", "1", "-c", "copy", str(small)], check=True)
+    new = small.stat().st_size
+    assert new + 1 < src.stat().st_size
+    fake_encode(main, monkeypatch, new + 1)  # smaller than the file that was queued, bigger than the one there now
+    with signed_in(main) as c:
+        c.post("/api/queue", json={"paused": True})
+        c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264", "quality": 30, "delete_original": True})
+        shutil.copy(small, src)
+        c.post("/api/queue", json={"paused": False})
+        j = finished_jobs(c)[0]
+    assert (j["state"], j["size_in"], j["original_deleted"]) == ("skipped", new, False) and src.stat().st_size == new, j
+
+
+def test_a_source_replaced_before_a_resumed_check_is_kept(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    src, dst = _checking_job(root, tmp_path / "cache")
+    main = fresh_main()
+    with signed_in(main) as c:
+        os.utime(src, (1, 1))  # same pictures, so the check passes, but another file
+        c.post("/api/queue", json={"paused": False})
+        j = finished_jobs(c)[0]
+        assert j["state"] == "done" and "changed while it was being encoded" in j["error"]
+        assert src.exists() and dst.exists() and not j["original_deleted"]
+
+
+def test_a_check_cut_short_runs_again_without_encoding_again(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    src, dst = _checking_job(root, tmp_path / "cache", phase="replacing")  # restarted even later: checked again too
+    def no_encode(*_a, **_k):
+        raise AssertionError("encoded again")
+    monkeypatch.setattr(ff, "encode", no_encode)
+    main = fresh_main()
+    real = ff.check_output
+    def broken(*_a):
+        raise ff.ToolBroken("ffmpeg can't start: symbol lookup error")
+    monkeypatch.setattr(ff, "check_output", broken)
+    replacing, go = threading.Event(), threading.Event()
+    links = main.worker._symlinks_to
+    monkeypatch.setattr(main.worker, "_symlinks_to", lambda t: (replacing.set(), go.wait(30), links(t))[2])
+    with signed_in(main) as c:
+        c.post("/api/queue", json={"paused": False})
+        q = poll(lambda: c.get("/api/queue").json(), lambda q: q["paused"] and q["reason"])
+        assert "symbol lookup error" in q["reason"]
+        assert c.get("/api/jobs").json()[0]["state"] == "queued" and dst.exists() and src.exists()
+        monkeypatch.setattr(ff, "check_output", real)
+        c.post("/api/queue", json={"paused": False})
+        assert replacing.wait(60)
+        assert c.delete("/api/jobs/1").status_code == 409  # the original is about to go
+        assert c.post("/api/jobs/1/pause", json={"on": True}).status_code == 409
+        go.set()
+        j = finished_jobs(c)[0]
+        assert (j["state"], j["error"], j["original_deleted"]) == ("done", None, True)
+        assert j["size_out"] == dst.stat().st_size
+
+
+def test_an_avi_longer_than_its_header_says_is_checked_and_replaced(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    src = root / "Movies" / "short.avi"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 24, "-c:v", "mpeg4", "-q:v", 2, src)
+    data = bytearray(src.read_bytes())
+    for at in (data.index(b"avih") + 24, data.index(b"strh") + 40):  # the frame counts: 10 s of the 24
+        data[at:at + 4] = (250).to_bytes(4, "little")
+    src.write_bytes(data)
+    assert ff.probe(src)["duration"] == 10
+    main = fresh_main()
+    with signed_in(main) as c:
+        # its encode has a keyframe at 20 s, past the header's end, which is checked as after a seek
+        c.post("/api/jobs", json={"paths": ["Movies/short.avi"], "encoder": "libx264", "quality": 30,
+                                  "delete_original": True, "delete_bad_output": True})
+        j = finished_jobs(c)[0]
+        assert (j["state"], j["error"], j["original_deleted"]) == ("done", None, True)
+        assert ff.probe(root / j["dst"])["duration"] == 24
+
+
+def test_mp4_never_replaces_an_original_it_cannot_hold(clip, tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch)
+    show = tmp_path / "m" / "Show"
+    srt = tmp_path / "s.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n")
+    ffmpeg("-i", str(clip[1]), "-i", str(srt), "-map", "0", "-map", "1", "-c", "copy", "-c:s", "ass", str(show / "ass.mkv"))
+    shutil.copy(clip[1], show / "plain.mkv")
+    req = {"paths": ["Show"], "encoder": "libx264", "quality": 40, "preset": "ultrafast", "container": "mp4", "audio": "aac",
+           "delete_original": True, "rename": True}
+    with signed_in(main) as c:
+        assert c.post("/api/jobs", json={**req, "paths": ["Show/plain.mkv"], "end": 2}).status_code == 400  # a part
+        assert c.post("/api/jobs", json={**req, "fit_mb": 5}).status_code == 400
+        c.post("/api/jobs", json=req)
+        js = finished_jobs(c)
+    by = {j["src"]: j for j in js}
+    assert by["Show/plain.mkv"]["original_deleted"] and (show / "plain.mp4").exists(), by["Show/plain.mkv"]["error"]
+    assert "subtitle styling" in by["Show/ass.mkv"]["error"] and (show / "ass.mkv").exists()

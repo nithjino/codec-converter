@@ -1,0 +1,151 @@
+"""VMAF, the quality search and the size estimate: app/ffmpeg/quality.py."""
+import subprocess
+
+import pytest
+from helpers import HDR_INFO, MULTI
+
+from app import ffmpeg as ff
+
+FAKE_INFO = {"duration": 100, "width": 640, "height": 480, "hdr": False, "audio_bytes": 0, "audio": [], "video_index": 0, "start": 0.0}
+
+
+def _fake_scores(monkeypatch, score):
+    """Make ff.score cheap: score(quality, clip number) instead of an encode and VMAF. Returns the clips it scored."""
+    done = []
+    monkeypatch.setattr(ff.stills, "_clip_cmd", lambda _src, _info, start, _secs, settings, _out: [settings["quality"], start])
+    monkeypatch.setattr(ff.stills, "_atomic_ffmpeg", lambda out, args, _what: (done.append(args), out.write_bytes(b"x")))
+    monkeypatch.setattr(ff.stills, "_check_video_goes_on", lambda *_a: None)  # it would run ffprobe on "src" each time
+    monkeypatch.setattr(ff.quality, "vmaf", lambda *_a: score(done[-1][0], int(done[-1][1] // 20)))
+    return done
+
+
+def test_vmaf_target_check():
+    assert ff.check_target("90") == 90.0
+    for bad in ("120", "49", "nan"):
+        with pytest.raises(ValueError):
+            ff.check_target(bad)
+    assert ff.passes({"vmaf": 95.2, "worst": 93.1}, 95) and not ff.passes({"vmaf": 95.2, "worst": 92.9}, 95)
+    assert ff.passes({"vmaf": 90.1, "worst": 88.0}, 90)
+    # average only: a low clip doesn't fail it; every clip: the lowest clip must reach the target itself
+    assert ff.passes({"vmaf": 95.2, "worst": 80.0}, 95, "average") and not ff.passes({"vmaf": 94.9, "worst": 94.9}, 95, "average")
+    assert ff.passes({"vmaf": 96.0, "worst": 95.0}, 95, "worst") and not ff.passes({"vmaf": 97.0, "worst": 94.9}, 95, "worst")
+    assert [ff.floor(95, r) for r in ff.quality.RULES] == [93, None, 95]
+    # average with an allowance: no clip more than gap under the target
+    assert ff.floor(95, "average", 3.5) == 91.5 and ff.floor(95, "both", 9) == 93  # only average takes one
+    assert ff.passes({"vmaf": 95.2, "worst": 91.5}, 95, "average", 3.5) and not ff.passes({"vmaf": 95.2, "worst": 91.4}, 95, "average", 3.5)
+
+
+def test_estimate_math():
+    samples = [(1_000_000, 4.0), (3_000_000, 4.0)]  # avg 500 KB/s
+    e = ff.estimate(samples, HDR_INFO, {"mode": "copy"})
+    assert e["video"] == pytest.approx(500_000 * 100)
+    assert e["audio"] == pytest.approx((640_000 + 128_000) / 8 * 100)
+    assert e["total"] == pytest.approx(e["video"] + e["audio"])
+    e = ff.estimate(samples, HDR_INFO, {"mode": "opus", "kbps": 128})
+    assert e["audio"] == pytest.approx(128_000 / 8 * 2 * 100)
+    unknown = {**HDR_INFO, "audio": [{"index": 1, "bitrate": None}]}
+    assert ff.estimate(samples, unknown, {"mode": "copy"})["audio"] is None
+    assert ff.estimate(samples, {**unknown, "audio_bytes": 5_000}, {"mode": "copy"})["audio"] == 5_000  # measured
+    assert ff.estimate([], HDR_INFO, None)["total"] is None
+
+
+def test_estimate_counts_kept_audio_only():
+    samples = [(500_000, 1.0)]
+    e = ff.estimate(samples, MULTI, {"mode": "copy", "langs": ["eng"]})
+    assert e["audio"] == pytest.approx((640_000 + 128_000) / 8 * 100)
+    e = ff.estimate(samples, MULTI, {"mode": "opus", "kbps": 128, "langs": ["eng"]})
+    assert e["audio"] == pytest.approx(128_000 / 8 * 2 * 100)
+    unknown = {**MULTI, "audio": [{**a, "bitrate": None} for a in MULTI["audio"]], "audio_bytes": 9_000}
+    assert ff.estimate(samples, unknown, {"mode": "copy", "langs": ["eng"]})["audio"] == 6_000  # 2 of 3 tracks
+
+
+def test_tune_finds_smallest_passing_quality(clip, tmp_path, monkeypatch):
+    _root, path = clip
+    monkeypatch.setattr(ff.quality, "TUNE_CLIPS", 2)
+    info = ff.probe(path)
+    with pytest.raises(ff.Cancelled):
+        ff.tune(path, info, {"encoder": "libx264"}, tmp_path, keep_going=lambda: False)
+    steps = []
+    r = ff.tune(path, info, {"encoder": "libx264"}, tmp_path, on_step=steps.append)
+    assert r["vmaf"] >= 95 and r["worst"] >= 93 and len(steps) <= 7
+    worse = r["tried"].get(str(r["quality"] + 1))  # next worse setting either failed or was never needed
+    assert worse is None or worse["vmaf"] < 95 or worse["worst"] < 93
+    assert not list(tmp_path.rglob("*.mkv"))  # clips are deleted after scoring
+    assert ff.tune(path, info, {"encoder": "libx264"}, tmp_path, keep_going=lambda: False) == r  # cached, no work
+    # the score for the chosen setting is the one the search measured: shown instantly, no re-encode
+    chosen = {"encoder": "libx264", "quality": r["quality"], "preset": "medium", "max_height": None}
+    assert ff.score(path, info, chosen, tmp_path, keep_going=lambda: False)["vmaf"] == r["vmaf"]
+    # a downscale is scored at source size, like a player shows it, and scores lower
+    small = ff.score(path, info, {**chosen, "max_height": 480}, tmp_path)
+    assert small["vmaf"] < r["vmaf"] and sum(small["bytes"]) < sum(r["bytes"])
+
+
+def test_tune_from_a_nearby_quality_finds_the_same_answer(tmp_path, monkeypatch):
+    done = _fake_scores(monkeypatch, lambda q, _i: 96.0 if q <= limit else 90.0)
+    tries = {}
+    for limit in (-1, 0, 7, 24, 50, 51):  # -1: nothing passes
+        for first in (None, 0, 22, 25, 51, 999):  # 999: not one of this encoder's qualities
+            r = ff.tune("src", FAKE_INFO, {"encoder": "libx264"}, tmp_path / f"{limit}_{first}", first=first)
+            assert r["quality"] == (None if limit < 0 else limit), (limit, first)
+            tries[limit, first] = len(r["tried"])
+    assert tries[24, 25] == 2 and tries[24, 22] == 4 and max(tries.values()) <= 12
+    assert done
+
+
+def test_tune_stops_a_quality_once_a_clip_rules_it_out(tmp_path, monkeypatch):
+    # clip 3 is the hard one: it falls under the floor (93) first, while the others still pass
+    done = _fake_scores(monkeypatch, lambda q, i: 97.0 - (q > 20) * (i == 3) * 10)
+    r = ff.tune("src", FAKE_INFO, {"encoder": "libx264"}, tmp_path, first=22)
+    assert r["quality"] == 20 and r["worst"] == 97.0 and len(r["bytes"]) == ff.TUNE_CLIPS
+    clips = {q: [int(start // 20) for quality, start in done if quality == q] for q, _ in done}
+    assert clips[22] == [0, 1, 2, 3]  # stopped there
+    assert clips[21] == [3]  # the clip that failed last time goes first
+    assert len(clips[20]) == ff.TUNE_CLIPS
+    # the average alone can rule a quality out too
+    monkeypatch.setattr(ff.quality, "vmaf", lambda *_a: 60.0)
+    r = ff.score("src", FAKE_INFO, {"encoder": "libx264", "quality": 40}, tmp_path,
+                 can_pass=lambda r: ff.passes(r, 95, "average"))
+    assert len(r["bytes"]) == 1
+
+
+def test_cancelled_score_carries_on(tmp_path, monkeypatch):
+    """Two pages measuring different files cancel each other on every poll: each run must still get one clip further."""
+    info = {"duration": 100, "width": 640, "height": 480, "hdr": False, "video_index": 0, "start": 0.0}
+    encoded = []
+    monkeypatch.setattr(ff.stills, "_clip_cmd", lambda *_a: [])
+    monkeypatch.setattr(ff.stills, "_atomic_ffmpeg", lambda out, *_a: (encoded.append(out.name), out.write_bytes(b"x" * len(encoded))))
+    monkeypatch.setattr(ff.quality, "vmaf", lambda *_a: 90.0 + len(encoded))
+    s = {"encoder": "libx264", "quality": 28}
+    for n in range(1, ff.TUNE_CLIPS):
+        with pytest.raises(ff.Cancelled):
+            ff.score("src", info, s, tmp_path, keep_going=lambda n=n: len(encoded) < n)
+        assert len(encoded) == n
+    r = ff.score("src", info, s, tmp_path)
+    assert len(encoded) == len(set(encoded)) == ff.TUNE_CLIPS  # no clip measured twice
+    assert (r["vmaf"], r["worst"], r["bytes"]) == (93.0, 91.0, [1, 2, 3, 4, 5])
+    assert not list(tmp_path.rglob("*.mkv"))
+
+
+def test_vmaf_pairs_frames_across_clocks(tmp_path):
+    src = tmp_path / "src.mp4"  # 29.97 fps in MP4 keeps a 1/11988 clock; the MKV clip rounds to 1 ms
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=2997/100", "-t", "8",
+                    "-c:v", "libx264", "-crf", "18", str(src)], check=True)
+    info = ff.probe(src)
+    clip = tmp_path / "clip.mkv"
+    ff.stills._atomic_ffmpeg(clip, ff.stills._clip_cmd(src, info, 2.0, 4.0, {"encoder": "libx264", "quality": 0}, clip), "encode")
+    assert ff.quality.vmaf(src, info, 2.0, 4.0, clip, (320, 240)) > 97  # lossless: frames paired one off scored ~60
+
+
+def test_vmaf_tonemaps_hdr(clip, tmp_path):
+    hdr = tmp_path / "hdr.mkv"  # the test pattern tagged as HDR10, enough to take the HDR path
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(clip[1]), "-t", "6", "-an", "-c:v", "libx265", "-crf", "16",
+                    "-pix_fmt", "yuv420p10le", "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+                    "-x265-params", "log-level=error", str(hdr)], check=True)
+    info = ff.probe(hdr)
+    assert info["hdr"]
+    enc = tmp_path / "enc.mkv"
+    s = {"encoder": "libx265", "quality": 36, "preset": "ultrafast"}
+    ff.stills._atomic_ffmpeg(enc, ff.stills._clip_cmd(hdr, info, 1.0, 4.0, s, enc), "encode")
+    size = (info["width"], info["height"])
+    mapped, raw = ff.quality.vmaf(hdr, info, 1.0, 4.0, enc, size), ff.quality.vmaf(hdr, {**info, "hdr": False}, 1.0, 4.0, enc, size)
+    assert 0 < mapped < 100 and abs(mapped - raw) > 0.5  # scored after tone mapping, not on raw PQ pixels

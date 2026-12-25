@@ -282,6 +282,12 @@ The page is `app/static/`: `index.html`, `style.css` and these scripts, with no 
 
 The scripts share their names, and `index.html` loads them in order: code that runs as a file loads can only use names from the files above it. To find the code behind a button, search `app/static` for its `id`. To follow it to the server, search `app/` for the `/api/...` address it calls.
 
+The tests are in `tests/`, one file for each app file: `tests/test_queue.py` tests `app/queue.py`. `test_replacing.py` covers the part of `worker.py` that deletes or keeps originals. Shared helpers are in `helpers.py`, and the shared videos in `conftest.py`. To test one file:
+
+```bash
+.venv/bin/python -m pytest -q tests/test_queue.py
+```
+
 ## Notes
 
 - **Login.** The sign-in page checks `APP_USER` and `APP_PASSWORD`, and the app won't start without them unless `LOGIN=off`. A session lasts 30 days, but a restart signs you out. After 10 wrong passwords in a minute, sign-in pauses for a minute. The app uses plain HTTP, so keep it on your LAN.

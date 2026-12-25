@@ -1,0 +1,94 @@
+"""Reading a file's details, and picking the tracks to keep: app/ffmpeg/probing.py."""
+import json
+import subprocess
+
+from helpers import (
+    MULTI,
+    ffmpeg,
+)
+
+from app import ffmpeg as ff
+
+
+def test_probe_reads_track_names(tmp_path):
+    path = tmp_path / "named.mkv"
+    srt = tmp_path / "s.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:00,500\nhi\n")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-f", "lavfi",
+                    "-i", "sine", "-i", str(srt), "-t", "1", "-map", "0", "-map", "1", "-map", "2",
+                    "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt",
+                    "-metadata:s:a:0", "title=Commentary", "-metadata:s:s:0", "title=English SDH",
+                    "-metadata:s:s:0", "language=eng", str(path)], check=True)
+    info = ff.probe(path)
+    assert info["audio"][0]["title"] == "Commentary"
+    assert (info["subs"][0]["title"], info["subs"][0]["lang"]) == ("English SDH", "eng")
+
+
+def test_length_of_a_file_that_does_not_state_it(tmp_path):
+    src = tmp_path / "live.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 3, "-c:v", "libx264", "-live", 1, src)
+    assert "duration" not in json.loads(ff.encoders.run(["ffprobe", "-v", "error", "-show_format", "-of", "json", str(src)]).stdout)["format"]
+    assert abs(ff.probe(src)["duration"] - 3) < 0.1 and abs(ff.quick_info(src)["duration"] - 3) < 0.1
+
+
+def test_non_utf8_tags_dont_break_probe_or_encode(tmp_path):
+    src = tmp_path / "sjis.mp4"  # an Apple handler name in Shift-JIS, which ffmpeg prints as raw bytes
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-f", "lavfi",
+                    "-i", "sine", "-t", "2", "-c:v", "libx264", "-c:a", "aac",
+                    b"-metadata:s:a", b"handler_name=Apple " + "サウンド".encode("shift_jis"), str(src)], check=True)
+    assert b"\x83" in subprocess.run(["ffmpeg", "-hide_banner", "-i", str(src)], capture_output=True, check=False).stderr
+    info = ff.probe(src)
+    dst = tmp_path / "out.mkv"
+    ff.encode(src, dst, {"encoder": "libx264", "quality": 30, "preset": "veryfast", "audio": None}, info,
+              lambda *a: None, lambda p: None)
+    assert dst.exists()
+
+
+def test_likely_saving():
+    q = {"width": 1920, "height": 1080, "fps": 24.0, "duration": 100.0, "size": 200_000_000, "audio_bits": 640_000}
+    video = 1920 * 1080 * 24 * 100 * ff.probing.TARGET_BPP / 8
+    assert ff.likely_saving(q) == round(200_000_000 - video - 640_000 * 100 / 8)
+    assert ff.likely_saving({**q, "size": 1_000}) == 0  # already small: nothing to gain, never negative
+
+
+def test_kept_streams():
+    audio, subs = ff.probing.kept_streams(MULTI, ["eng"])
+    assert [a["index"] for a in audio] == [1, 3]  # untagged kept: its language is unknown
+    assert [s["index"] for s in subs] == [4, 6, 7]  # forced and untagged kept
+    assert ff.probing.kept_streams(MULTI, []) == (MULTI["audio"], MULTI["subs"])
+    captions = [{"index": 8, "codec": "dvb_teletext"}, {"index": 9, "codec": "eia_608"}]  # MKV can't hold these
+    for langs in ([], ["eng"]):
+        assert ff.probing.kept_streams({**MULTI, "subs": MULTI["subs"] + captions}, langs) == ff.probing.kept_streams(MULTI, langs)
+    only_ger = {**MULTI, "audio": MULTI["audio"][1:2]}
+    assert ff.probing.kept_streams(only_ger, ["jpn"])[0] == only_ger["audio"]  # never silent
+    french = {**MULTI, "audio": [{"index": 1, "lang": "fre"}, {"index": 2, "lang": "fre"}]}
+    assert ff.probing.kept_streams(french, ["eng"])[0] == french["audio"]  # a film in one other language keeps its audio
+    lone = {**MULTI, "audio": [{"index": 1, "lang": "ger"}], "subs": [{"index": 4, "codec": "subrip", "lang": "ger"}]}
+    assert ff.probing.kept_streams(lone, ["eng"]) == (lone["audio"], lone["subs"])  # a file's only audio and subtitle tracks stay
+
+
+def test_seeks_land_on_the_asked_frame(tmp_path):
+    """Old open-GOP encodes mark I-frames the decoder can't start from as keyframes, so a plain fast seek lands
+    seconds late (wrong preview frame) or past a short clip's end (empty clip, VMAF fails). Made here by encoding
+    open-GOP x264 with a real IDR only every 5 s and stripping the recovery-point SEI that would make the rest usable."""
+    og, bad = tmp_path / "og.mkv", tmp_path / "bad.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24", "-t", "40",
+                    "-c:v", "libx264", "-x264-params", "open-gop=1:keyint=24:min-keyint=24:scenecut=0", "-forced-idr", "1",
+                    "-force_key_frames", "expr:gte(t,n_forced*5)", str(og)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(og), "-c", "copy", "-bsf:v", "filter_units=remove_types=6",
+                    str(bad)], check=True)
+    info = ff.probe(bad)
+    assert ff._seek(bad, info, 20.0) == (20.0, 0.0)  # a real IDR: only the bad spots seek earlier
+
+    def frame(*args):
+        r = subprocess.run(["ffmpeg", "-v", "error", *args, "-frames:v", "1", "-f", "framemd5", "-"],
+                           capture_output=True, text=True, check=True)
+        return r.stdout.strip().splitlines()[-1].split(",")[-1]
+    pre, off = ff._seek(bad, info, 18.0)
+    assert frame("-ss", str(pre), "-i", str(bad), "-ss", str(off)) == frame("-i", str(bad), "-ss", "18")  # decoded from 0
+    clip = tmp_path / "clip.mkv"
+    ff.stills._atomic_ffmpeg(clip, ff.stills._clip_cmd(bad, info, 18.0, 4.0, {"encoder": "libx264", "quality": 30}, clip), "encode")
+    n = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0",
+                        str(clip)], capture_output=True, text=True, check=True).stdout.strip()
+    assert int(n) == 96  # 4 s at 24 fps, not the empty clip a late seek gives
+    assert ff.quality.vmaf(bad, info, 18.0, 4.0, clip, (320, 240)) > 50
