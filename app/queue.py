@@ -21,6 +21,7 @@ from . import servers
 from .library import (
     CACHE_ROOT,
     ENCODE_HOURS,
+    HISTORY_FILE,
     JOBS_FILE,
     MAX_PARALLEL,
     MEDIA_ROOT,
@@ -55,7 +56,7 @@ def _save_jobs():
         try:
             CACHE_ROOT.mkdir(parents=True, exist_ok=True)
             for path, data in ((JOBS_FILE, jobs), (TOTALS_FILE, totals), (QUEUE_FILE, queue_state), (TRASH_FILE, trash),
-                               (WATCHES_FILE, watches)):
+                               (WATCHES_FILE, watches), (HISTORY_FILE, history)):
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(data))
                 tmp.replace(path)  # atomic: a crash mid-write never leaves a corrupt file
@@ -64,6 +65,7 @@ def _save_jobs():
 
 
 totals = {"before": 0, "after": 0}
+history: dict[str, dict[str, list[int]]] = {}  # {day, or "earlier": {library, or "": [files, bytes before, bytes after]}}
 queue_state: dict = {"paused": False, "reason": None, "parallel": PARALLEL_JOBS, "gpu_decode": True,
                      "deinterlace": False,  # off: it can leave artifacts, so interlaced videos are refused instead
                      "stream_pause": False,  # pause while someone is watching on Jellyfin or Plex
@@ -85,11 +87,35 @@ def in_window(hour: int, spec: str) -> bool:
     return start <= hour < end if start < end else hour >= start or hour < end
 
 
+def _record(day, library, files, before, after):
+    e = history.setdefault(day, {}).setdefault(library, [0, 0, 0])
+    e[:] = e[0] + files, e[1] + before, e[2] + after
+
+
+def _load_history():
+    """After the totals, which say how much was saved before the history began."""
+    history.clear()
+    try:
+        history.update(json.loads(HISTORY_FILE.read_text()))
+        return
+    except FileNotFoundError:
+        pass
+    except ValueError:  # corrupt: keep it for inspection, and start from what is known without it
+        HISTORY_FILE.rename(HISTORY_FILE.with_suffix(".corrupt"))
+    for j in jobs:
+        if j["state"] == "done" and j["size_out"] is not None and not j.get("quick"):
+            _record("earlier", j["src"].split("/")[0], 1, j["size_in"], j["size_out"])
+    known = [sum(e[i] for e in history.get("earlier", {}).values()) for i in (1, 2)]
+    if totals["before"] > known[0]:  # jobs cleared from the list: only their sizes are left
+        _record("earlier", "", 0, totals["before"] - known[0], max(0, totals["after"] - known[1]))
+
+
 def _count(job):
     if job.get("quick"):  # a file someone converted to send, not library space saved
         return
     totals["before"] += job["size_in"]
     totals["after"] += job["size_out"]
+    _record(time.strftime("%Y-%m-%d"), job["src"].split("/")[0], 1, job["size_in"], job["size_out"])
 
 
 def _load_totals():
@@ -108,6 +134,7 @@ def _load_totals():
                 _count(j)
     except ValueError:  # corrupt: start again from zero rather than fail to start
         pass
+    _load_history()
     global _watch_ids
     try:
         watches[:] = json.loads(WATCHES_FILE.read_text())
@@ -127,6 +154,12 @@ def _load_totals():
 @router.get("/api/totals")
 def get_totals():
     return totals
+
+
+@router.get("/api/history")
+def get_history():
+    with _jobs_cv:  # the worker adds to it
+        return json.loads(json.dumps(history))
 
 
 @router.delete("/api/totals")

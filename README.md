@@ -165,6 +165,8 @@ The queue survives restarts. An encode cut off by a restart starts over.
 - **Encodes at once** in Settings, Performance, runs 1 to 4 jobs together. It starts from `PARALLEL_JOBS` in `.env`. RX 7000 cards have two encoders, so 2 finishes about 1.8 times sooner there. More than that gains nothing.
 - **Decode on the GPU** in Settings, Performance, on by default, reads the source on the GPU, which leaves the CPU almost free. Sources the GPU can't read are read on the CPU.
 
+**History**, under the totals in the Queue panel, shows how much space encodes saved over time and in each library. It counts every finished encode, also one whose original was kept, and stays when you clear the queue or reset the totals. What was saved before this existed is in the table but not in the chart, since its dates weren't kept.
+
 ## Finding and watching folders
 
 **Find savings**, above the file list, ranks the videos in a folder by how much an encode would likely save. It reads each file's details without encoding, so it is a rough guide. Queue with Auto to measure each file. Scans run in the background and are listed under **Scans**.
@@ -298,6 +300,7 @@ The page is `app/static/`: `index.html`, `style.css` and these scripts, with no 
 | `measure.js` | Estimated size, VMAF, Auto quality |
 | `watched.js` | The Watched panel |
 | `queue.js` | Adding to the queue, and the Queue panel |
+| `history.js` | Space saved over time |
 | `quick.js` | Quick convert |
 | `settings.js` | What each control does when it changes, and the Settings window |
 | `boot.js` | Starts the page and refreshes it |

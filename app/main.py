@@ -124,7 +124,7 @@ def capabilities():
             "thorough_speed": queue.queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
             "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "delete_bigger", "prefs_merge", "clear_keeps_trash",
-                         "mp4", "quick", "goals", "hdr_guard", "grain", "add_stereo", "health", "watch_rules", "linked", "servers", *(["stream_pause"] if servers.PLAYERS else []),
+                         "mp4", "quick", "goals", "hdr_guard", "history", "grain", "add_stereo", "health", "watch_rules", "linked", "servers", *(["stream_pause"] if servers.PLAYERS else []),
                          *(["fit", "motion"] if "libx264" in library.available else []),
                          *(["tonemap"] if ff.options.TONEMAP else []), *(["hdr_preview"] if ff.options.AVIF_STILLS else [])], "max_parallel": library.MAX_PARALLEL,
             "login": library.LOGIN, "quick_hours": library.QUICK_HOURS, "watch_minutes": watch.WATCH_MINUTES}

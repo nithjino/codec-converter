@@ -37,7 +37,7 @@ $("auto-quality").addEventListener("change", () => {
   autoPick();
 });
 $("sav-reset").addEventListener("click", async () => {
-  if (!(await ask({ title: "Reset totals?", text: "Before, After and Saved start again from zero. Your files and the queue aren't touched.", ok: "Reset" }))) return;
+  if (!(await ask({ title: "Reset totals?", text: "Before, After and Saved start again from zero. Your files, the queue and the history aren't touched.", ok: "Reset" }))) return;
   act("Couldn't reset", refreshJobs, "/api/totals", { method: "DELETE" });
 });
 $("output").value = store.output || "";

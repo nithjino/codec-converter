@@ -15,6 +15,7 @@ LIBRARIES = [x.strip() for x in os.environ.get("LIBRARIES", "").split(",") if x.
 ENCODED_SUFFIX = "-encoded"
 CACHE_ROOT = Path(os.environ.get("CACHE_ROOT", "/cache")).resolve()
 JOBS_FILE = CACHE_ROOT / "jobs.json"  # a file, so the weekly cache-folder cleanup never touches it
+HISTORY_FILE = CACHE_ROOT / "history.json"  # what finished encodes saved, by day and library: never reset
 TOTALS_FILE = CACHE_ROOT / "totals.json"  # all-time sizes of finished encodes: dismissing a job keeps them
 QUEUE_FILE = CACHE_ROOT / "queue.json"  # paused or not, so a pause survives a restart
 SCANS_FILE = CACHE_ROOT / "scans.json"  # the savings finder's scan list and per-file probe cache

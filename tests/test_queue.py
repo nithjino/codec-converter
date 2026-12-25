@@ -375,3 +375,30 @@ def test_restore_never_overwrites_a_file(tmp_path, monkeypatch):
     kept.unlink()  # or its drive isn't mounted: the encode keeps its place
     refused("missing")
     assert src.read_bytes() == b"encode"
+
+
+def test_history_by_day_and_library(tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch)
+    queue, cache = main.queue, main.library.CACHE_ROOT
+    cache.mkdir(parents=True, exist_ok=True)
+
+    def job(i, src, before, after, **more):
+        return {"id": i, "src": src, "dst": f"{src}-encoded", "settings": {}, "state": "done", "size_in": before, "size_out": after, **more}
+    # first start with a history: the jobs still listed, and what the totals know beyond them
+    queue.jobs[:] = [job(1, "Show/a.mkv", 100, 40), job(2, "@quick/b.mkv", 9, 1, quick=True), job(3, "Show/c.mkv", 50, None, state="failed")]
+    main.library.TOTALS_FILE.write_text(json.dumps({"before": 400, "after": 140}))
+    queue._load_totals()
+    assert queue.get_history() == {"earlier": {"Show": [1, 100, 40], "": [0, 300, 100]}}
+    day = queue.time.strftime("%Y-%m-%d")
+    queue._count(job(4, "Movies/Film/d.mkv", 70, 30))
+    queue._count(job(5, "Movies/e.mkv", 30, 10))
+    queue._count(job(6, "@quick/f.mkv", 30, 10, quick=True))
+    queue.reset_totals()  # saves
+    want = {"earlier": {"Show": [1, 100, 40], "": [0, 300, 100]}, day: {"Movies": [2, 100, 40]}}
+    assert queue.get_history() == want
+    queue.history.clear()
+    queue._load_totals()  # a restart: read back, not seeded again
+    assert queue.get_history() == want and queue.totals == {"before": 0, "after": 0}
+    main.library.HISTORY_FILE.write_text("{not json")
+    queue._load_totals()  # totals were reset, so only the listed job is known
+    assert queue.get_history() == {"earlier": {"Show": [1, 100, 40]}} and list(cache.glob("history.corrupt"))

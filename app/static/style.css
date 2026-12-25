@@ -293,7 +293,27 @@ figcaption > span { padding: 4px 9px; border-radius: 4px; background: rgb(9 10 1
 #savings dd { margin: 0; font-variant-numeric: tabular-nums; }
 #sav-saved { color: var(--good); font-weight: 600; }
 #sav-saved.grew { color: var(--bad); }
-#sav-reset { display: block; margin: 2px 0 6px auto; font-size: 12px; }
+.sav-actions { display: flex; justify-content: flex-end; margin: 2px 0 6px; }
+.sav-actions button { font-size: 12px; }
+#history { width: min(720px, calc(100vw - 28px)); }
+#history-readout { margin: 4px 0 16px; color: var(--soft); }
+#history-readout strong { color: var(--text); }
+#history-chart:not(:empty) { position: relative; display: flex; height: 200px; margin: 0 0 26px 58px; border-bottom: 1px solid var(--edge); }
+#history-chart .tick { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+#history-chart .tick span { position: absolute; right: calc(100% + 8px); top: -8px; font-size: 11px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+/* the whole column is the target, not just the bar */
+#history-chart button { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; height: 100%; padding: 0 1px; border: 0; border-radius: 0; background: none; display: flex; justify-content: center; align-items: flex-end; }
+#history-chart button:is(:hover, :focus-visible) { background: var(--field); }
+#history-chart i { width: 100%; max-width: 24px; background: #2f9e76; border-radius: 4px 4px 0 0; }
+#history-chart button:is(:hover, :focus-visible) i { background: #46b98e; }
+#history-chart button span { position: absolute; top: calc(100% + 6px); left: 50%; translate: -50%; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+#history table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#history :is(th, td) { padding: 7px 0 7px 12px; border-top: 1px solid var(--line); text-align: right; }
+#history :is(th, td):first-child { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
+#history thead th { border: 0; font-size: 12px; font-weight: 500; color: var(--muted); }
+#history tbody th { font-weight: 500; }
+#history-note, #history-more { margin: 12px 0; }
+#history-more summary { cursor: pointer; color: var(--soft); }
 #queue-status { margin: 10px 0; color: var(--muted); white-space: pre-line; }
 .queue-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
 #queue-search { flex: 1 1 12em; }

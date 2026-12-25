@@ -423,6 +423,17 @@
       </div>
     </form>
   </dialog>
+  <dialog id="history" aria-labelledby="history-title">
+    <form method="dialog">
+      <p id="history-title" class="dialog-title">Space saved</p>
+      <p id="history-readout" aria-live="polite"></p>
+      <div id="history-chart" role="group" aria-label="Space saved over time"></div>
+      <p id="history-note" class="muted" hidden></p>
+      <table id="history-libraries"></table>
+      <details id="history-more"><summary>Numbers behind the chart</summary><table id="history-periods"></table></details>
+      <div class="dialog-actions"><button value="ok" class="primary" autofocus>Close</button></div>
+    </form>
+  </dialog>
   <dialog id="quick" aria-labelledby="quick-title">
     <div class="quick-head">
       <h2 id="quick-title" class="dialog-title">Quick convert</h2>
@@ -517,7 +528,10 @@
         <div><dt>After</dt><dd id="sav-after"></dd></div>
         <div><dt>Saved</dt><dd id="sav-saved"></dd></div>
       </dl>
-      <button type="button" id="sav-reset" class="quiet">Reset totals</button>
+      <div class="sav-actions">
+        <button type="button" id="history-open" class="quiet" aria-haspopup="dialog" hidden>History</button>
+        <button type="button" id="sav-reset" class="quiet">Reset totals</button>
+      </div>
     </div>
     <p id="queue-status" role="status" hidden></p>
     <div class="queue-tools">
@@ -563,6 +577,7 @@
   <script src="measure.js"></script>
   <script src="watched.js"></script>
   <script src="queue.js"></script>
+  <script src="history.js"></script>
   <script src="quick.js"></script>
   <script src="settings.js"></script>
   <script src="boot.js"></script>

@@ -165,6 +165,7 @@ async function loadCaps() {
   state.watchMinutes = caps.watch_minutes ?? 30;
   showPresets();
   $("trash-row").hidden = !state.features.includes("trash");
+  $("history-open").hidden = !has("history");
   $("add-stereo-row").hidden = !has("add_stereo");
   $("linked-row").hidden = !has("linked");
   $("health-open").hidden = !has("health");
