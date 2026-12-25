@@ -263,7 +263,24 @@ Everything that runs ffmpeg is in `app/ffmpeg/`, and the files above call it as 
 | `quality.py` | VMAF, the quality search, the size estimate |
 | `encoding.py` | The full encode, and the checks on its output |
 
-The page is `app/static/`: `index.html`, `app.js` and `style.css`, with no build step. To find the code behind a button, look for its `/api/...` address in `app.js`, then search `app/` for the same address.
+The page is `app/static/`: `index.html`, `style.css` and these scripts, with no build step:
+
+| File | What it does |
+|---|---|
+| `base.js` | Shared by the others: formatting, saved settings, calls to the server, messages |
+| `encoding.js` | The Encoding panel, HDR, the VMAF rule, presets |
+| `library.js` | The list of folders and files |
+| `scans.js` | Savings finder |
+| `preview.js` | The open video: details, recommendation, stills |
+| `compare.js` | Moving preview, zoom, slider, phone layout |
+| `measure.js` | Estimated size, VMAF, Auto quality |
+| `watched.js` | The Watched panel |
+| `queue.js` | Adding to the queue, and the Queue panel |
+| `quick.js` | Quick convert |
+| `settings.js` | What each control does when it changes, and the Settings window |
+| `boot.js` | Starts the page and refreshes it |
+
+The scripts share their names, and `index.html` loads them in order: code that runs as a file loads can only use names from the files above it. To find the code behind a button, search `app/static` for its `id`. To follow it to the server, search `app/` for the `/api/...` address it calls.
 
 ## Notes
 

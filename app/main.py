@@ -130,7 +130,7 @@ _prefs_lock = threading.Lock()
 
 @app.get("/api/prefs.js")
 def get_prefs():
-    """The page's settings as a script it loads before app.js, so they're there before anything reads them."""
+    """The page's settings as a script it loads before its other ones, so they're there before anything reads them."""
     return Response(f"window.PREFS = {json.dumps(prefs)};", media_type="text/javascript",
                     headers={"Cache-Control": "no-cache"})
 

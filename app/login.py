@@ -69,7 +69,7 @@ async def require_login(request: Request, call_next):
     """Everything except the login page needs a session: page, API calls and images."""
     if request.url.path in ("/login", "/favicon.svg") or _signed_in(request) or _token_ok(request):
         r = await call_next(request)
-        if not request.url.path.startswith("/api/"):  # page, app.js, css: revalidate each load, never run stale code
+        if not request.url.path.startswith("/api/"):  # page, scripts, css: revalidate each load, never run stale code
             r.headers["Cache-Control"] = "no-cache"
         return r
     if request.url.path.startswith("/api/"):

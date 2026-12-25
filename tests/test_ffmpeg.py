@@ -689,7 +689,7 @@ def test_api_queue_folder(clip, tmp_path, monkeypatch):
     with TestClient(main.app) as c:
         _login(c)
         assert c.get("/").status_code == 200
-        assert c.get("/app.js").headers["cache-control"] == "no-cache"  # a rebuilt page never runs a cached script
+        assert c.get("/base.js").headers["cache-control"] == "no-cache"  # a rebuilt page never runs a cached script
         caps = c.get("/api/capabilities").json()
         assert "libx264" in [e["name"] for e in caps["encoders"]]
         assert caps["libraries"] == ["Show", "Movies"]  # in LIBRARIES order; missing folders dropped
@@ -1360,7 +1360,7 @@ def test_login_required(clip, tmp_path, monkeypatch):
     main = _fresh_main()
     from fastapi.testclient import TestClient
     with TestClient(main.app) as c:
-        for url in ("/", "/app.js", "/style.css"):
+        for url in ("/", "/base.js", "/style.css"):
             r = c.get(url, follow_redirects=False)
             assert (r.status_code, r.headers["location"]) == (303, "/login"), url
         for url in ("/api/capabilities", "/api/browse?path=Show", "/api/still/original?path=Show/S01/ep1.mkv&t=1"):

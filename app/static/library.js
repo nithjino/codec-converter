@@ -1,0 +1,67 @@
+// The Library list on the left: folders, files and the filter.
+
+function filterEntries() {
+  const query = $("filter").value.trim().toLowerCase();
+  let matches = 0;
+  for (const row of $("entries").children) {
+    row.hidden = !!query && !row.dataset.name?.includes(query);
+    if (!row.hidden) matches++;
+  }
+  $("no-matches").hidden = matches > 0;
+}
+$("filter").addEventListener("input", filterEntries);
+
+async function browse(path) {
+  state.browsing = path;
+  let data;
+  try {
+    data = await (await api(`/api/browse?${qs({ path })}`)).json();
+  } catch (e) {
+    if (state.browsing === path) toast(`Couldn't open ${path}: ${e.message}`);
+    return;
+  }
+  if (state.browsing !== path) return; // another folder was clicked meanwhile
+  $("filter").value = "";
+  $("no-matches").hidden = true;
+  $("entries").scrollTop = 0;
+  state.cwd = data.path;
+  scanLabel();
+  const parts = data.path ? data.path.split("/") : [];
+  $("crumbs").hidden = parts.length < 2;
+  $("crumbs").replaceChildren(
+    ...parts.map((p, i) => el("button", { textContent: p, onclick: () => browse(parts.slice(0, i + 1).join("/")) })),
+  );
+  const join = (n) => (data.path ? `${data.path}/${n}` : n);
+  const queueBtn = (p, label, folder = false) => el("button", { className: "q", ariaLabel: `Queue ${label}`, title: `Queue ${label}`, onclick: () => queue([p], label, folder) }, icon("plus"));
+  const entry = (name, dir) => {
+    const path = join(name);
+    const button = el("button", { className: "name", title: name,
+      onclick: () => dir ? browse(path) : openFile(path, button) },
+      icon(dir ? "folder" : "film"), el("span", { textContent: name }));
+    if (!dir && path === state.file) button.setAttribute("aria-current", "true");
+    return el("li", { dataset: { name: name.toLowerCase() } }, button);
+  };
+  $("entries").replaceChildren(
+    ...data.dirs.map((d) => {
+      const row = entry(d, true);
+      row.append(queueBtn(join(d), `folder "${d}"`, true));
+      return row;
+    }),
+    ...data.files.map((f) => {
+      const row = entry(f.name, false);
+      row.append(el("small", { textContent: fmtSize(f.size) }));
+      if (isOutput(f.name)) row.append(el("small", { className: "good", textContent: "encoded" }));
+      else row.append(queueBtn(join(f.name), `"${f.name}"`));
+      return row;
+    }),
+  );
+  if (!data.dirs.length && !data.files.length) $("entries").append(el("li", { className: "muted", textContent: "No videos here" }));
+  if (!data.dirs.length) return;
+  // Folder sizes come separately: walking a big library takes a while, and the list shouldn't wait for it
+  const sizes = await api(`/api/sizes?${qs({ path: data.path })}`).then((r) => r.json(), () => ({}));
+  if (state.cwd !== data.path) return; // moved on meanwhile
+  for (const row of $("entries").children) {
+    const size = sizes[row.querySelector("button.name")?.title];
+    if (size != null && !row.querySelector("small")) row.querySelector("button.q").before(el("small", { textContent: fmtSize(size) }));
+  }
+}

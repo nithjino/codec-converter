@@ -507,6 +507,19 @@
   <button type="button" id="toast" hidden></button>
 
   <script src="/api/prefs.js"></script>
-  <script src="app.js"></script>
+  <!-- The order matters: code that runs as a file loads can only use names from the files above it.
+       Code inside a function can use names from any of them. -->
+  <script src="base.js"></script>
+  <script src="encoding.js"></script>
+  <script src="library.js"></script>
+  <script src="scans.js"></script>
+  <script src="preview.js"></script>
+  <script src="compare.js"></script>
+  <script src="measure.js"></script>
+  <script src="watched.js"></script>
+  <script src="queue.js"></script>
+  <script src="quick.js"></script>
+  <script src="settings.js"></script>
+  <script src="boot.js"></script>
 </body>
 </html>
