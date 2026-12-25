@@ -1,0 +1,236 @@
+"""Reading a file: its streams, length, comb lines and seek problems, and which tracks an encode keeps."""
+import functools
+import hashlib
+import json
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+
+from .encoders import run
+
+
+def _stream_bitrate(s):
+    """Bits/s of a stream from ffprobe; MKV stores it in a BPS tag. None when unknown."""
+    tags = s.get("tags", {})
+    for v in (s.get("bit_rate"), tags.get("BPS"), tags.get("BPS-eng")):
+        if v and str(v).isdigit():
+            return int(v)
+    return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _seek_lands_late(path, _key, video_index, start, t):
+    """True when a fast seek to t lands on a later frame. Some files (open-GOP x264 in old MKVs, some HEVC) index
+    frames the decoder can't start from, so it drops frames up to the next real keyframe, often seconds later.
+    _key: the file's file_key, so a replaced file is tested again."""
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-copyts", "-ss", str(t), "-i", path, "-map", f"0:{video_index}",
+             "-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"], timeout=60)
+    m = re.search(r"pts_time:([\d.]+)", r.stderr)
+    return not m or float(m[1]) - start - t > 0.25  # good seeks land within a frame (<0.05 s)
+
+
+SEEK_MARGIN = 20.0  # longer than the keyframe spacing of any real encode (x264's default is 10 s)
+
+
+def _seek(src, info, t):
+    """(seek to, then decode and drop) to start exactly at t. Where a seek lands late, it goes SEEK_MARGIN earlier,
+    so the decoder reaches a frame it can start from before t; elsewhere straight to t. Tested at t itself: a file
+    can have a few bad spots only."""
+    if t <= 0 or not _seek_lands_late(str(src), file_key(src), info["video_index"], info["start"], t):
+        return t, 0.0
+    pre = max(0.0, t - SEEK_MARGIN)
+    return pre, t - pre
+
+
+COMB_MIN = 96  # of 128: combed scenes reach 104-128, the finest drawn detail (cobwebs) 80
+
+
+def _combed(path, video_index, duration):
+    """True when moving things show comb lines: somewhere in 12 spots of 5 s, a 16x16 block is mostly lines that
+    stand out from both the line above and the one below. Measured, because the file's own flag is often wrong:
+    clean film flagged interlaced, or a DVD rip that starts progressive and turns interlaced later.
+    shortcut: sampled, so a short combed scene between the spots is missed; decode it all if that shows up."""
+    def lines(kernel, over):
+        return f"convolution=0m={kernel}:0mode=column:0rdiv=1,lut=c0=gt(val\\,{over})*255"
+    vf = (f"format=gray,split=3[a][b][c];[a]{lines('-1 1 0', 9)}[up];[b]{lines('0 1 -1', 9)}[down];"
+          f"[c]{lines('1 -3 4 -3 1', 54)}[both];[up][down]blend=all_mode=darken[l];[l][both]blend=all_mode=darken,"
+          "scale=iw/16:ih/16:flags=area,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-")
+
+    def peak(i):
+        r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{duration * (i + 0.5) / 12:.3f}", "-t", "5",
+                 "-i", str(path), "-map", f"0:{video_index}", "-vf", vf, "-fps_mode", "passthrough", "-f", "null", "-"],
+                timeout=300)
+        return max(map(float, re.findall(r"YMAX=([\d.]+)", r.stdout)), default=0)
+    with ThreadPoolExecutor(4) as ex:
+        return max(ex.map(peak, range(12))) > COMB_MIN
+
+
+def _duration(data, path):
+    """Seconds, from ffprobe's JSON; an MKV that was never finalised doesn't state it: then its last packet's time."""
+    if d := float(data.get("format", {}).get("duration") or 0):
+        return d
+    r = run(["ffprobe", "-v", "error", "-read_intervals", "9999999%", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
+             str(path)], timeout=60)
+    return max(map(float, re.findall(r"^[\d.]+", r.stdout, re.MULTILINE)), default=0.0)
+
+
+def probe(path):
+    r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", str(path)], timeout=60)
+    if r.returncode != 0:
+        raise ValueError(f"ffprobe failed: {r.stderr.strip()[:300]}")
+    data = json.loads(r.stdout)
+    streams = data.get("streams", [])
+    video = next((s for s in streams if s["codec_type"] == "video"
+                  and not s.get("disposition", {}).get("attached_pic")), None)
+    if video is None:
+        raise ValueError("no video stream")
+    duration = _duration(data, path)
+    if duration <= 0:
+        raise ValueError("unknown duration")
+    pix = video.get("pix_fmt", "")
+    trc = video.get("color_transfer")
+    size = int(data["format"].get("size") or os.path.getsize(path))
+    audio = [{"index": s["index"], "codec": s.get("codec_name"), "profile": s.get("profile"),
+              "channels": s.get("channels"), "bitrate": _stream_bitrate(s), "lang": s.get("tags", {}).get("language"),
+              "title": s.get("tags", {}).get("title")}
+             for s in streams if s["codec_type"] == "audio"]
+    bitrate = round(size * 8 / duration)
+    num, _, den = (video.get("avg_frame_rate") or "0/1").partition("/")
+    rotation = next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0)
+    # as it's shown: ffmpeg turns the picture before any filter sees it, so every size here is the upright one
+    width, height = (video.get("height"), video.get("width")) if rotation % 180 else (video.get("width"), video.get("height"))
+    return {
+        "duration": duration,
+        "size": size,
+        "bitrate": bitrate,
+        # MKV remuxes often lack a video bitrate; the rest of the file minus known audio is close enough
+        "video_bitrate": _stream_bitrate(video) or max(0, bitrate - sum(a["bitrate"] or 0 for a in audio)),
+        "fps": round(int(num) / int(den), 3) if num.isdigit() and den.isdigit() and int(den) else None,
+        "video_index": video["index"],
+        "video_codec": video.get("codec_name"),
+        "pix_fmt": pix,
+        "width": width, "height": height,
+        "ten_bit": any(x in pix for x in ("10", "12")),
+        "hdr": trc in ("smpte2084", "arib-std-b67"),
+        "color": {k: video.get(k) for k in ("color_primaries", "color_transfer", "color_space")},
+        **_ours(data),
+        "dv_profile": next((sd["dv_profile"] for sd in video.get("side_data_list", []) if "dv_profile" in sd), None),
+        "rotation": rotation,
+        # MPEG-2 (DVD, TV) can switch mid-file, and its flag tells only how it starts
+        "interlaced": (video.get("field_order") in ("tt", "bb", "tb", "bt") or video.get("codec_name") == "mpeg2video")
+                      and _combed(path, video["index"], duration),
+        "audio": audio,
+        "audio_bytes": None,  # all audio tracks' bytes; measured by measure_audio when a track has no bitrate
+        "subs": [{"index": s["index"], "codec": s.get("codec_name"), "lang": s.get("tags", {}).get("language"),
+                  "title": s.get("tags", {}).get("title"), "forced": bool(s.get("disposition", {}).get("forced"))}
+                 for s in streams if s["codec_type"] == "subtitle"],
+        "attachments": sum(s["codec_type"] == "attachment" for s in streams),  # fonts, all copied
+        # cover art: ffmpeg shows it as a one-picture video stream; encode attaches each to the output again
+        "covers": [{"index": s["index"], "codec": s.get("codec_name"), "name": s.get("tags", {}).get("filename")}
+                   for s in streams if s["codec_type"] == "video" and s.get("disposition", {}).get("attached_pic")],
+        "chapters": _chapters(data),
+        "start": float(data["format"].get("start_time") or 0),  # encodes start at 0, chapters moved with the picture
+    }
+
+
+def _chapters(data):
+    """Chapter start times in seconds, from ffprobe's -show_chapters JSON."""
+    return [float(c["start_time"]) for c in data.get("chapters", [])]
+
+
+# Global tag on every output: once an encode takes the original's name, it's the only sign it's already ours.
+TAG = "CODEC_CONVERTER"
+
+
+def _ours(data):
+    """tagged: an encode of ours, never encoded again. remuxed: we only copied its video, so it still can be."""
+    v = data["format"].get("tags", {}).get(TAG)
+    return {"tagged": v is not None and not v.startswith("copy"), "remuxed": v is not None and v.startswith("copy")}
+
+
+TARGET_BPP = 0.05  # shortcut: one bits/pixel/frame guess for VMAF≈95 on all content; Auto measures the real number per file
+
+
+def quick_info(path):
+    """What the savings finder needs, from one ffprobe: no seek checks, so it's fast enough for a whole library."""
+    r = run(["ffprobe", "-v", "error", "-show_entries",
+             ("stream=index,codec_type,codec_name,width,height,avg_frame_rate,bit_rate:stream_tags=BPS,BPS-eng"
+              ":stream_disposition=attached_pic:format=duration,size:format_tags=" + TAG), "-of", "json", str(path)], timeout=60)
+    if r.returncode != 0:
+        raise ValueError(f"ffprobe failed: {r.stderr.strip()[:300]}")
+    data = json.loads(r.stdout)
+    streams = data.get("streams", [])
+    video = next((s for s in streams if s["codec_type"] == "video"
+                  and not s.get("disposition", {}).get("attached_pic")), None)
+    duration = _duration(data, path)
+    if video is None or duration <= 0:
+        raise ValueError("no video stream or unknown duration")
+    num, _, den = (video.get("avg_frame_rate") or "0/1").partition("/")
+    fps = int(num) / int(den) if num.isdigit() and den.isdigit() and int(den) else 24.0
+    size = int(data["format"].get("size") or os.path.getsize(path))
+    return {"codec": video.get("codec_name"), "width": video.get("width") or 0, "height": video.get("height") or 0,
+            "fps": fps, "duration": duration, "size": size, "bitrate": round(size * 8 / duration),
+            "audio_bits": sum(_stream_bitrate(s) or 0 for s in streams if s["codec_type"] == "audio"),
+            **_ours(data)}
+
+
+def likely_saving(q):
+    """Rough bytes an encode would save: the file minus what video at TARGET_BPP plus the known audio would take."""
+    video = q["width"] * q["height"] * q["fps"] * q["duration"] * TARGET_BPP / 8
+    return max(0, round(q["size"] - video - q["audio_bits"] * q["duration"] / 8))
+
+
+def _lang_ok(lang, langs):
+    return not lang or lang.lower() in ("und", *langs)
+
+
+NOT_IN_MKV = ("dvb_teletext", "eia_608")  # subtitles ffmpeg can't write to MKV: one would fail the whole encode
+
+
+def kept_streams(info, langs):
+    """(audio, subs) to keep when only langs are wanted. Untagged tracks stay (their language is unknown), and so do
+    forced subtitles and a file's only subtitle track; if no audio track matches, all audio stays (a single track,
+    or a film in one other language), so the output is never silent. Subtitles MKV can't hold are always dropped."""
+    subs = [s for s in info["subs"] if s.get("codec") not in NOT_IN_MKV]
+    if not langs:
+        return info["audio"], subs
+    audio = [a for a in info["audio"] if _lang_ok(a.get("lang"), langs)] or info["audio"]
+    subs = [s for s in subs if len(subs) == 1 or s.get("forced") or _lang_ok(s.get("lang"), langs)]
+    return audio, subs
+
+
+MP4_VIDEO = ("h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video")
+MP4_AUDIO = ("aac", "ac3", "eac3", "mp3", "alac", "opus", "flac")  # copied into MP4; others become AAC
+MP4_SUBS = ("subrip", "ass", "ssa", "mov_text", "webvtt", "text")  # text only: MP4 can't hold picture subtitles
+
+
+def is_mp4(settings):
+    return settings.get("container") == "mp4"
+
+
+def output_streams(settings, info):
+    """(audio, subs) the output will have: what Keep languages keeps, less what its container can't hold. A size
+    limit leaves room for one audio track and no subtitles."""
+    audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
+    if settings.get("fit_bytes"):
+        return audio[:1], []
+    return audio, [s for s in subs if s["codec"] in MP4_SUBS] if is_mp4(settings) else subs
+
+
+def mp4_losses(settings, info):
+    """What an MP4 made with these settings can't carry over from this file, in words. Nothing for MKV."""
+    if not is_mp4(settings):
+        return []
+    audio, subs = kept_streams(info, (settings.get("audio") or {}).get("langs"))
+    copied = (settings.get("audio") or {}).get("mode", "copy") == "copy"
+    odd = sorted({a["codec"] for a in audio if copied and a["codec"] not in MP4_AUDIO})
+    return [what for what, lost in (
+        ("picture subtitles", any(s["codec"] not in MP4_SUBS for s in subs)),
+        ("subtitle styling", any(s["codec"] in ("ass", "ssa") for s in subs)),
+        ("attached fonts", info.get("attachments")), ("cover art", info.get("covers")),
+        (f"{', '.join(odd)} audio (converted to AAC)", odd)) if lost]
+
+
+def file_key(path):
+    st = os.stat(path)
+    return hashlib.sha1(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:16]

@@ -1,0 +1,422 @@
+"""The full encode, and the checks on what came out."""
+import bisect
+import errno
+import functools
+import itertools
+import json
+import os
+import re
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
+from pathlib import Path
+
+from .commands import (
+    _input_args,
+    encode_cmd,
+    fit,
+    gpu_decodes,
+    length,
+    ten_bit,
+    tonemaps,
+    video_args,
+)
+from .encoders import SOURCE_IN, _stderr, run
+from .probing import _chapters, is_mp4, output_streams
+from .stills import _check
+
+CHECK_SAMPLES, CHECK_SECONDS = 20, 2  # quick integrity check
+
+
+class AudioBroken(RuntimeError):
+    """verify's error when only audio decoders complained, as in "[mp3float @ 0x..] Header missing": frames copied
+    from a damaged source stay damaged, and re-encoding the audio drops them."""
+
+
+@functools.cache
+def _audio_decoders():
+    return {l.split()[1] for l in run(["ffmpeg", "-hide_banner", "-decoders"]).stdout.splitlines()
+            if l.startswith(" A") and len(l.split()) > 1}
+
+
+def _audio_only(err):
+    """True when every ffmpeg component named in err ("[aac @ 0x..]", "[aist#0:1/mp3 @ 0x..]",
+    "[dec:mp3float @ 0x..]") is an audio stream or decoder."""
+    names = {n.removeprefix("dec:") for n in re.findall(r"\[([\w#:/]+) @ 0x", err)}
+    return bool(names) and all(n.startswith("aist#") or n in _audio_decoders() for n in names)
+
+
+COLD_STARTS, COLD_SECONDS, SEGMENT_SECONDS = 16, 3, 6
+
+
+def _decode_errors(r):
+    # Duplicate audio timestamps (common in MKV, copied as-is from the source) make the null muxer complain;
+    # the file plays fine, so only other messages count.
+    return "\n".join(l for l in r.stderr.strip().splitlines()
+                     if "non monotonically increasing dts" not in l and "Last message repeated" not in l)
+
+
+def _packets(path, stream):
+    """The packets of one stream, in file order ({"pts", "dts", "pos", "flags"}, strings), and its time base."""
+    r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
+             "stream=time_base:packet=pts,dts,pos,flags", "-of", "json", str(path)], timeout=3600)
+    _check(r, "listing the packets")
+    data = json.loads(r.stdout)
+    num, den = data["streams"][0]["time_base"].split("/")
+    return data.get("packets", []), Fraction(int(num), int(den))
+
+
+def _decoded_frames(src, info):
+    """The frames ffmpeg gives an encoder from src, as {"pts"} in the stream's time base like _packets' packets, and what
+    the decoder complained of. Made by ffmpeg with the encode's own input, clock and frame options, decoding on the CPU:
+    how it times and counts odd frames is never worked out here. A full decode, so slow."""
+    # the audio is read too, as the encode reads it: past a damaged spot in an AVI, ffmpeg finds other packets without it
+    audio = ["-map", "0:a", "-c", "copy", "-f", "null", "-"] if info["audio"] else []
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *SOURCE_IN, "-i", str(src),
+             "-map", f"0:{info['video_index']}", "-vf", "scale=16:16,format=gray",  # tiny: only the times are used
+             "-enc_time_base", "demux", "-fps_mode", "passthrough", "-f", "framecrc", "-", *audio],
+            timeout=max(600, info["duration"] * 3))
+    err = _decode_errors(r)
+    if r.returncode != 0:
+        raise RuntimeError(f"the source can't be decoded to match its frames: {err[-300:] or f'ffmpeg exited {r.returncode}'}")
+    return [{"pts": l.split(",")[2]} for l in r.stdout.splitlines() if not l.startswith("#")], err
+
+
+def _keyframes(packets, tb):
+    """(byte position, seconds) of each keyframe packet."""
+    return [(int(p["pos"]), float(int(p.get("pts", p.get("dts", 0))) * tb)) for p in packets
+            if "K" in p.get("flags", "") and p.get("pos") is not None]
+
+
+def _fresh_decode(path, key, until, end_pos=None):
+    """Decode the video from the keyframe at key (byte position, seconds) up to until seconds, with a fresh decoder
+    that never saw what came before: how a player starts after a seek, or a streaming player starts a segment.
+    A plain seek can land a keyframe early and decode on through this one, so the packets before it are dropped
+    instead. end_pos: stop before this packet. Returns the decoder's error, or ""."""
+    pos, t = key
+    drop = f"lt(pos\\,{pos})" + (f"+gte(pos\\,{end_pos})" if end_pos is not None else "")
+    copy = subprocess.Popen(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{max(0.0, t - 1):.3f}",
+                             "-to", f"{until + 1:.3f}", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-copyts",
+                             "-bsf:v", f"noise=drop={drop}", "-f", "nut", "-"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-xerror", "-err_detect", "+explode", "-i", "-",
+                            "-progress", "pipe:1", "-nostats", "-fps_mode", "passthrough", "-enc_time_base", "demux",
+                            "-f", "null", "-"], check=False, stdin=copy.stdout, capture_output=True,
+                           text=True, errors="replace", timeout=600)
+    finally:
+        if copy.stdout:  # always set: stdout=PIPE
+            copy.stdout.close()
+        copy.wait()
+    r.stderr = _stderr(["ffmpeg"], r.returncode, r.stderr)
+    err = _decode_errors(r)  # what the pictures' decoder said; the null muxer's timestamp complaints aren't about them
+    frames = max((int(l[6:]) for l in r.stdout.splitlines() if l.startswith("frame=") and l[6:].isdigit()), default=0)
+    if r.returncode or err:
+        return err.splitlines()[0] if err else f"ffmpeg exited {r.returncode}"
+    return "" if frames else "no picture decoded"
+
+
+def _segments(keys, duration):
+    """(start key, end position or None, end seconds) of each streaming segment: one starts at the first keyframe
+    at least SEGMENT_SECONDS after the last one started, as a segmenter copying the stream cuts it."""
+    starts = [keys[0]]
+    for k in keys[1:]:
+        if k[1] - starts[-1][1] >= SEGMENT_SECONDS:
+            starts.append(k)
+    return [(k, nxt[0] if nxt else None, nxt[1] if nxt else duration)
+            for k, nxt in zip(starts, [*starts[1:], None], strict=True)]
+
+
+def verify(path, duration, thorough=False, keys=None):
+    """Raises if ffmpeg exits with an error or reports any.
+    Quick (default): every packet is read without decoding, which catches a cut-off file or a damaged container,
+    and 20 short stretches from start to end are decoded. Thorough: every frame, each streaming segment from its
+    own keyframe with a fresh decoder, and all the audio. Both: COLD_STARTS keyframes spread through the file are
+    each decoded by a fresh decoder, as after a seek, strictly: any decoder error fails it.
+    keys: the video's keyframes, (byte position, seconds), when the caller has listed them already."""
+    if keys is None:
+        keys = _keyframes(*_packets(path, "v:0"))
+    # The file's own timestamps: re-timed to a header frame rate that's wrong (15 fps on 30 fps frames),
+    # frames collide and ffmpeg logs "non monotonically increasing dts" on a file that decodes fine.
+    decode = ["-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "null", "-"]
+    if thorough:
+        checks = [["-i", str(path), "-map", "0:a?", "-vn", *decode]]  # the audio, all of it; the video below
+    elif duration < CHECK_SAMPLES * CHECK_SECONDS * 5:  # a short file decodes quickly anyway
+        checks = [["-i", str(path), "-map", "0:V", "-map", "0:a?", *decode]]  # V: video that isn't cover art
+    else:
+        step = (duration - CHECK_SECONDS) / (CHECK_SAMPLES - 1)
+        checks = [["-i", str(path), "-map", "0:V", "-map", "0:a?", "-c", "copy", "-f", "null", "-"]]
+        checks += [["-ss", f"{i * step:.3f}", "-t", str(CHECK_SECONDS), "-i", str(path), "-map", "0:V", "-map", "0:a?",
+                    *decode] for i in range(CHECK_SAMPLES)]
+    for args in checks:
+        r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *args], timeout=max(600, duration * 3))
+        err = _decode_errors(r)
+        if r.returncode != 0 or err:
+            if "does not contain any stream" in err:  # thorough's audio pass on a file with no audio
+                continue
+            raise (AudioBroken if _audio_only(err) else RuntimeError)(
+                f"the output doesn't decode cleanly: {err[-300:] or f'ffmpeg exited {r.returncode}'}")
+    if not keys:
+        raise RuntimeError("the output's video has no keyframes, so players can't seek in it")
+    picks = keys if len(keys) <= COLD_STARTS else [keys[round(i * (len(keys) - 1) / (COLD_STARTS - 1))]
+                                                   for i in range(COLD_STARTS)]
+    for k in picks:
+        if err := _fresh_decode(path, k, min(duration, k[1] + COLD_SECONDS)):
+            raise RuntimeError(f"playing from the keyframe at {k[1]:.1f} s fails, as after a seek: {err}")
+    if thorough:
+        segs = _segments(keys, duration)
+        with ThreadPoolExecutor(4) as pool:  # each decoder is threaded too; four hide the process start-ups
+            for (k, _, _), err in zip(segs, pool.map(lambda sg: _fresh_decode(path, sg[0], sg[2], sg[1]), segs),
+                                      strict=True):
+                if err:
+                    raise RuntimeError(f"the streaming segment from {k[1]:.1f} s doesn't decode on its own: {err}")
+
+
+def _plan_streams(settings, info):
+    """How many streams of each kind the encode should have: one video, the audio and subtitles Keep languages
+    keeps, and every attachment, cover art included."""
+    audio, subs = output_streams(settings, info)
+    return {"video": 1, "audio": len(audio), "subtitle": len(subs),
+            "attachment": 0 if is_mp4(settings) else info.get("attachments", 0) + len(info.get("covers", []))}
+
+
+_HDR10 = ("Mastering display metadata", "Content light level metadata")
+
+
+def _hdr10_data(path, stream):
+    """Which HDR10 metadata blocks a video stream has, in the container or on its first frame."""
+    r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-read_intervals", "%+#1", "-show_entries",
+             "stream_side_data=side_data_type:frame_side_data=side_data_type", "-of", "json", str(path)], timeout=120)
+    _check(r, "reading the HDR metadata")
+    data = json.loads(r.stdout)
+    found = {sd.get("side_data_type") for x in (*data.get("streams", []), *data.get("frames", []))
+             for sd in x.get("side_data_list", [])}
+    return found & set(_HDR10)
+
+
+def check_output(src, info, dst, settings):
+    """Raises unless the encode at dst is what was planned: the streams Keep languages keeps, the source's chapters,
+    the planned bit depth, colours and HDR (or SDR when tonemapped), and the source's frames, each shown at its time.
+    Returns the output's keyframes for verify."""
+    r = run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-of", "json", str(dst)], timeout=120)
+    _check(r, "reading the output")
+    data = json.loads(r.stdout)
+    streams = [s for s in data.get("streams", []) if not s.get("disposition", {}).get("attached_pic")]
+    got = {k: sum(s["codec_type"] == k for s in streams) for k in ("video", "audio", "subtitle", "attachment")}
+    got["attachment"] += len(data.get("streams", [])) - len(streams)  # cover art
+    if got != (want := _plan_streams(settings, info)):
+        diff = ", ".join(f"{got[k]} {k} (expected {want[k]})" for k in want if got[k] != want[k])
+        raise RuntimeError(f"the output has {diff}")
+    chapters = _chapters(data)
+    # ffmpeg moves the timeline, chapters too, to 0; a trim has none
+    want = [] if info.get("clip") else [max(0.0, c - info["start"]) for c in info["chapters"]]
+    if len(chapters) != len(want) or any(abs(a - b) > 0.001 for a, b in zip(chapters, want)):
+        raise RuntimeError(f"the output has {len(chapters)} chapters where the source has {len(info['chapters'])}, "
+                           "or they start at other times")
+    v = next(s for s in streams if s["codec_type"] == "video")
+    pix = v.get("pix_fmt", "")
+    copy = settings["encoder"] == "copy"
+    side = {k: x for sd in v.get("side_data_list", []) for k, x in sd.items()}
+    if (turn := side.get("rotation", 0)) != (info.get("rotation", 0) if copy else 0):  # an encode is already upright
+        raise RuntimeError(f"the output is turned by {turn} degrees, so it would play sideways")
+    if copy and side.get("dv_profile") != info.get("dv_profile"):
+        raise RuntimeError("the output lost its Dolby Vision data")
+    if copy and (v.get("codec_name"), pix) != (info["video_codec"], info["pix_fmt"]):
+        raise RuntimeError(f"the output's video is {v.get('codec_name')} {pix}, not the source's")
+    ten = ten_bit(settings, info)
+    if not copy and ten != any(x in pix for x in ("10", "12")) or not (
+            "420" in pix or pix in ("nv12", "p010le")):
+        raise RuntimeError(f"the output's video is {pix}; planned {'10' if ten else '8'}-bit 4:2:0")
+    tags = {k: v.get(k) for k in ("color_primaries", "color_transfer", "color_space")}
+    if tonemaps(settings, info):
+        want_tags, want_hdr10 = {k: "bt709" for k in tags}, set()
+    else:
+        known = {k: x for k, x in info["color"].items() if x not in (None, "unknown")}
+        want_tags = known if copy or ten else {}  # 8-bit encodes are written untagged, which players read as BT.709
+        want_hdr10 = _hdr10_data(src, str(info["video_index"])) if info["hdr"] else set()
+    if bad := {k: tags.get(k) for k, x in want_tags.items() if tags.get(k) != x}:
+        raise RuntimeError(f"the output's colours are tagged {bad}, planned {want_tags}")
+    if (hdr10 := _hdr10_data(dst, "v:0")) != want_hdr10:
+        raise RuntimeError(f"the output's HDR10 metadata is {sorted(hdr10) or 'missing'}, planned "
+                           f"{sorted(want_hdr10) or 'none'}")
+    return check_timing(src, info, dst)
+
+
+def check_timing(src, info, dst):
+    """Raises unless the output's video shows the source's frames, as many and each at its time: within one tick of
+    the coarser of the two clocks, read from each file's first frame (an encode may move the whole timeline).
+    Catches dropped or repeated frames and a variable frame rate forced onto one rate, which decode cleanly.
+    Returns the output's keyframes."""
+    def times(packets, tb):
+        # sources timed only by decode timestamps (AVI) have no pts; their dts is the frame's slot
+        return sorted(Fraction(int(p.get("pts", p.get("dts")))) * tb for p in packets if "pts" in p or "dts" in p)
+    def same(ts):  # closer than the output's clock can show (1 ms in MKV): it gives both the same time
+        return sum(y - x < b_tb for x, y in itertools.pairwise(ts))
+    def mismatch(a):
+        if not (clip := info.get("clip")):
+            return differs(a)
+        # a trim keeps the frames inside it; which side of a cut the frame on it falls depends on rounding
+        first, last = (bisect.bisect_left(a, Fraction(info["start"] + t)) for t in (clip[0], sum(clip)))
+        if abs(last - first - len(b)) > 1:
+            return f"the output has {len(b)} frames, the source {last - first} in the part kept"
+        return min((differs(a[i:i + len(b)]) for i in (first, first - 1, first + 1) if i >= 0), key=bool)
+    def differs(a):
+        a_same = same(a)
+        if len(a) != len(b):
+            return f"the output has {len(b)} frames, the source {len(a)}"
+        if b_same > a_same:
+            return f"{b_same - a_same} more frames than the source's share a time with the frame before"
+        for i, (x, y) in enumerate(zip(a, b, strict=True)):
+            if abs((x - a[0]) - (y - b[0])) > tick:
+                return f"frame {i} is shown at {float(y - b[0]):.3f} s, the source's at {float(x - a[0]):.3f} s"
+        return ""
+    a_pk, a_tb = _packets(src, str(info["video_index"]))
+    b_pk, b_tb = _packets(dst, "v:0")
+    b = times(b_pk, b_tb)
+    b_same = same(b)
+    tick = max(a_tb, b_tb)
+    if info.get("clip") and b and b[0] > 0.25:
+        raise RuntimeError(f"the output's picture starts {float(b[0]):.1f} s after its sound")
+    # Packets aren't always pictures, nor stamped with their picture's time (AVI's dropped-frame packets, MP4's
+    # discarded ones, two packets on one time): then match the frames the source decodes to, at the times the encode
+    # gave them. A full decode, so only when the packets don't match.
+    if err := mismatch(times(a_pk, a_tb)):
+        frames, damage = _decoded_frames(src, info)
+        if err := mismatch(times(frames, a_tb)):
+            raise RuntimeError(err + (f"; the source itself has decode errors: {damage[-300:]}" if damage else ""))
+    return _keyframes(b_pk, b_tb)
+
+
+def sync(path):
+    """Flush a file, or a folder's entries, to disk: a rename or delete isn't durable until its folder is flushed,
+    and the original must never go before its encode is really on the disk. Some network and FUSE filesystems
+    can't flush a folder; that is let pass, a real disk error is not."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        if not Path(path).is_dir():
+            raise
+        return
+    try:
+        os.fsync(fd)
+    except OSError as e:
+        if not (Path(path).is_dir() and e.errno in (errno.EINVAL, errno.ENOTSUP, errno.EBADF)):
+            raise
+    finally:
+        os.close(fd)
+
+
+def partial_path(dst: Path) -> Path:
+    return dst.with_name(f".{dst.name}.partial")
+
+
+def save_covers(src, info, folder):
+    """Each cover art picture of src as a file in folder, byte for byte."""
+    out = []
+    for c in info.get("covers", []):
+        out.append(Path(folder) / f"cover{c['index']}")
+        _check(run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-i", str(src), "-map", f"0:{c['index']}",
+                    "-c", "copy", "-frames:v", "1", "-f", "image2", "-update", "1", str(out[-1])], timeout=120),
+               "copying the cover art")
+    return out
+
+
+class Outgrown(Exception):
+    """The encode was stopped: it was heading for a file no smaller than the original."""
+
+
+def encode(src, dst: Path, settings, info, on_progress, set_proc, gpu_decode=True, stop_over=None):
+    """Encode to a hidden .partial file next to dst; renamed only on success. Raises on failure.
+    Hidden + non-video extension so Jellyfin/Plex scans never pick up a half-written file.
+    stop_over: raise Outgrown once the file is clearly heading for more bytes than this."""
+    with tempfile.TemporaryDirectory() as d:
+        if settings.get("fit_bytes"):
+            return _encode_to_fit(src, dst, settings, info, on_progress, set_proc, gpu_decode, Path(d) / "pass")
+        covers = [] if is_mp4(settings) else save_covers(src, info, d)
+        return _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers, stop_over)
+
+
+def _run_encode(args, info, on_progress, set_proc, part=None, stop_over=None):
+    """Runs one ffmpeg with -progress. (exit code, stderr)."""
+    with tempfile.TemporaryFile("w+", errors="replace") as err:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err, text=True, errors="replace")
+        set_proc(proc)
+        assert proc.stdout is not None  # stdout=PIPE above
+        for line in proc.stdout:
+            if line.startswith("out_time_us="):
+                us = line.split("=", 1)[1].strip()
+                if us.isdigit():
+                    done = min(1.0, int(us) / 1e6 / length(info))
+                    on_progress(done)
+                    # from halfway, and allowing the rest a quarter fewer bytes a minute: a loud opening and quiet
+                    # credits must not stop an encode that would have come out smaller
+                    if stop_over and part and 0.5 <= done < 1 and (
+                            size := part.stat().st_size) * (1 + 0.75 * (1 - done) / done) >= stop_over:
+                        proc.kill()
+                        proc.wait()
+                        part.unlink(missing_ok=True)
+                        raise Outgrown(f"stopped at {done:.0%}: heading for about {size / done / stop_over - 1:.0%} bigger "
+                                       "than the original")
+        rc = proc.wait()
+        err.seek(0)
+        return rc, err.read()
+
+
+def _failed(rc, msg):
+    return RuntimeError(_stderr(["ffmpeg"], rc, msg).strip()[-800:] or f"ffmpeg exited {rc}")
+
+
+def _finish(part, dst):
+    sync(part)  # on the disk before it has its name, and the name before the original can go
+    part.replace(dst)
+    sync(dst.parent)
+    return dst.stat().st_size
+
+
+def _decode_tries(settings, info, gpu_decode):
+    """Whether to decode on the GPU, for each try. GPU decoders fail in their own ways (one dropped to the CPU mid-file,
+    which a VAAPI encoder can't take), so whatever the error, the CPU gets a try before the job fails."""
+    return (True, False) if gpu_decode and gpu_decodes(settings, info) else (False,)
+
+
+def _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers, stop_over=None):
+    part = partial_path(dst)
+    for on_gpu in _decode_tries(settings, info, gpu_decode):
+        rc, msg = _run_encode(encode_cmd(src, part, settings, info, on_gpu, covers), info, on_progress, set_proc,
+                              part, stop_over)
+        if rc == 0:
+            break
+        part.unlink(missing_ok=True)
+        if not on_gpu:
+            raise _failed(rc, msg)
+    return _finish(part, dst)
+
+
+FIT_TRIES = 3
+
+
+def _encode_to_fit(src, dst, settings, info, on_progress, set_proc, gpu_decode, log):
+    """Two passes at the bitrate the size limit allows; again a little lower if the file still comes out over."""
+    part, scale = partial_path(dst), 1.0
+    for _ in range(FIT_TRIES):
+        plan = fit(settings, info, scale)
+        two = ["-passlogfile", str(log), "-pass"]
+        for on_gpu in _decode_tries(settings, info, gpu_decode):
+            first = ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_input_args(src, plan, info, on_gpu), *video_args(plan, info),
+                     "-fps_mode", "passthrough", *two, "1", "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
+            cmd = encode_cmd(src, part, plan, info, on_gpu)
+            rc, msg = _run_encode(first, info, lambda f: on_progress(f / 2), set_proc)
+            if rc == 0:
+                rc, msg = _run_encode([*cmd[:-1], *two, "2", cmd[-1]], info, lambda f: on_progress((f + 1) / 2), set_proc)
+            if rc == 0:
+                gpu_decode = on_gpu  # a GPU that failed isn't tried again at the next size
+                break
+            part.unlink(missing_ok=True)
+            if not on_gpu:
+                raise _failed(rc, msg)
+        if (size := part.stat().st_size) <= settings["fit_bytes"]:
+            return _finish(part, dst)
+        scale *= settings["fit_bytes"] / size * 0.97
+    part.unlink(missing_ok=True)
+    raise RuntimeError(f"couldn't get it under {settings['fit_bytes'] / 1e6:g} MB; allow a bigger file or trim it")

@@ -1,0 +1,225 @@
+"""VMAF: scoring settings on a file, searching for the smallest quality that passes, and estimating the size."""
+import json
+import os
+import re
+import statistics
+from pathlib import Path
+
+from . import options
+from .commands import DEINT, _tonemap, _tonemapper, crop_of, length, out_size, tonemaps
+from .encoders import ENCODERS, SAMPLE_SECONDS, SOURCE_IN, run
+from .probing import _seek, kept_streams
+from .stills import _encode_clip, _intact, _lock_for, settings_key
+
+
+def check_target(t):
+    t = float(t)
+    if not 50 <= t <= 99:  # also rejects NaN
+        raise ValueError(f"VMAF target must be between 50 and 99, got {t:g}")
+    return t
+
+
+# 95 ≈ indistinguishable from the source for most viewers (Netflix puts ~6 VMAF points at one just-noticeable
+# difference). The floor stops one bad scene (grain, dark) hiding behind a good average.
+VMAF_TARGET = check_target(os.environ.get("VMAF_TARGET") or 95)  # default; the UI can pick another
+FLOOR_GAP = 2
+TUNE_CLIPS = 5
+SCORES = 2  # bumped when scoring changes, so old VMAF scores and quality searches aren't reused
+
+
+class Cancelled(Exception):
+    pass
+
+
+def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
+    """VMAF of an encoded clip against the same seconds of the source. Both sides are decoded with the
+    same accurate seek (a stream-copied reference starts on a different frame and ruins the score).
+    Frames are paired by number, not timestamp: the encode re-rounds timestamps, which pairs some clips
+    one frame off and scores them ~40. Both sides get the same clock first (settb): with N/FRAME_RATE/TB,
+    MKV's 1 ms clock still rounds some frames just ahead of their source frame on other clocks. The reference is capped a second past the clip so decoding stops
+    (without -t it decodes on to the end of the film); shortest=1 drops the extra frames.
+    out_size: the intended output size; hardware padding beyond it is cropped off (it's warned about
+    separately), then downscales are upscaled back to source size the way a player would show them.
+    HDR: both sides are tonemapped to SDR the same way first, so VMAF scores what an SDR screen shows.
+    crop: the reference is cut to the same box, so the bars neither help nor hurt the score.
+    tonemap: the clip was tonemapped to SDR. The reference goes through the same tonemapper and the clip through
+    none, so the score is the compression's alone: the tonemap's own look is a choice, not damage."""
+    w, h = crop[:2] if crop else (info["width"], info["height"])
+    cut = f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}," if crop else ""
+    cut = f"{DEINT},{cut}" if info.get("interlaced") else cut  # as the encode was, so only the compression differs
+    same = "settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
+    dev, ref_tm = _tonemapper(options.TONEMAP["name"], info) if tonemap and info["hdr"] and options.TONEMAP else ([], None)
+    norm = same if ref_tm else f"{_tonemap(info) + ',' if info['hdr'] else ''}{same}"
+    ref_norm = f"{ref_tm},{same}" if ref_tm else norm
+    pre, off = _seek(src, info, start)
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
+             *SOURCE_IN, "-ss", str(pre), "-t", str(off + secs + 1), "-i", str(src),
+             "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
+                        f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{cut}{ref_norm}[r];"
+                        f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
+    for line in reversed(r.stderr.splitlines()):
+        if "VMAF score:" in line:
+            return float(line.rsplit(":", 1)[1])
+    raise RuntimeError(f"VMAF failed: {r.stderr.strip()[-300:]}")
+
+
+def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lambda n: None, can_pass=None, first=None):
+    """VMAF of these video settings on TUNE_CLIPS clips spread through the file:
+    {vmaf (average), worst, worst_clip, bytes, secs}. Cached per settings, so the quality search and the score shown
+    for the user's own settings share work.
+    can_pass(result): stop once it's False even if every clip left scored 100; the result then covers only the clips
+    scored, which stay cached. first: the clip to score first, the likeliest to settle that."""
+    d = cache / settings_key(settings, info)
+    out = d / f"vmaf{SCORES}_{TUNE_CLIPS}.json"
+    n = TUNE_CLIPS
+    at, dur = info.get("clip") or (0.0, info["duration"])
+    one = min(SAMPLE_SECONDS, dur)
+    clips = [(at + min(max(0.0, dur * (i + 0.5) / n - one / 2), dur - one), one) for i in range(n)]
+    size = out_size(settings, info)
+    with _lock_for(out):
+        if _intact(out):
+            return json.loads(out.read_text())
+        d.mkdir(parents=True, exist_ok=True)
+        scores, sizes = [], []
+        order = sorted(range(n), key=lambda i: i != first)
+        def result(left=0):
+            worst = min(scores)
+            return {"vmaf": round((sum(scores) + 100 * left) / (len(scores) + left), 2), "worst": round(worst, 2),
+                    "worst_clip": order[scores.index(worst)], "bytes": sizes, "secs": [one] * len(sizes)}
+        for step, i in enumerate(order, 1):
+            start, secs = clips[i]
+            if not keep_going():
+                raise Cancelled
+            on_step(step)
+            mkv = d / f"vmaf_{start:.3f}.mkv"
+            # kept per clip: a cancelled run carries on from it, so two pages cancelling each other both get done
+            clip = d / f"vmaf{SCORES}_{start:.3f}.json"
+            if not _intact(clip):
+                try:
+                    _encode_clip(src, info, start, secs, settings, mkv, "VMAF encode")
+                    nbytes = mkv.stat().st_size
+                    vm = vmaf(src, info, start, secs, mkv, size, crop_of(settings), tonemaps(settings, info))
+                    clip.write_text(json.dumps([nbytes, vm]))
+                finally:
+                    mkv.unlink(missing_ok=True)
+            nbytes, vm = json.loads(clip.read_text())
+            sizes.append(nbytes)
+            scores.append(vm)
+            if can_pass and step < n and not can_pass(result(n - step)):
+                return result()
+        res = result()
+        out.write_text(json.dumps(res))
+    return res
+
+
+def measure_audio(src, info, cache: Path):
+    """Set info["audio_bytes"] when a track has no bitrate tag (common in MKVs muxed by ffmpeg), so size
+    estimates and Auto's skip rule count the audio. Reads the whole file, so only background work calls it;
+    the result is cached per file."""
+    if info["audio_bytes"] is not None or all(a["bitrate"] is not None for a in info["audio"]):
+        return
+    out = cache / "audio_bytes"
+    if not _intact(out, int):
+        r = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(src), "-map", "0:a", "-c", "copy", "-f", "null", "-"],
+                timeout=1800)
+        m = re.search(r"audio:\s*(\d+)\s*(?:KiB|kB)", r.stderr)
+        if r.returncode != 0 or not m:
+            raise RuntimeError(f"measuring audio failed: {r.stderr.strip()[-300:]}")
+        cache.mkdir(parents=True, exist_ok=True)
+        out.write_text(str(int(m[1]) * 1024))
+    info["audio_bytes"] = int(out.read_text())
+
+
+# What a measured setting must reach. both: average >= target and no clip under target - FLOOR_GAP (default);
+# average: average >= target and no clip under target - gap, or the average alone when gap is None;
+# worst: every clip >= target.
+RULES = ("both", "average", "worst")
+MAX_GAP = 20  # the largest clip allowance the UI offers; No limit is gap None
+
+
+def floor(target, rule="both", gap=None):
+    """The lowest clip score that passes, or None when only the average counts."""
+    if rule == "average":
+        return None if gap is None else target - gap
+    return {"both": target - FLOOR_GAP, "worst": target}[rule]
+
+
+def passes(r, target, rule="both", gap=None):
+    f = floor(target, rule, gap)
+    return r["vmaf"] >= target and (f is None or r["worst"] >= f)
+
+
+def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: True, on_step=lambda n: None,
+         rule="both", gap=None, first=None):
+    """Binary-search the quality for the smallest file that passes rule (with gap, for average), keeping base's
+    encoder, preset and max_height. first: a quality likely near the answer, tried first; the search then widens from
+    it in growing steps until the answer is between two tries. Result is cached per file, those settings, target and
+    rule; clip scores are cached per setting, so another target or rule reuses what was measured."""
+    measure_audio(src, info, cache)  # before the cache check: info is fresh after a restart
+    encoder = base["encoder"]
+    e = ENCODERS[encoder]
+    base = {"encoder": encoder, "preset": base.get("preset") or e["pdef"], "max_height": base.get("max_height"),
+            "anime": base.get("anime"), "crop": base.get("crop"), "tonemap": base.get("tonemap")}
+    # the default keeps the cache names from before rules
+    rule_tag = "" if rule == "both" else f"_{rule}{gap:g}" if rule == "average" and gap is not None else f"_{rule}"
+    out = cache / f"tune{SCORES}_{settings_key({**base, 'quality': None}, info)}_{target:g}{rule_tag}.json"
+    if _intact(out):
+        return json.loads(out.read_text())
+    qs = list(range(e["qmin"], e["qmax"] + 1, max(1, (e["qmax"] - e["qmin"]) // 50)))  # best quality first
+    if e["better"] == "higher":
+        qs.reverse()
+    tried = {}
+    lo, hi, best, step = 0, len(qs) - 1, None, 0
+    guess, jump, up, worst_clip = qs.index(first) if first in qs else None, 1, None, None
+    while lo <= hi:  # passing is monotonic: worse quality never scores higher
+        mid = (lo + hi) // 2 if guess is None else guess
+        step += 1
+        on_step(step)
+        r = tried[str(qs[mid])] = score(src, info, {**base, "quality": qs[mid]}, cache, keep_going, first=worst_clip,
+                                        can_pass=lambda r: passes(r, target, rule, gap))
+        worst_clip = r.get("worst_clip")  # scores cached by an older version have none
+        if ok := passes(r, target, rule, gap):
+            best, lo = qs[mid], mid + 1
+        else:
+            hi = mid - 1
+        if guess is not None:
+            up = ok if up is None else up
+            guess = None if ok != up else min(mid + jump, hi) if ok else max(mid - jump, lo)
+            jump *= 2
+    res = {"quality": best, "target": target, "rule": rule, "gap": gap, "floor": floor(target, rule, gap),
+           **(tried[str(best)] if best is not None else {}), "tried": tried}
+    cache.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(res))
+    return res
+
+
+RANGE = 1.3  # standard errors: on 4,603 finished encodes of real shows, 81% came out inside this range
+
+
+def estimate(samples, info, audio_settings):
+    """samples: list of (bytes, seconds). Returns sizes in bytes; audio None when a copied track has no bitrate.
+    low and high: where the total lands about 4 times in 5, from how much the samples differ; None with under 3."""
+    secs = length(info)
+    video = spread = None
+    if samples:
+        video = sum(b for b, _ in samples) / sum(s for _, s in samples) * secs
+    if len(samples) > 2:
+        rates = [b / s for b, s in samples]
+        spread = RANGE * statistics.stdev(rates) / len(rates) ** 0.5 * secs
+    a = audio_settings or {"mode": "copy"}
+    kept, _ = kept_streams(info, a.get("langs"))
+    if a.get("mode", "copy") == "copy":
+        rates = [s["bitrate"] for s in kept]
+        if None not in rates:
+            audio = sum(rates) / 8 * secs
+        elif info.get("audio_bytes") is not None:
+            # shortcut: assumes equal-size tracks; measure per track if estimates drift
+            audio = info["audio_bytes"] * len(kept) / len(info["audio"]) * secs / info["duration"]
+        else:
+            audio = None
+    else:
+        audio = int(a.get("kbps", 128)) * 1000 / 8 * len(kept) * secs
+    total = video + (audio or 0) if video is not None else None
+    return {"video": video, "audio": audio, "total": total, "source": info["size"],
+            "low": max(0, total - spread) if spread is not None else None,
+            "high": total + spread if spread is not None else None}

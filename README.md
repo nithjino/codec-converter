@@ -234,6 +234,37 @@ APP_USER=me APP_PASSWORD=test MEDIA_ROOT=/path/to/media LIBRARIES=Movies CACHE_R
 
 On a Mac, run `brew install ffmpeg python` first. Homebrew's ffmpeg has VideoToolbox, VMAF, x265 and SVT-AV1.
 
+### Where to change what
+
+The server is Python, in `app/`. Each feature has its own file, which starts by saying what it does:
+
+| File | What it does |
+|---|---|
+| `main.py` | Starts the app, saves the page's settings, clears old previews |
+| `library.py` | Reads `.env` settings, checks paths, turns goals into encode settings |
+| `login.py` | Sign-in and `API_TOKEN` |
+| `preview.py` | Browsing, stills, clips, size estimate, VMAF |
+| `queue.py` | Adding, holding, retrying and clearing jobs, totals, the trash |
+| `worker.py` | Runs a job from start to finish, replaces the original, sends notifications |
+| `quick.py` | Quick convert |
+| `scans.py` | Savings finder |
+| `watch.py` | Watched folders, and the Sonarr and Radarr webhook |
+| `detect.py` | The optional animation detector |
+
+Everything that runs ffmpeg is in `app/ffmpeg/`, and the files above call it as `ff.`:
+
+| File | What it does |
+|---|---|
+| `options.py` | The switches that change while the app runs, such as GPU decoding |
+| `encoders.py` | The encoder list, and which ones work on this machine |
+| `probing.py` | Reads a file's details, and picks the tracks to keep |
+| `commands.py` | Turns settings into ffmpeg arguments: size, audio, size limit, HDR to SDR |
+| `stills.py` | Stills, clips and samples for the previews, black bars |
+| `quality.py` | VMAF, the quality search, the size estimate |
+| `encoding.py` | The full encode, and the checks on its output |
+
+The page is `app/static/`: `index.html`, `app.js` and `style.css`, with no build step. To find the code behind a button, look for its `/api/...` address in `app.js`, then search `app/` for the same address.
+
 ## Notes
 
 - **Login.** The sign-in page checks `APP_USER` and `APP_PASSWORD`, and the app won't start without them unless `LOGIN=off`. A session lasts 30 days, but a restart signs you out. After 10 wrong passwords in a minute, sign-in pauses for a minute. The app uses plain HTTP, so keep it on your LAN.
