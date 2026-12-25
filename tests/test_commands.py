@@ -159,3 +159,15 @@ def test_audio_retry_settings_and_audio_only_errors():
     assert not ff.encoding._audio_only("[h264 @ 0x5] error while decoding MB 3 4\n[mp3float @ 0x5] Header missing")
     assert not ff.encoding._audio_only("[matroska,webm @ 0x5] Read error")
     assert not ff.encoding._audio_only("ffmpeg exited 1")
+
+
+def test_only_a_copied_video_keeps_dynamic_hdr():
+    info = {**HDR_INFO, "dynamic_hdr": ["Dolby Vision", "HDR10+"]}
+    assert ff.hdr_losses({"encoder": "libx265"}, info) == ["Dolby Vision", "HDR10+"]
+    assert ff.hdr_losses({"encoder": "copy"}, info) == []
+    assert ff.hdr_losses({"encoder": "libx265", "tonemap": True}, info) == []  # asked to give up its HDR
+    assert ff.hdr_losses({"encoder": "libx265"}, HDR_INFO) == []
+    av1 = {**HDR_INFO, "dv_profile": 10}
+    assert ff.video_args({"encoder": "libsvtav1"}, {**av1, "dv_compat": 1})
+    with pytest.raises(ValueError, match="profile 10"):  # like profile 5: no HDR10 picture underneath
+        ff.video_args({"encoder": "libsvtav1"}, {**av1, "dv_compat": 0})

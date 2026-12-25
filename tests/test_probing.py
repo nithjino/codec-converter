@@ -92,3 +92,17 @@ def test_seeks_land_on_the_asked_frame(tmp_path):
                         str(clip)], capture_output=True, text=True, check=True).stdout.strip()
     assert int(n) == 96  # 4 s at 24 fps, not the empty clip a late seek gives
     assert ff.quality.vmaf(bad, info, 18.0, 4.0, clip, (320, 240)) > 50
+
+
+def test_probe_finds_dynamic_hdr(tmp_path, monkeypatch):
+    """HDR10+ sits on the frames, so only an HDR10 (PQ) file is searched for it."""
+    from app.ffmpeg import probing
+    hdr, sdr = tmp_path / "hdr.mkv", tmp_path / "sdr.mkv"
+    pq = "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"
+    for out, vf in ((hdr, pq), (sdr, "null")):
+        ffmpeg("-f", "lavfi", "-i", f"testsrc2=d=1:s=320x180:r=10,format=yuv420p10le,{vf}", "-c:v", "libx265",
+               "-x265-params", "log-level=none", out)
+    assert ff.probe(hdr)["dynamic_hdr"] == []
+    monkeypatch.setattr(probing, "side_data", lambda *a: {probing.HDR10_PLUS, "Mastering display metadata"})
+    assert ff.probe(hdr)["dynamic_hdr"] == ["HDR10+"]
+    assert ff.probe(sdr)["dynamic_hdr"] == []

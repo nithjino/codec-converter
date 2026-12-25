@@ -95,7 +95,9 @@ The app picks a tonemapper at startup and tries the GPU first: VAAPI, then Vulka
 
 On a screen and browser that show HDR, the preview shows HDR frames. Otherwise both sides are tonemapped to SDR, and the page warns that they may not match an HDR TV.
 
-Dolby Vision profile 5 files are refused. They have no HDR10 picture underneath, so an encode would play green and purple.
+Encodes keep plain HDR10 or HLG, but lose Dolby Vision and HDR10+, which adjust the picture scene by scene. The page says so when you open such a video, and its original is always kept, even with **Delete original** on. To replace the file without losing them, copy the video with **Keep the video as it is**. A tonemapped encode does replace such an original, since you chose to give up its HDR.
+
+Dolby Vision profile 5 files are refused, and so are AV1 files of the same kind. They have no HDR10 picture underneath, so an encode would play green and purple.
 
 ## Interlaced and rotated videos
 

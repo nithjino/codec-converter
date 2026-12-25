@@ -75,6 +75,19 @@ def test_a_failed_check_keeps_the_original(replacing, monkeypatch):
     assert r.c.get("/api/totals").json()["before"] == before  # a deleted encode saved nothing
 
 
+def test_an_original_with_dolby_vision_is_only_replaced_by_a_copy(replacing, monkeypatch):
+    r, real = replacing, ff.probe
+    monkeypatch.setattr(ff, "probe", lambda p: {**real(p), "dynamic_hdr": ["Dolby Vision"]})
+    est = r.c.get("/api/estimate", params={"path": "Show/S01/ep1.mkv", "encoder": "copy"}).json()
+    assert est["hdr_losses"] == []
+    j = r.run()
+    assert j["state"] == "done" and j["error"] == "original kept: the encode doesn't have its Dolby Vision", j
+    assert r.src.exists() and r.out.exists()
+    r.out.unlink()
+    j = r.run(encoder="copy", max_height=None)
+    assert j["original_deleted"] and not r.src.exists(), j
+
+
 def test_cancel_during_the_check_keeps_the_original(replacing, monkeypatch):
     r = replacing
     queue = r.main.queue

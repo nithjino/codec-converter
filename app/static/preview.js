@@ -50,7 +50,7 @@ async function openFile(path, button) {
   $("fileinfo").title = name;
   $("full-name").textContent = shownName(path);
   $("file-meta").textContent = [codecName(info.video_codec), `${info.width} × ${info.height}`,
-    info.hdr && "HDR", info.fps && `${info.fps} fps`, fmtTime(info.duration)].filter(Boolean).join("  ·  ");
+    info.hdr && "HDR", ...(info.dynamic_hdr ?? []), info.fps && `${info.fps} fps`, fmtTime(info.duration)].filter(Boolean).join("  ·  ");
   pendingResults();
   $("results").hidden = !$("encoder").value;
   layoutControls();

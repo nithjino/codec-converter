@@ -221,6 +221,8 @@ def _delete_original(job, src, dst, info):
             raise RuntimeError("the encode is only a part of it")
         if lost := ff.mp4_losses(job["settings"], info):
             raise RuntimeError(f"an MP4 can't hold its {', '.join(lost)}")
+        if lost := ff.hdr_losses(job["settings"], info):
+            raise RuntimeError(f"the encode doesn't have its {' and '.join(lost)}")
         if src.is_symlink():  # queued before links were resolved: deleting it would free nothing
             raise RuntimeError(f"it's a symlink to {src.resolve()}; queue that file to replace it")
         if job.get("src_key") and ff.file_key(src) != job["src_key"]:  # replaced or edited (an upgrade, a tagger)

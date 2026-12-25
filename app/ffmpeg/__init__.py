@@ -12,6 +12,7 @@ from .commands import (
     detect_tonemapper,
     fit,
     gpu_decodes,
+    hdr_losses,
     length,
     looks_like_anime,
     out_size,

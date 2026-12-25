@@ -46,6 +46,7 @@ async function queue(paths, label, folder = false) {
     thorough && `Thorough integrity check: ${thoroughWarn(openHdr).replace(/^Adds/, "adds")}`,
     del && `Originals are ${trash ? `moved to a trash folder for ${$("trash-days").textContent} days` : "deleted"} after each successful encode, and their hardlinks and symlinks elsewhere are pointed at the encoded file.`,
     rename && `Each encode takes its original's name (as .${s.container ?? "mkv"}).`,
+    del && has("hdr_guard") && !copying() && !tm && (!openHdr || openHdr.dynamic_hdr?.length > 0) && "Encodes lose Dolby Vision and HDR10+, so an original that has either is kept.",
     s.container === "mp4" && del && "MP4 can't hold picture subtitles, subtitle styling, fonts or cover art. An original that has any is kept.",
     delBad && "Encoded files that fail the integrity check are deleted."]
     .filter(Boolean).join("\n"),

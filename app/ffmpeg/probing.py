@@ -74,6 +74,20 @@ def _duration(data, path):
     return max(map(float, re.findall(r"^[\d.]+", r.stdout, re.MULTILINE)), default=0.0)
 
 
+def side_data(path, stream):
+    """The kinds of side data a video stream has, in the container or on its first frame."""
+    r = run(["ffprobe", "-v", "error", "-select_streams", str(stream), "-read_intervals", "%+#1", "-show_entries",
+             "stream_side_data=side_data_type:frame_side_data=side_data_type", "-of", "json", str(path)], timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError(f"reading the HDR metadata failed: {r.stderr.strip()[-300:]}")
+    data = json.loads(r.stdout)
+    return {sd.get("side_data_type") for x in (*data.get("streams", []), *data.get("frames", []))
+            for sd in x.get("side_data_list", [])}
+
+
+HDR10_PLUS = "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"
+
+
 def probe(path):
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", str(path)], timeout=60)
     if r.returncode != 0:
@@ -96,6 +110,7 @@ def probe(path):
              for s in streams if s["codec_type"] == "audio"]
     bitrate = round(size * 8 / duration)
     num, _, den = (video.get("avg_frame_rate") or "0/1").partition("/")
+    dv = next((sd for sd in video.get("side_data_list", []) if "dv_profile" in sd), {})
     rotation = next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0)
     # as it's shown: ffmpeg turns the picture before any filter sees it, so every size here is the upright one
     width, height = (video.get("height"), video.get("width")) if rotation % 180 else (video.get("width"), video.get("height"))
@@ -114,7 +129,11 @@ def probe(path):
         "hdr": trc in ("smpte2084", "arib-std-b67"),
         "color": {k: video.get(k) for k in ("color_primaries", "color_transfer", "color_space")},
         **_ours(data),
-        "dv_profile": next((sd["dv_profile"] for sd in video.get("side_data_list", []) if "dv_profile" in sd), None),
+        "dv_profile": dv.get("dv_profile"),
+        "dv_compat": dv.get("dv_bl_signal_compatibility_id"),  # 0: no picture that plays without Dolby Vision
+        # HDR that changes from scene to scene, which encodes drop
+        "dynamic_hdr": [*(["Dolby Vision"] if dv else []),
+                        *(["HDR10+"] if trc == "smpte2084" and HDR10_PLUS in side_data(path, video["index"]) else [])],
         "rotation": rotation,
         # MPEG-2 (DVD, TV) can switch mid-file, and its flag tells only how it starts
         "interlaced": (video.get("field_order") in ("tt", "bb", "tb", "bt") or video.get("codec_name") == "mpeg2video")

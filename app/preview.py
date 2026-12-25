@@ -140,7 +140,8 @@ def get_estimate(path: str, encoder: str, quality: int | None = None, preset: st
     src, info, cache = load(path)
     settings = with_crop(settings_from(encoder, quality, preset, audio, kbps, max_height, anime, langs, crop, tonemap,
                                        container), src, info, cache)
-    more = {"losses": ff.mp4_losses(settings, info), "padded": ff.padded_size(settings, info),
+    more = {"losses": ff.mp4_losses(settings, info), "hdr_losses": ff.hdr_losses(settings, info),
+            "padded": ff.padded_size(settings, info),
             # stream indexes the output leaves in, so the page can mark the rest as dropped
             "kept": [t["index"] for t in itertools.chain(*ff.output_streams(settings, info))]}
     if encoder == "copy":  # nothing to sample: the video's bytes are the source's

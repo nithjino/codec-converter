@@ -37,6 +37,7 @@ async function pollEstimate() {
     est.total != null && est.audio == null && state.info.audio.length ? el("span", { className: "bad", textContent: "Audio size is unknown and excluded from the estimate." }) : "",
     est.error ? el("span", { className: "bad", textContent: est.error }) : "",
     est.losses?.length ? el("div", { className: "bad", textContent: `MP4 can't hold this video's ${est.losses.join(", ")}.${$("delete-original").checked ? " So its original is kept, even with Delete original on." : " MKV can."}` }) : "",
+    est.hdr_losses?.length ? el("div", { className: "bad", textContent: `An encode can't keep this video's ${est.hdr_losses.join(" and ")}.${$("delete-original").checked ? " So its original is kept, even with Delete original on." : ""}` }) : "",
     est.padded ? el("div", { className: "bad", textContent: `This GPU's AV1 encoder outputs ${est.padded[0]}×${est.padded[1]} with black rows under the picture. HEVC keeps the exact size.` }) : "",
   );
   updateDetailsEstimate(est, partial);

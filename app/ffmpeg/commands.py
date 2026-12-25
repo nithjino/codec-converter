@@ -164,10 +164,12 @@ def video_args(settings, info):
         if info.get("clip"):
             raise ValueError("a trim can only start on any frame if the video is re-encoded; choose an encoder")
         return ["-c:v", "copy"]
-    # Profile 5 has no HDR10 picture underneath: without its Dolby Vision metadata, which encodes drop, it plays
-    # green and purple, and VMAF can't tell because it decodes the source without the metadata too
-    if info.get("dv_profile") == 5:
-        raise ValueError("Dolby Vision profile 5 can't be re-encoded: the output would show green and purple colours")
+    # Profile 5, and AV1's profile 10 of the same kind, have no HDR10 picture underneath: without the Dolby Vision
+    # metadata, which encodes drop, they play green and purple, and VMAF can't tell because it decodes the source
+    # without the metadata too
+    dv = info.get("dv_profile")
+    if dv == 5 or (dv == 10 and info.get("dv_compat") == 0):
+        raise ValueError(f"Dolby Vision profile {dv} can't be re-encoded: the output would show green and purple colours")
     # encoders here mark every frame progressive, so players would show the comb lines
     if info.get("interlaced") and not (
             options.DEINTERLACE or info.get("deinterlace") or settings.get("deinterlace")):
@@ -404,6 +406,12 @@ def _tonemapper(name, info, vaapi_device=False):
 def tonemaps(settings, info):
     """Whether this encode turns HDR into SDR: asked for, and the file is HDR."""
     return bool(settings.get("tonemap") and info["hdr"])
+
+
+def hdr_losses(settings, info):
+    """The scene-by-scene HDR data (Dolby Vision, HDR10+) this encode drops: every encoder here does, and only a copied
+    video keeps it. Not for a tonemapped encode, which was asked to give up all of its HDR."""
+    return [] if settings.get("encoder") == "copy" or tonemaps(settings, info) else info.get("dynamic_hdr", [])
 
 
 def tonemap_args(settings, info):

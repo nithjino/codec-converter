@@ -23,7 +23,7 @@ from .commands import (
     video_args,
 )
 from .encoders import SOURCE_IN, _stderr, run
-from .probing import _chapters, is_mp4, output_streams
+from .probing import _chapters, is_mp4, output_streams, side_data
 from .stills import _check
 
 CHECK_SAMPLES, CHECK_SECONDS = 20, 2  # quick integrity check
@@ -186,13 +186,7 @@ _HDR10 = ("Mastering display metadata", "Content light level metadata")
 
 def _hdr10_data(path, stream):
     """Which HDR10 metadata blocks a video stream has, in the container or on its first frame."""
-    r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-read_intervals", "%+#1", "-show_entries",
-             "stream_side_data=side_data_type:frame_side_data=side_data_type", "-of", "json", str(path)], timeout=120)
-    _check(r, "reading the HDR metadata")
-    data = json.loads(r.stdout)
-    found = {sd.get("side_data_type") for x in (*data.get("streams", []), *data.get("frames", []))
-             for sd in x.get("side_data_list", [])}
-    return found & set(_HDR10)
+    return side_data(path, stream) & set(_HDR10)
 
 
 def check_output(src, info, dst, settings):
