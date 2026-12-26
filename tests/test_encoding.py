@@ -54,6 +54,13 @@ def test_verify_ignores_wrong_header_frame_rate(tmp_path):
         ff.verify(odd, 2)
 
 
+def test_only_the_sources_own_subtitle_complaints_are_ignored():
+    errors = lambda text: ff.encoding._decode_errors(subprocess.CompletedProcess([], 0, "", text))
+    pgs, video = "[pgssub @ 0x55c6a9a64980] Invalid object id 0", "[h264 @ 0x5] error while decoding MB 3 4"
+    assert errors(pgs) == "" and errors(f"{pgs}\n{video}") == video
+    assert errors("[matroska,webm @ 0x5] Read error") and errors("Invalid data found when processing input")
+
+
 def test_verify_ignores_duplicate_audio_timestamps(tmp_path):
     """Two audio packets with the same timestamp (copied from the source) play fine; verify must pass them."""
     dup = tmp_path / "dup.mkv"

@@ -38,16 +38,17 @@ class AudioBroken(RuntimeError):
 
 
 @functools.cache
-def _audio_decoders():
+def _decoders(kind):
+    """ffmpeg's decoders of one kind: "A" audio, "S" subtitles."""
     return {l.split()[1] for l in run(["ffmpeg", "-hide_banner", "-decoders"]).stdout.splitlines()
-            if l.startswith(" A") and len(l.split()) > 1}
+            if l.startswith(f" {kind}") and len(l.split()) > 1}
 
 
 def _audio_only(err):
     """True when every ffmpeg component named in err ("[aac @ 0x..]", "[aist#0:1/mp3 @ 0x..]",
     "[dec:mp3float @ 0x..]") is an audio stream or decoder."""
     names = {n.removeprefix("dec:") for n in re.findall(r"\[([\w#:/]+) @ 0x", err)}
-    return bool(names) and all(n.startswith("aist#") or n in _audio_decoders() for n in names)
+    return bool(names) and all(n.startswith("aist#") or n in _decoders("A") for n in names)
 
 
 COLD_STARTS, COLD_SECONDS, SEGMENT_SECONDS = 16, 3, 6
@@ -56,8 +57,13 @@ COLD_STARTS, COLD_SECONDS, SEGMENT_SECONDS = 16, 3, 6
 def _decode_errors(r):
     # Duplicate audio timestamps (common in MKV, copied as-is from the source) make the null muxer complain;
     # the file plays fine, so only other messages count.
-    return "\n".join(l for l in r.stderr.strip().splitlines()
-                     if "non monotonically increasing dts" not in l and "Last message repeated" not in l)
+    # Nor do a subtitle decoder's: none of these checks decode subtitles, so it speaks only of the first packets, which
+    # ffmpeg looks at to open the file, and those are the source's own ("[pgssub @ 0x..] Invalid object id 0").
+    def counts(l):
+        name = re.match(r"\[(\w+) @ 0x", l)
+        return ("non monotonically increasing dts" not in l and "Last message repeated" not in l
+                and not (name and name[1] in _decoders("S")))
+    return "\n".join(l for l in r.stderr.strip().splitlines() if counts(l))
 
 
 def _packets(path, stream):
@@ -362,8 +368,9 @@ def save_covers(src, info, folder):
     out = []
     for c in info.get("covers", []):
         out.append(Path(folder) / f"cover{c['index']}")
-        _check(run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-i", str(src), "-map", f"0:{c['index']}",
-                    "-c", "copy", "-frames:v", "1", "-f", "image2", "-update", "1", str(out[-1])], timeout=120),
+        # -ss: ffmpeg hands over the picture first but still reads on to the end of the file, 13 GB for a 20 KB cover
+        _check(run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", str(info["duration"]), "-i", str(src),
+                    "-map", f"0:{c['index']}", "-c", "copy", "-frames:v", "1", "-f", "image2", "-update", "1", str(out[-1])], timeout=120),
                "copying the cover art")
     return out
 
