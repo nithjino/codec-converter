@@ -22,6 +22,9 @@ async function queue(paths, label, folder = false) {
     tm = a === "sdr";
   }
   const showHdr = has("tonemap") && (!openHdr || openHdr.hdr);
+  // what the server said about the open video with these very settings
+  const known = openHdr && state.hdr?.key === qs(settings()) ? state.hdr : null, report = known?.report;
+  const keeps = del && known?.losses?.length > 0; // the open video's original stays: its encode loses some of its HDR
   const trash = del && has("trash") && $("trash-original").checked;
   const linked = del && has("linked") ? $("linked").value : "follow";
   const rename = del && !output && has("rename") && $("rename-output").checked;
@@ -34,7 +37,8 @@ async function queue(paths, label, folder = false) {
     ["Skips", copying() ? "Files already converted" : auto ? "Files that would shrink by less than 10%" : "Files that would come out bigger"],
     ...(has("mp4") ? [["Format", s.container.toUpperCase()]] : []),
     ["Resolution", s.max_height ? `${s.max_height}p max` : "Same as source"],
-    ...(showHdr ? [["HDR", tm ? (openHdr ? "Tonemapped to SDR" : "HDR videos tonemapped to SDR") : "Kept"]] : []),
+    ...(report ? [["HDR", hdrLine(report)]] : !openHdr && has("hdr_report") ? [["HDR", hdrPlan(enc, tm, s.crop || s.max_height)]]
+      : showHdr ? [["HDR", tm ? "Tonemapped to SDR" : "Kept"]] : []),
     ...(has("crop") ? [["Black bars", s.crop ? "Cropped, measured per file" : "Kept"]] : []),
     ["Content", { auto: "Detected per file", anime: "Animation", live: "Live action" }[$("content").value]],
     ...(s.grain ? [["Film grain", `Removed and recreated by the player, level ${s.grain}`]] : []),
@@ -44,12 +48,15 @@ async function queue(paths, label, folder = false) {
     ["Saved to", output ? `${output}/…` : "Next to the original"],
   ], warn: [cpu && "CPU encoding is much slower: a film can take hours.",
     auto && ruleInfo(rp.rule, rp.gap).warn,
+    known?.error && `This video will fail: ${known.error}`,
+    ...(report?.notes ?? []),
     tm && showHdr && tonemapWarn(openHdr),
     tm && showHdr && del && LOST_HDR,
     thorough && `Thorough integrity check: ${thoroughWarn(openHdr).replace(/^Adds/, "adds")}`,
-    del && `Originals are ${trash ? `moved to a trash folder for ${$("trash-days").textContent} days` : "deleted"} after each successful encode, and ${linked === "follow" ? "their hardlinks and symlinks" : "symlinks to them"} elsewhere are pointed at the encoded file.${{ follow: "", skip: " Files with other hardlinks are skipped.", wait: " Files with other hardlinks wait until those are gone." }[linked]}`,
-    rename && `Each encode takes its original's name (as .${s.container ?? "mkv"}).`,
-    del && has("hdr_guard") && !copying() && !tm && (!openHdr || openHdr.dynamic_hdr?.length > 0) && "Encodes lose Dolby Vision and HDR10+, so an original that has either is kept.",
+    del && !keeps && `Originals are ${trash ? `moved to a trash folder for ${$("trash-days").textContent} days` : "deleted"} after each successful encode, and ${linked === "follow" ? "their hardlinks and symlinks" : "symlinks to them"} elsewhere are pointed at the encoded file.${{ follow: "", skip: " Files with other hardlinks are skipped.", wait: " Files with other hardlinks wait until those are gone." }[linked]}`,
+    rename && !keeps && `Each encode takes its original's name (as .${s.container ?? "mkv"}).`,
+    del && has("hdr_guard") && !copying() && !tm && (!openHdr || (known?.losses ?? openHdr.dynamic_hdr ?? []).length > 0) && (keeps ? `The original is kept, even with Delete original on, because the encode loses its ${known.losses.join(" and ")}.`
+      : "An original is kept when its encode loses Dolby Vision, HDR10+ or HDR Vivid."),
     s.container === "mp4" && del && "MP4 can't hold picture subtitles, subtitle styling, fonts or cover art. An original that has any is kept.",
     delBad && "Encoded files that fail the integrity check are deleted."]
     .filter(Boolean).join("\n"),
@@ -192,6 +199,7 @@ async function refreshJobs() {
           j.state === "held" ? el("button", { textContent: "Release", title: "Put it back in line, in the same place", onclick: () => toggleJob(j.id, "hold", false) }) : "",
           j.state === "running" && !["verifying", "replacing"].includes(j.phase) ? el("button", { textContent: j.paused ? "Resume" : "Pause", title: j.paused ? "Carry on from the same frame" : `Freeze this encode where it is; ${parallel > 1 ? "it keeps its encode slot" : "nothing else runs"} while it's paused`, onclick: () => toggleJob(j.id, "pause", !j.paused) }) : "",
           j.state === "running" && j.phase === "replacing" ? "" : el("button", { textContent: active ? "Cancel" : "Dismiss", onclick: () => removeJob(j.id) })),
+        j.hdr ? el("div", { className: "hdr-job", textContent: hdrLine(j.hdr), title: j.hdr.notes.join("\n") }) : "",
         j.error ? el("div", { className: "err", textContent: j.error, title: j.error }) : "");
     });
   } catch { /* server restarting; try again next tick */ }

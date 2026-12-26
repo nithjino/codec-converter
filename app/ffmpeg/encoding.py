@@ -18,6 +18,7 @@ from .commands import (
     encode_cmd,
     fit,
     gpu_decodes,
+    keeps_dv,
     length,
     ten_bit,
     tonemaps,
@@ -259,8 +260,11 @@ def check_output(src, info, dst, settings):
     side = {k: x for sd in v.get("side_data_list", []) for k, x in sd.items()}
     if (turn := side.get("rotation", 0)) != (info.get("rotation", 0) if copy else 0):  # an encode is already upright
         raise RuntimeError(f"the output is turned by {turn} degrees, so it would play sideways")
-    if copy and side.get("dv_profile") != info.get("dv_profile"):
-        raise RuntimeError("the output lost its Dolby Vision data")
+    dv = info.get("dv_profile") if copy and not info.get("dv_apart") else None
+    if not copy and keeps_dv(settings, info):
+        dv = 10 if v.get("codec_name") == "av1" else 8
+    if side.get("dv_profile") != dv:
+        raise RuntimeError("the output lost its Dolby Vision data" if dv else "the output is marked as Dolby Vision, which wasn't planned")
     if copy and (v.get("codec_name"), pix) != (info["video_codec"], info["pix_fmt"]):
         raise RuntimeError(f"the output's video is {v.get('codec_name')} {pix}, not the source's")
     ten = ten_bit(settings, info)
@@ -272,8 +276,11 @@ def check_output(src, info, dst, settings):
         want_tags, want_hdr10 = {k: "bt709" for k in tags}, set()
     else:
         known = {k: x for k, x in info["color"].items() if x not in (None, "unknown")}
+        if copy and info.get("dv_only"):  # tagged with nothing, like its source: the colours in info are what it's converted to
+            known = {}
         want_tags = known if copy or ten else {}  # 8-bit encodes are written untagged, which players read as BT.709
-        want_hdr10 = _hdr10_data(src, str(info["video_index"])) if info["hdr"] else set()
+        converted = info.get("dv_only") and not copy
+        want_hdr10 = _hdr10_data(src, str(info["video_index"])) if info["hdr"] and not converted else set()
     if bad := {k: tags.get(k) for k, x in want_tags.items() if tags.get(k) != x}:
         raise RuntimeError(f"the output's colours are tagged {bad}, planned {want_tags}")
     if (hdr10 := _hdr10_data(dst, "v:0")) != want_hdr10:

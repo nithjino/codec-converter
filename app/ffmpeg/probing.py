@@ -91,6 +91,45 @@ def side_data(path, stream):
 
 
 HDR10_PLUS = "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"
+HDR_VIVID = "HDR Dynamic Metadata CUVA 005.1 2021 (Vivid)"
+MASTERING = "Mastering display metadata"
+PQ, HLG = "smpte2084", "arib-std-b67"
+
+
+def _hdr(path, streams, video, ten_bit):
+    """What kind of HDR a video is."""
+    color = {k: video.get(k) for k in ("color_primaries", "color_transfer", "color_space")}
+    trc = color["color_transfer"]
+    def dovi(s):
+        return next((sd for sd in s.get("side_data_list", []) if "dv_profile" in sd), {})
+    # Blu-ray's M2TS keeps Dolby Vision in a second video track, which neither an encode nor a copy takes along
+    apart = {} if dovi(video) else next((d for s in streams if s["codec_type"] == "video" and (d := dovi(s))), {})
+    dv = dovi(video) or apart
+    profile, compat = dv.get("dv_profile"), dv.get("dv_bl_signal_compatibility_id")
+    # no picture that plays without Dolby Vision: its colours are in Dolby's own form, and the file doesn't say so
+    only = profile == 5 or (profile in (10, 20) and compat == 0)
+    unlabelled = ten_bit and trc in (None, "unknown") and not dv
+    side = side_data(path, video["index"]) if trc in (PQ, HLG) or unlabelled else set()
+    hdr = trc in (PQ, HLG) or only
+    dynamic = [*(["Dolby Vision"] if dv else []), *(["HDR10+"] if trc == PQ and HDR10_PLUS in side else []),
+               *(["HDR Vivid"] if hdr and HDR_VIVID in side else [])]
+    unsure = unlabelled and ("bt2020" in f"{color['color_primaries']} {color['color_space']}"
+                             or bool(side & {HDR10_PLUS, HDR_VIVID, MASTERING}))
+    base = {PQ: "HDR10", HLG: "HLG"}.get(trc or "", "HDR without a label" if unsure else "SDR" if dv else None)
+    name = f"Dolby Vision {profile}" + (f".{compat}" if compat in (1, 2, 4) or (compat == 0 and profile != 5) else "")
+    return {
+        "hdr": hdr,
+        # Dolby Vision without a picture underneath is converted to HDR10 before anything else sees it
+        "color": {"color_primaries": "bt2020", "color_transfer": PQ, "color_space": "bt2020nc"} if only else color,
+        "dv_profile": profile,
+        "dv_compat": compat,  # what plays without Dolby Vision: 1 HDR10, 2 SDR, 4 HLG, 6 a Blu-ray's HDR10, 0 nothing
+        "dv_only": only, "dv_apart": bool(apart),
+        "dynamic_hdr": dynamic,  # HDR that changes from scene to scene, which most encodes drop
+        "hdr_unsure": unsure, "mastered": MASTERING in side,
+        # every format in the file, best first, for the page; empty: plain SDR
+        "hdr_formats": [*([name] if dv else []), *(d for d in dynamic if d != "Dolby Vision"),
+                        *([base] if base and not only else [])],
+    }
 
 
 def probe(path):
@@ -107,7 +146,7 @@ def probe(path):
     if duration <= 0:
         raise ValueError("unknown duration")
     pix = video.get("pix_fmt", "")
-    trc = video.get("color_transfer")
+    ten_bit = any(x in pix for x in ("10", "12"))
     size = int(data["format"].get("size") or os.path.getsize(path))
     audio = [{"index": s["index"], "codec": s.get("codec_name"), "profile": s.get("profile"),
               "channels": s.get("channels"), "bitrate": _stream_bitrate(s), "lang": s.get("tags", {}).get("language"),
@@ -115,7 +154,6 @@ def probe(path):
              for s in streams if s["codec_type"] == "audio"]
     bitrate = round(size * 8 / duration)
     num, _, den = (video.get("avg_frame_rate") or "0/1").partition("/")
-    dv = next((sd for sd in video.get("side_data_list", []) if "dv_profile" in sd), {})
     rotation = next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0)
     # as it's shown: ffmpeg turns the picture before any filter sees it, so every size here is the upright one
     width, height = (video.get("height"), video.get("width")) if rotation % 180 else (video.get("width"), video.get("height"))
@@ -130,15 +168,9 @@ def probe(path):
         "video_codec": video.get("codec_name"),
         "pix_fmt": pix,
         "width": width, "height": height,
-        "ten_bit": any(x in pix for x in ("10", "12")),
-        "hdr": trc in ("smpte2084", "arib-std-b67"),
-        "color": {k: video.get(k) for k in ("color_primaries", "color_transfer", "color_space")},
+        "ten_bit": ten_bit,
+        **_hdr(path, streams, video, ten_bit),
         **_ours(data),
-        "dv_profile": dv.get("dv_profile"),
-        "dv_compat": dv.get("dv_bl_signal_compatibility_id"),  # 0: no picture that plays without Dolby Vision
-        # HDR that changes from scene to scene, which encodes drop
-        "dynamic_hdr": [*(["Dolby Vision"] if dv else []),
-                        *(["HDR10+"] if trc == "smpte2084" and HDR10_PLUS in side_data(path, video["index"]) else [])],
         "rotation": rotation,
         # MPEG-2 (DVD, TV) can switch mid-file, and its flag tells only how it starts
         "interlaced": (video.get("field_order") in ("tt", "bb", "tb", "bt") or video.get("codec_name") == "mpeg2video")

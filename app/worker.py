@@ -457,6 +457,7 @@ def _worker():
                                    "anime": detect_anime(src, info, CACHE_ROOT / ff.file_key(src))}
             if job["settings"].get("crop") is True:  # measured once; the box is kept, so a retry encodes the same
                 job["settings"] = with_crop(job["settings"], src, info, CACHE_ROOT / ff.file_key(src))
+            job["hdr"] = ff.hdr_report(job["settings"], info)
             # both read once, so turning them off in Settings can't fail this job midway; not saved with the job: a retry
             # goes by the setting again
             info = {**info, "deinterlace": ff.options.DEINTERLACE}

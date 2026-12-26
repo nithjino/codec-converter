@@ -117,3 +117,21 @@ def test_a_video_that_stops_early_is_named(clip, tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vf", "select=eq(n\\,0)+gte(t\\,15)", "-fps_mode", "passthrough",
                     "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy", str(still)], check=True)
     ff.stills._check_video_goes_on(still, ff.probe(still), 5.0, 4.0)
+
+
+def test_motion_clips_keep_hdr_for_a_browser_that_plays_it(tmp_path, monkeypatch):
+    src = tmp_path / "hlg.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", ("testsrc2=size=320x180:rate=24,format=yuv420p10le,"
+                    "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc"), "-t", "4",
+                    "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", str(src)], check=True)
+    info, s = ff.probe(src), {"encoder": "libx265", "quality": 30, "preset": "ultrafast", "max_height": None}
+    monkeypatch.setattr(ff.options, "HDR_CLIPS", True)
+    a, b = (ff.motion(src, info, 2.0, x, tmp_path / "c", hdr=True) for x in (None, s))
+    for clip in (a, b):
+        p = ff.probe(clip)
+        assert clip.suffix == ".webm" and p["hdr"] and p["ten_bit"] and p["color"]["color_transfer"] == "arib-std-b67"
+        assert len(ff.encoding._packets(clip, "v:0")[0]) == 96
+    sdr = ff.motion(src, info, 2.0, None, tmp_path / "c")  # another browser asks for the same moment: its own file
+    assert sdr.suffix == ".mp4" and not ff.probe(sdr)["hdr"]
+    monkeypatch.setattr(ff.options, "HDR_CLIPS", False)
+    assert ff.motion(src, info, 2.0, None, tmp_path / "c", hdr=True) == sdr

@@ -331,6 +331,7 @@ def _new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
            "size_in": src.stat().st_size, "size_out": None, "estimate": None, "est_range": None,
            # filled in later by Auto; created now so a job never gains keys while being serialised
            "phase": None, "step": 0, "vmaf": None,
+           "hdr": None,  # what becomes of its HDR (ff.hdr_report), known once it starts
            "delete_original": req.delete_original, "delete_bad_output": req.delete_bad_output,
            "thorough_check": req.thorough_check, "delete_bigger": req.delete_bigger,
            # a copied video is as big as it was, and a file for sending may need more bytes to play everywhere

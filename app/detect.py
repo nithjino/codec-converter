@@ -136,7 +136,7 @@ def _frame(src, info, t) -> bytes:
     """One frame at t as 224x224 RGB, scaled to cover and centre-cropped like CLIP's training images.
     Empty when it won't decode: a damaged spot is just left out."""
     pre, off = ff._seek(src, info, t)
-    vf = [ff._tonemap(info)] if info["hdr"] else []
+    vf = [*ff.dv_to_hdr10(info), ff._tonemap(info)] if info["hdr"] else []
     vf.append(f"scale={SIZE}:{SIZE}:force_original_aspect_ratio=increase:flags=bicubic,crop={SIZE}:{SIZE}")
     r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", *ff._ss(pre), "-i", str(src),
                         *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}", "-frames:v", "1",

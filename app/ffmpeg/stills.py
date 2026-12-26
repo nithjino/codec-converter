@@ -10,14 +10,17 @@ from pathlib import Path
 
 from . import options
 from .commands import (
-    _TEST_HDR,
     DEINT,
     SDR_TAGS,
     _tonemap,
     _tonemapper,
     crop_of,
+    dv_to_hdr10,
     gpu_decodes,
+    keeps_dv,
+    label,
     tonemap_args,
+    tonemapper_for,
     tonemaps,
     video_args,
 )
@@ -30,16 +33,25 @@ def detect_avif():
     with tempfile.TemporaryDirectory() as d:  # AVIF can't be written to a pipe
         try:
             return run(["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
-                        "testsrc2=size=64x64,format=yuv420p10le", "-frames:v", "1", *_still_out(_TEST_HDR, True),
+                        "testsrc2=size=64x64,format=yuv420p10le", "-frames:v", "1", *_still_out(True),
                         f"{d}/t.avif"], timeout=30).returncode == 0
         except (subprocess.TimeoutExpired, ToolBroken):
             return False
 
 
+def detect_hdr_clips():
+    """Whether Play can send HDR video from here (libvpx-vp9 is built in, with 10-bit)."""
+    try:
+        return run(["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64,format=yuv420p10le",
+                    "-frames:v", "2", *_HDR_CLIP_OUT, "-f", "null", "-"], timeout=30).returncode == 0
+    except (subprocess.TimeoutExpired, ToolBroken):
+        return False
+
+
 def display_filter(info, thumb=False, upscale_to=None, crop=None, hdr_out=False, sdr_in=False):
     """Same filter for both panels. HDR is tonemapped for display so PNGs aren't washed out, unless hdr_out (an
     HDR still for a screen that shows HDR) or sdr_in (an encode that was tonemapped already)."""
-    f = []
+    f = [] if sdr_in else label(info)
     if info["hdr"] and not hdr_out and not sdr_in:
         f.append(_tonemap(info))
     if thumb:
@@ -60,9 +72,13 @@ def settings_key(settings, info=None):
     if settings.get("crop"):  # the box itself: a different box is a different encode
         v["crop"] = settings["crop"]
     if settings.get("tonemap"):  # which tonemapper: another one is another picture
-        v["tonemap"] = (options.TONEMAP or {}).get("name")
+        v["tonemap"] = ((tonemapper_for(info) if info else options.TONEMAP) or {}).get("name")
+    if info and (info.get("dv_only") or keeps_dv(settings, info)):
+        v["dv"] = info["dv_profile"]
     if settings.get("grain"):
         v["grain"] = settings["grain"]
+    if info and info.get("video_codec") == "vp9" and label(info):  # its colours were converted wrongly before label
+        v["label"] = True  # shortcut: HEVC labelled only in the container keeps old previews; key it too if they're seen
     if info and info.get("interlaced"):  # never reuse what was measured with the comb lines left in
         v["deint"] = DEINT
     if info and info.get("clip"):  # a trim is measured on its own stretch of the file
@@ -104,14 +120,16 @@ def _atomic_ffmpeg(out: Path, args, what):
     tmp.replace(out)
 
 
-def _still_out(info, hdr_out):
+def _still_out(hdr_out):
     """Output args of a still: HDR10 AVIF for a screen that shows HDR, otherwise none (PNG by its name)."""
     if not hdr_out:
         return []
-    c = info["color"]
-    return ["-c:v", "libaom-av1", "-still-picture", "1", "-cpu-used", "8", "-crf", "14",
-            "-color_primaries", c.get("color_primaries") or "bt2020", "-color_trc", c["color_transfer"],
-            "-colorspace", c.get("color_space") or "bt2020nc", "-f", "avif"]
+    return ["-c:v", "libaom-av1", "-still-picture", "1", "-cpu-used", "8", "-crf", "14", "-f", "avif"]
+
+
+# an HDR clip for Play: 10-bit VP9, as YouTube sends HDR to browsers
+_HDR_CLIP_OUT = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-tile-columns", "2",
+                 "-crf", "8", "-b:v", "0"]
 
 
 def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=False):
@@ -121,10 +139,12 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
     tm = tonemap and info["hdr"] and not hdr_out and not thumb
     dev, vf, name = [], display_filter(info, thumb, hdr_out=hdr_out), "_thumb.jpg" if thumb else "_hdr.avif" if hdr_out else ".png"
     if tm:
-        if options.TONEMAP is None:
-            raise ValueError("this machine can't tonemap HDR to SDR")
-        dev, chain = _tonemapper(options.TONEMAP["name"], info)
-        vf, name = f"{chain},format=rgb24", f"_tm-{options.TONEMAP['name']}.png"
+        if not (tool := tonemapper_for(info)):
+            raise ValueError("this machine can't tonemap this video's HDR to SDR")
+        dev, chain = _tonemapper(tool["name"], info)
+        vf, name = f"{chain},format=rgb24", f"_tm-{tool['name']}.png"
+    elif fix := dv_to_hdr10(info):
+        vf, name = ",".join([*fix, vf]), f"_dv{name}"  # its own name: stills made before this had green and purple colours
     out = cache / f"orig_{t:.3f}{name}"
     with _lock_for(out):
         if not out.exists():
@@ -132,7 +152,7 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
             pre, off = _seek(src, info, t)
             _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *SOURCE_IN, *_ss(pre), "-i", str(src),
                                  *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}", "-frames:v", "1",
-                                 "-vf", vf, *_still_out(info, hdr_out), str(out)], "still")
+                                 "-vf", vf, *_still_out(hdr_out), str(out)], "still")
     return out
 
 
@@ -194,7 +214,7 @@ def _sample(src, info, t, settings, cache: Path, want_png: bool, hdr=False):
                                      "-i", str(mkv), "-frames:v", "1",
                                      "-vf", display_filter(info, upscale_to=info, crop=crop_of(settings),
                                                            hdr_out=hdr_out, sdr_in=sdr_in),
-                                     *_still_out(info, hdr_out), str(png)],
+                                     *_still_out(hdr_out), str(png)],
                                "sample still")
             nbytes = mkv.stat().st_size
             size_f.write_text(str(nbytes))
@@ -213,22 +233,26 @@ def sample_size(src, info, t, settings, cache: Path):
     return _sample(src, info, t, settings, cache, want_png=False)[1:]
 
 
-def motion(src, info, t, settings, cache: Path, tonemap=False):
+def motion(src, info, t, settings, cache: Path, tonemap=False, hdr=False):
     """The seconds around t as a video any browser plays: H.264, close enough to lossless that what you see is the
     encode's own work. settings None: the source's side. Both sides go through the same filters and come out the same
-    size with the same frames, so they play in step. HDR is always tonemapped here."""
+    size with the same frames, so they play in step. HDR is tonemapped, unless hdr (the browser plays HDR video) and
+    the encode keeps it: then it's 10-bit VP9."""
     start = max(0.0, t - SAMPLE_SECONDS / 2)
     secs = min(SAMPLE_SECONDS, info["duration"] - start)
     sdr_in = bool(settings) and tonemaps(settings, info)
     d = cache / settings_key(settings, info) if settings else cache
-    tm = options.TONEMAP if tonemap and info["hdr"] and not settings else None
-    out = d / f"motion_{t:.3f}{'_tm-' + tm['name'] if tm else ''}.mp4"
+    tm = tonemapper_for(info) if tonemap and info["hdr"] and not settings else None
+    fix = [] if settings or tm else dv_to_hdr10(info)
+    hdr_out = hdr and options.HDR_CLIPS and info["hdr"] and not sdr_in and not tm
+    out = d / f"motion_{t:.3f}{'_tm-' + tm['name'] if tm else '_dv' if fix else ''}{'_hdr.webm' if hdr_out else '.mp4'}"
     with _lock_for(out):
         if out.exists():
             return out
         d.mkdir(parents=True, exist_ok=True)
         dev, vf = [], display_filter(info, upscale_to=info if settings else None, crop=crop_of(settings or {}),
-                                     sdr_in=sdr_in).removesuffix("format=rgb24")
+                                     hdr_out=hdr_out, sdr_in=sdr_in).removesuffix("format=yuv420p10le" if hdr_out else "format=rgb24")
+        vf = ",".join([*fix, vf])
         clip = d / f"motion_{t:.3f}.mkv"
         try:
             if settings:
@@ -244,10 +268,11 @@ def motion(src, info, t, settings, cache: Path, tonemap=False):
             color = SDR_TAGS if info["hdr"] else [x for flag, k in (
                 ("-color_primaries", "color_primaries"), ("-color_trc", "color_transfer"), ("-colorspace", "color_space"))
                 if info["color"].get(k) not in (None, "unknown") for x in (flag, info["color"][k])]
+            codec = _HDR_CLIP_OUT if hdr_out else ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", *color,
+                                                         "-movflags", "+faststart"]
             _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *source, "-vf",
-                                 f"{vf}crop=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,format=yuv420p", "-c:v", "libx264",
-                                 "-preset", "ultrafast", "-crf", "12", *color, "-fps_mode", "passthrough",
-                                 "-enc_time_base", "demux", "-an", "-sn", "-dn", "-movflags", "+faststart", str(out)],
+                                 f"{vf}crop=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,format=yuv420p{'10le' if hdr_out else ''}",
+                                 *codec, "-fps_mode", "passthrough", "-enc_time_base", "demux", "-an", "-sn", "-dn", str(out)],
                            "preview clip")
         finally:
             clip.unlink(missing_ok=True)

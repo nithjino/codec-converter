@@ -1,6 +1,7 @@
 """Reading a file's details, and picking the tracks to keep: app/ffmpeg/probing.py."""
 import json
 import subprocess
+from pathlib import Path
 
 from helpers import (
     MULTI,
@@ -105,4 +106,13 @@ def test_probe_finds_dynamic_hdr(tmp_path, monkeypatch):
     assert ff.probe(hdr)["dynamic_hdr"] == []
     monkeypatch.setattr(probing, "side_data", lambda *a: {probing.HDR10_PLUS, "Mastering display metadata"})
     assert ff.probe(hdr)["dynamic_hdr"] == ["HDR10+"]
-    assert ff.probe(sdr)["dynamic_hdr"] == []
+    found = ff.probe(sdr)
+    assert found["dynamic_hdr"] == [] and found["hdr_unsure"]  # HDR data but no label: said, not guessed
+
+
+def test_probe_names_dolby_vision_profiles():
+    """The two dovi files are ffmpeg's own test samples (fate-suite.ffmpeg.org/mov): 10 black frames each."""
+    here = Path(__file__).parent
+    five, eight = ff.probe(here / "dovi-p5.mp4"), ff.probe(here / "dovi-p81.mp4")
+    assert five["hdr"] and five["dv_only"] and five["hdr_formats"] == ["Dolby Vision 5"]  # its own tags say nothing
+    assert not eight["dv_only"] and eight["hdr_formats"] == ["Dolby Vision 8.1", "HDR10"]

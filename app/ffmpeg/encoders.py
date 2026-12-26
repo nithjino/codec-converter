@@ -24,10 +24,11 @@ _SVT_LABELS = {str(p): _SVT_BANDS[p // 2] for p in range(14)}  # SVT-AV1 presets
 
 
 def _enc(codec, kind, qflag, qmin, qmax, qdef, presets=None, pdef=None, ten_bit=True, better="lower", extra=(),
-         pad_to=None, preset_labels=None, anime=(), grain=()):
+         pad_to=None, preset_labels=None, anime=(), grain=(), dv=False):
     return {"codec": codec, "kind": kind, "qflag": qflag, "qmin": qmin, "qmax": qmax, "qdef": qdef,
             "presets": presets or [], "pdef": pdef, "ten_bit": ten_bit, "better": better, "extra": list(extra),
-            "pad_to": pad_to, "preset_labels": preset_labels or {}, "anime": list(anime), "grain": list(grain)}
+            "pad_to": pad_to, "preset_labels": preset_labels or {}, "anime": list(anime), "grain": list(grain),
+            "dv": dv}  # ffmpeg can write Dolby Vision with it
 
 
 # Candidate encoders. Only those that pass a real test encode are offered (see detect_encoders).
@@ -48,10 +49,10 @@ ENCODERS = {
     "h264_qsv": _enc("H.264", "hw", "-global_quality", 1, 51, 23, _QSV_PRESETS, "medium", ten_bit=False),
     # anime: kokomins' x265 anime guide - aq-mode 3 spends bits on dark flat areas (banding), more b-frames and refs
     # suit long static shots, gentler psy settings suit clean line art
-    "libx265": _enc("HEVC", "cpu", "-crf", 0, 51, 24, _X26X_PRESETS, "medium",
+    "libx265": _enc("HEVC", "cpu", "-crf", 0, 51, 24, _X26X_PRESETS, "medium", dv=True,
                     anime=["-x265-params", "aq-mode=3:aq-strength=0.8:bframes=8:ref=6:psy-rd=1:psy-rdoq=1"]),
     "libsvtav1": _enc("AV1", "cpu", "-crf", 0, 63, 32, [str(i) for i in range(13, -1, -1)], "6",
-                     preset_labels=_SVT_LABELS,
+                     preset_labels=_SVT_LABELS, dv=True,
                      # the grain is taken out before compressing, and players put grain like it back
                      grain=["-svtav1-params", "film-grain={}:film-grain-denoise=1"]),
     "libx264": _enc("H.264", "cpu", "-crf", 0, 51, 21, _X26X_PRESETS, "medium", anime=["-tune", "animation"]),
@@ -74,6 +75,9 @@ def _stderr(args, rc, stderr):
         raise ToolBroken(f"{args[0]} can't start: {stderr.strip()[-300:]}")
     if rc < 0:
         stderr = f"{stderr.rstrip()}\n{args[0]} crashed: {signal.strsignal(-rc) or f'signal {-rc}'}".lstrip()
+    if rc != 0 and "without AV_FRAME_DATA_DOVI_METADATA" in stderr:
+        stderr += ("\nSome frames of this file have no Dolby Vision data, so it can't be kept. "
+                   "An encoder that doesn't write Dolby Vision makes an encode without it")
     return stderr
 
 

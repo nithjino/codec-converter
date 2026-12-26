@@ -66,11 +66,11 @@ def probe(path: str, crop: bool = False):
     src, info, cache = load(path)
     anime = ff.looks_like_anime(path) or detect_anime(src, info, cache)
     box = ff.detect_crop(src, info, cache) if crop else None  # only asked for: the first time takes a few seconds
-    return {**info, "goals": goals(info), "crop": box, "times": ff.screenshot_times(info["duration"]), "anime": anime,
+    return {**info, "tonemapper": ff.tonemapper_for(info) if info["hdr"] else None, "goals": goals(info), "crop": box, "times": ff.screenshot_times(info["duration"]), "anime": anime,
             "recommended": {goal: ff.recommend(info, available, anime, goal, box) for goal in ("speed", "quality")}}
 
 
-# hdr: the screen and browser show HDR, so HDR stills come as HDR10 AVIF; tonemap: the encode is tonemapped to SDR
+# hdr: the screen and browser show HDR, so HDR stills come as HDR10 AVIF and clips as 10-bit VP9; tonemap: the encode is tonemapped to SDR
 @router.get("/api/still/original")
 def still_original(path: str, t: float, thumb: bool = False, hdr: bool = False, tonemap: bool = False):
     src, info, cache = load(path)
@@ -90,19 +90,19 @@ def still_encoded(path: str, t: float, encoder: str, quality: int | None = None,
 
 
 @router.get("/api/clip/original")
-def clip_original(path: str, t: float, tonemap: bool = False):
+def clip_original(path: str, t: float, tonemap: bool = False, hdr: bool = False):
     src, info, cache = load(path)
-    return FileResponse(ff.motion(src, info, t, None, cache, tonemap))
+    return FileResponse(ff.motion(src, info, t, None, cache, tonemap, hdr))
 
 
 @router.get("/api/clip/encoded")
 def clip_encoded(path: str, t: float, encoder: str, quality: int | None = None, preset: str | None = None,
                  max_height: int | None = None, anime: bool = False, crop: bool = False, tonemap: bool = False,
-                 grain: int = 0):
+                 grain: int = 0, hdr: bool = False):
     src, info, cache = load(path)
     settings = with_crop(settings_from(encoder, quality, preset, max_height=max_height, anime=anime, crop=crop,
                                        tonemap=tonemap, grain=grain), src, info, cache)
-    return FileResponse(ff.motion(src, info, t, settings, cache))
+    return FileResponse(ff.motion(src, info, t, settings, cache, hdr=hdr))
 
 
 # ---------- size estimate ----------
@@ -145,11 +145,12 @@ def get_estimate(path: str, encoder: str, quality: int | None = None, preset: st
     settings = with_crop(settings_from(encoder, quality, preset, audio, kbps, max_height, anime, langs, crop, tonemap,
                                        container, add_stereo, grain), src, info, cache)
     more = {"losses": ff.mp4_losses(settings, info), "hdr_losses": ff.hdr_losses(settings, info),
+            "hdr": ff.hdr_report(settings, info),
             "padded": ff.padded_size(settings, info),
             # stream indexes the output leaves in, so the page can mark the rest as dropped
             "kept": [t["index"] for t in itertools.chain(*ff.output_streams(settings, info))]}
+    ff.video_args(settings, info)  # says why when it can't be encoded or copied like this, before any work
     if encoder == "copy":  # nothing to sample: the video's bytes are the source's
-        ff.video_args(settings, info)  # says why when it can't be copied like this
         return {**ff.estimate([(info["video_bitrate"] / 8, 1)], info, settings["audio"]), "done": 0, "of": 0,
                 "error": None, **more}
     times = ff.sample_times(info)

@@ -262,7 +262,7 @@ def goal_settings(goal: Goal, info, size_mb: float | None = None) -> dict:
             raise ValueError("no H.264 encoder works on this machine")
         out = {**base, "encoder": name, **({"max_height": 1080} if side > 1080 else {})}
     if info["hdr"]:  # H.264 is 8-bit, which can't show HDR
-        if not ff.options.TONEMAP:
+        if not ff.tonemapper_for(info):
             raise ValueError("this video is HDR, and this machine can't tonemap it to SDR")
         out["tonemap"] = True
     return out
@@ -272,7 +272,8 @@ def goals(info) -> dict:
     out = {}
     for g in get_args(Goal):
         try:
-            out[g] = goal_settings(g, info, 10)
+            s = goal_settings(g, info, 10)
+            out[g] = {**s, "hdr": ff.hdr_report(s, info)}
         except ValueError as e:
             out[g] = {"error": str(e)}
     return out

@@ -27,6 +27,7 @@ async def lifespan(_app):
     library.available[:] = [*ff.detect_encoders(), "copy"]
     ff.options.TONEMAP = ff.detect_tonemapper()
     ff.options.AVIF_STILLS = ff.detect_avif()
+    ff.options.HDR_CLIPS = ff.detect_hdr_clips()
     if not 1 <= library.PARALLEL_JOBS <= library.MAX_PARALLEL:
         raise RuntimeError(f"PARALLEL_JOBS must be 1 to {library.MAX_PARALLEL}")
     config.load()
@@ -111,15 +112,16 @@ def capabilities():
     return {"encoders": [{"name": n, **ff.ENCODERS[n]} for n in library.available],
             "max_heights": ff.MAX_HEIGHTS, "libraries": library.libraries(),
             "vmaf_target": ff.VMAF_TARGET, "tune_clips": ff.TUNE_CLIPS, "trash_days": library.config["trash_days"],
-            # {"name", "label", "fps4k"}: the tonemapper found at startup and its measured speed; None: none works
+            # the tonemapper found at startup and its measured speed (see ff.options); None: none works
             "tonemap": ff.options.TONEMAP,
             # pixels per second a Thorough check decoded on this machine; None: not measured yet
             "thorough_speed": queue.queue_state.get("thorough_speed"),
             # what this backend supports: the page is served live from the checkout, so it may be newer than the API
             "features": ["rename", "trash", "watch", "crop", "anime_model", "parallel", "gpu_decode", "deinterlace", "audio_retry", "watch_only", "watch_pause", "vmaf_rule", "delete_bigger", "prefs_merge", "clear_keeps_trash",
-                         "mp4", "quick", "goals", "hdr_guard", "history", "grain", "add_stereo", "health", "watch_rules", "linked", "config",
+                         "mp4", "quick", "goals", "hdr_guard", "history", "grain", "add_stereo", "health", "watch_rules", "linked", "config", "hdr_report",
                          *(["fit", "motion"] if "libx264" in library.available else []),
-                         *(["tonemap"] if ff.options.TONEMAP else []), *(["hdr_preview"] if ff.options.AVIF_STILLS else [])], "max_parallel": library.MAX_PARALLEL,
+                         *(["tonemap"] if ff.options.TONEMAP else []), *(["hdr_preview"] if ff.options.AVIF_STILLS else []),
+                         *(["hdr_motion"] if ff.options.HDR_CLIPS else [])], "max_parallel": library.MAX_PARALLEL,
             "login": library.LOGIN, "quick_hours": library.QUICK_HOURS, "watch_minutes": library.config["watch_minutes"]}
 
 

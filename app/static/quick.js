@@ -77,12 +77,12 @@ async function quickGoals() {
   const info = quick.info = await (await api(`/api/probe?${qs({ path: quick.path })}`)).json();
   quick.busy = false;
   quickCount("");
-  $("quick-meta").textContent = [fmtSize(info.size), fmtTime(info.duration), `${info.width} × ${info.height}`, codecName(info.video_codec), info.hdr && "HDR"].filter(Boolean).join("  ·  ");
+  $("quick-meta").textContent = [fmtSize(info.size), fmtTime(info.duration), `${info.width} × ${info.height}`, codecName(info.video_codec), ...(info.hdr_formats ?? [info.hdr && "HDR"])].filter(Boolean).join("  ·  ");
   const goals = Object.entries(GOALS).filter(([g]) => g !== "size" || has("fit"));
   const first = goals.find(([g]) => !info.goals[g].error)?.[0];
   $("quick-goal-list").replaceChildren(...goals.map(([g, [title, about]]) => el("label", {},
     el("input", { type: "radio", name: "quick-goal", value: g, checked: g === first, disabled: !!info.goals[g].error }),
-    el("span", {}, title, el("small", { textContent: info.goals[g].error ?? (g === "play" && info.goals.play.encoder === "copy" ? "This video's picture already does, so it's copied, not re-encoded." : about) })))));
+    el("span", {}, title, el("small", { textContent: info.goals[g].error ?? (g === "play" && info.goals.play.encoder === "copy" ? "This video's picture already does, so it's copied, not re-encoded." : about) }), hdrNote(info.goals[g].hdr)))));
   $("quick-start").value = $("quick-end").value = "";
   $("quick-error").textContent = "";
   quickStep("goals");

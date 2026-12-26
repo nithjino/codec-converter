@@ -8,7 +8,7 @@ from helpers import ffmpeg
 from app import ffmpeg as ff
 
 # each app start asks these; the answers don't change during a run, and without a GPU they take half a minute
-for _detect in ("detect_encoders", "detect_tonemapper", "detect_avif"):
+for _detect in ("detect_encoders", "detect_tonemapper", "detect_avif", "detect_hdr_clips"):
     setattr(ff, _detect, functools.cache(getattr(ff, _detect)))
 
 

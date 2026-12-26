@@ -7,16 +7,41 @@ const hdrMode = () => (has("tonemap") ? $("hdr-mode").value : "keep");
 // the open file's encode is tonemapped to SDR: always, or chosen for it under Encoding (in Keep or Ask mode)
 const tonemapOn = () => !!state.info?.hdr && (hdrMode() === "sdr" || $("hdr-choice").value === "sdr");
 const tonemapParam = () => (tonemapOn() ? { tonemap: true } : {});
+// Firefox on a Mac shows HDR video but no HDR pictures, and says so only with video-dynamic-range
+const hdrVideoScreen = () => matchMedia("(dynamic-range: high), (video-dynamic-range: high)").matches;
+const hdrPlay = () => !!state.info?.hdr && !tonemapOn() && has("hdr_motion") && hdrVideoScreen()
+  && $("orig-clip").canPlayType('video/webm; codecs="vp09.02.51.10"') !== "";
+// how the preview shows an HDR video here, when that isn't simply HDR
+function hdrPreviewNote() {
+  if (hdrPlay()) return `${hdrScreen() ? "" : "The still frames are shown in SDR, because HDR pictures don't work in this browser. "}Play shows real HDR, which can look washed out or too bright in some browsers. That comes from the browser: the encode isn't affected.`;
+  if (hdrScreen()) return "";
+  if (tonemapOn() && hdrVideoScreen()) return "The encode will be SDR, so both previews are shown in SDR.";
+  return `${hdrVideoScreen() ? "This browser plays HDR video but can't show HDR pictures" : "This screen or browser can't show HDR"}, so both previews are tonemapped to SDR automatically and may not match what an HDR TV shows.`;
+}
 const stillHdr = () => (state.info?.hdr && hdrScreen() ? { hdr: true } : {});
+// what the server says becomes of a file's HDR (ff.hdr_report), as one line: "HDR10+, HDR10 → HDR10"
+const hdrLine = (r) => (!r.output ? `${r.source} → can't be encoded` : r.output === r.source ? `${r.source} (kept)` : `${r.source} → ${r.output}`);
+const hdrNote = (r) => (!r ? "" : el("span", { className: "hdr-note" }, el("strong", { textContent: hdrLine(r) }),
+  ...r.notes.map((n) => el("span", { className: "bad", textContent: n }))));
+// the same for a folder or a file not opened, whose HDR is known only when its job runs
+function hdrPlan(enc, tm, cut) {
+  if (enc.kind === "copy") return "Kept, apart from Dolby Vision that a file has in a second video track";
+  const tools = [state.tonemap, state.tonemap?.also].filter(Boolean);
+  const dv5 = tools.some((t) => t.name === "libplacebo") ? "" : " Dolby Vision 5 needs a GPU with Vulkan, so those files fail and stay as they are.";
+  if (tm) return `HDR videos tonemapped to SDR.${dv5 ? ` Dolby Vision's own scene data can't be read here, so those come from the picture underneath.${dv5}` : ""}`;
+  if (!enc.ten_bit) return "HDR videos fail and stay as they are: this encoder is 8-bit and can't hold HDR. Choose HEVC or AV1, or tonemap them.";
+  return `HDR10 and HLG are kept. ${enc.dv && !cut ? "So is Dolby Vision 8.1, 8.4, 10.1 and 10.4; other profiles, HDR10+ and HDR Vivid become HDR10 or HLG."
+    : `Dolby Vision, HDR10+ and HDR Vivid become HDR10 or HLG.${enc.dv ? " Dolby Vision can't be kept with a crop or a lower resolution." : ""}`}${dv5}`;
+}
 const PX_4K = 3840 * 2160;
 // seconds of tonemapping for a video, from the speed the tonemapper showed at startup
-const tonemapSecs = (secs, w, h, fps) => (secs * (fps || 24) * w * h) / (state.tonemap.fps4k * PX_4K);
+const tonemapSecs = (secs, w, h, fps, t = state.tonemap) => (secs * (fps || 24) * w * h) / (t.fps4k * PX_4K);
 // seconds of a Thorough check: the speed of the last one here, or a guess (about 100 fps of 4K) until one has run
 const thoroughSecs = (secs, w, h, fps) => (secs * (fps || 24) * w * h) / (state.thoroughSpeed || 100 * PX_4K);
 const forFilm = (f) => `about ${fmtLeft(f(7200, 1920, 1080, 24))} for a 2-hour 1080p film and ${fmtLeft(f(7200, 3840, 2160, 24))} at 4K`;
 function tonemapWarn(info) {
-  const t = state.tonemap;
-  const time = info ? `about ${fmtLeft(tonemapSecs(info.duration, info.width, info.height, info.fps))} for this video`
+  const t = info?.tonemapper ?? state.tonemap; // some HDR needs another tonemapper than the usual one
+  const time = info ? `about ${fmtLeft(tonemapSecs(info.duration, info.width, info.height, info.fps, t))} for this video`
     : forFilm(tonemapSecs);
   return `Tonemapping runs on the ${t.label} here at about ${Math.round(t.fps4k)} fps of 4K: ${time}, on top of measuring and encoding, which slow down with it.`;
 }
@@ -27,20 +52,24 @@ function thoroughWarn(info) {
   return `Adds ${time} to each encode${state.thoroughSpeed ? ", at the speed the last thorough check ran here" : " (a guess until one has run here)"}.`;
 }
 const HDR_HINT = {
-  keep: "HDR videos stay HDR, with their colours and HDR10 metadata, and each encode is checked for them. An open HDR video can still be tonemapped under Encoding.",
+  keep: "HDR10 and HLG videos stay HDR, and each encode is checked for it. An open HDR video can still be tonemapped under Encoding.",
   ask: "When you open an HDR video, an HDR choice appears under Encoding; queueing a folder or an unopened file asks. Tonemapping makes an SDR version for players and TVs that show HDR too dark or washed out.",
   sdr: "Every HDR video is encoded as SDR, for players and TVs that show HDR too dark or washed out. SDR videos are encoded as usual.",
 };
 function showHdrMode() {
   const mode = $("hdr-mode").value;
-  $("hdr-mode-hint").textContent = HDR_HINT[mode];
+  $("hdr-mode-hint").textContent = HDR_HINT[mode] + (mode === "keep" && has("hdr_report")
+    ? " libx265 and libsvtav1 also keep most Dolby Vision; HDR10+ and HDR Vivid become plain HDR. The page says what happens to the open video." : "");
   const warn = mode === "keep" || !state.tonemap ? "" : [tonemapWarn(), $("delete-original").checked && LOST_HDR].filter(Boolean).join(" ");
   $("hdr-mode-warn").textContent = warn;
   $("hdr-mode-warn").hidden = !warn;
   $("hdr-choice-row").hidden = !(has("tonemap") && state.info?.hdr && mode !== "sdr");
+  // null: no tonemapper here can read this file; an older server doesn't say
+  const cant = state.info?.tonemapper === null && !!state.info.hdr;
+  $("hdr-choice").options[1].disabled = cant;
   const sdr = $("hdr-choice").value === "sdr";
   $("hdr-choice-hint").textContent = sdr ? `The encode can't be turned back into HDR.${$("delete-original").checked ? " The HDR original is deleted after." : ""}`
-    : "Tonemap if your players show it too dark or washed out.";
+    : cant ? "This machine can't tonemap this kind of HDR correctly." : "Tonemap if your players show it too dark or washed out.";
   $("hdr-choice-hint").classList.toggle("bad", sdr);
 }
 function showThorough() {

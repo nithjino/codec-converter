@@ -67,7 +67,7 @@ The recommendation has two goals. **For speed**, the default, uses the GPU: AV1,
 
 The preview shows the original and the encode either stacked or under a slider you drag. The browser remembers which. There are 10 frames per 30 minutes of video, and at least 3. Zoom is synced between both sides: scroll to zoom, drag to pan, or double-click for 100%.
 
-**Play** plays 4 seconds from the chosen frame on both sides, in step. Zoom, pan and the slider work while it plays. Browsers can't play every codec, so both clips are converted to H.264 at a quality high enough to show the encode's own flaws.
+**Play** plays 4 seconds from the chosen frame on both sides, in step. Zoom, pan and the slider work while it plays. Browsers can't play every codec, so both clips are converted to H.264 at a quality high enough to show the encode's own flaws. HDR plays as real HDR (10-bit VP9) on a screen and browser that support it, unless you tonemap the video.
 
 The size estimate encodes 4 seconds at each frame and scales up to the full length. Copied audio counts at the source's bitrate, and re-encoded audio counts at the bitrate you chose. **Likely** is the range the real size should fall in. It held for 81% of 4,603 finished encodes.
 
@@ -85,7 +85,21 @@ The size estimate encodes 4 seconds at each frame and scales up to the full leng
 
 ## HDR
 
-HDR10 videos stay HDR by default, with their 10-bit colour and HDR10 metadata. **HDR videos** in Settings, Video, has three choices:
+The page names every HDR format in a video and says what the encode will have, for example `Dolby Vision 8.1, HDR10 → HDR10`. Whatever is dropped, or could look different, is explained before you queue it. Each finished job in the queue shows the same line.
+
+| In the source | libx265, libsvtav1 | Other HEVC and AV1 encoders | Tonemapped to SDR |
+|---|---|---|---|
+| HDR10, HLG | Kept | Kept | Yes |
+| Dolby Vision 8.1, 8.4, 10.1, 10.4 | Kept at full size. A crop or a lower resolution leaves HDR10 or HLG | Becomes HDR10 or HLG | Yes, using its Dolby Vision data with Vulkan |
+| Dolby Vision 5, 10.0 (no other picture underneath) | Converted to HDR10. Needs Vulkan, else refused | The same | Yes with Vulkan, else refused |
+| Dolby Vision 7 (Blu-ray) | Becomes HDR10 | Becomes HDR10 | Yes, without its second layer |
+| Dolby Vision 4, 8.2, 9 (SDR underneath) | Becomes SDR | Becomes SDR | Already SDR |
+| HDR10+, HDR Vivid | Becomes HDR10 or HLG | Becomes HDR10 or HLG | Yes, without its scene-by-scene data |
+| Looks like HDR but has no label | Encoded as it is, with a warning | The same | No, with a warning |
+
+The GPU H.264 encoders are 8-bit and refuse HDR unless it is tonemapped. `libx264` keeps it, but hardly any device plays HDR in H.264, and the page says so. **Keep the video as it is** keeps every format, except Dolby Vision stored in a second video track, as on some Blu-rays. SL-HDR can't be detected, so it isn't reported.
+
+**HDR videos** in Settings, Video, has three choices:
 
 - *Keep HDR*. You can still tonemap one open video with the **HDR** choice under Encoding.
 - *Ask for each HDR video*. The HDR choice under Encoding sets it for the open video. Queueing a folder asks once.
@@ -93,13 +107,11 @@ HDR10 videos stay HDR by default, with their 10-bit colour and HDR10 metadata. *
 
 Tonemapping makes an SDR version for TVs and players that show HDR too dark or washed out. The encode is SDR with the HDR metadata removed, and it can't be turned back into HDR. With **Delete original** on, the HDR original is gone too, and the page warns about this.
 
-The app picks a tonemapper at startup and tries the GPU first: VAAPI, then Vulkan, then the CPU. On an RX 7800 XT, VAAPI can't tonemap. Vulkan does about 100 frames a second at 4K, and the CPU about 24. Settings and the queue confirmation say how much time tonemapping adds. VMAF compares a tonemapped encode with the source run through the same tonemapper, so the score measures only the compression.
+The app picks a tonemapper at startup and tries the GPU first: VAAPI, then Vulkan, then the CPU. VAAPI reads only plain HDR10, so HLG and Dolby Vision go to Vulkan or the CPU. On an RX 7800 XT, VAAPI can't tonemap. Vulkan does about 100 frames a second at 4K, and the CPU about 24. Settings and the queue confirmation say how much time tonemapping adds. VMAF compares a tonemapped encode with the source run through the same tonemapper, so the score measures only the compression.
 
-On a screen and browser that show HDR, the preview shows HDR frames. Otherwise both sides are tonemapped to SDR, and the page warns that they may not match an HDR TV.
+On a screen and browser that show HDR, the preview shows HDR frames. Otherwise both sides are tonemapped to SDR, and the page warns that they may not match an HDR TV. Firefox on a Mac shows HDR video but not HDR pictures, so there the frames are SDR and **Play** is HDR. Some browsers show HDR video washed out or too bright; the encode isn't affected.
 
-Encodes keep plain HDR10 or HLG, but lose Dolby Vision and HDR10+, which adjust the picture scene by scene. The page says so when you open such a video, and its original is always kept, even with **Delete original** on. To replace the file without losing them, copy the video with **Keep the video as it is**. A tonemapped encode does replace such an original, since you chose to give up its HDR.
-
-Dolby Vision profile 5 files are refused, and so are AV1 files of the same kind. They have no HDR10 picture underneath, so an encode would play green and purple.
+An original is always kept when its encode loses Dolby Vision, HDR10+ or HDR Vivid, even with **Delete original** on. To replace the file without losing them, copy the video with **Keep the video as it is**. A tonemapped encode does replace such an original, since you chose to give up its HDR.
 
 ## File types
 

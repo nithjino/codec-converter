@@ -187,7 +187,9 @@ main { grid-area: main; min-width: 0; overflow-y: auto; padding: var(--gap); con
   padding: 15px 0; margin: 19px 0; border-block: 1px solid var(--line);
 }
 #estimate { display: contents; }
-#estimate > .bad, #warning { grid-column: 1/-1; margin-bottom: 6px; }
+#estimate > .bad, #estimate > .hdr-note, #warning { grid-column: 1/-1; margin-bottom: 6px; }
+.hdr-note { display: grid; gap: 3px; font-size: 13px; }
+.hdr-note strong { font-weight: 550; }
 #score { grid-column: 3; grid-row: 1; overflow-wrap: anywhere; }
 .metric { display: grid; gap: 3px; align-content: start; }
 .metric strong { font-size: 19px; font-weight: 610; letter-spacing: -.025em; }
@@ -286,6 +288,7 @@ figcaption > span { padding: 4px 9px; border-radius: 4px; background: rgb(9 10 1
 .drawer-list li.failed .meta span:first-child { color: var(--bad); }
 .drawer-list li.held .name { color: var(--muted); }
 .drawer-list .err { color: var(--bad); font-size: 12px; max-height: 4.5em; overflow: hidden; }
+.hdr-job { color: var(--muted); font-size: 12px; }
 .drawer-list li.skipped .err { color: var(--muted); } /* a reason, not a fault */
 #savings dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin: 4px 0 0; background: var(--line); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 #savings dl div { background: var(--bg); padding: 6px 10px; }
@@ -451,6 +454,7 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
 #quick-goal-list label:has(:checked) { border-color: var(--accent); background: var(--selected); }
 #quick-goal-list label:has(:disabled) { opacity: .55; cursor: default; }
 #quick-goal-list small { display: block; margin-top: 2px; }
+#quick-goal-list .hdr-note { margin-top: 5px; font-size: 12px; }
 #quick-size { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 #quick-mb { width: 84px; }
 #quick-trim { grid-template-columns: 40px 1fr; align-items: center; margin-top: 14px; }

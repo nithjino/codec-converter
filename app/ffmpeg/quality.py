@@ -5,15 +5,15 @@ import re
 import statistics
 from pathlib import Path
 
-from . import options
 from .commands import (
-    DEINT,
     STEREO_KBPS,
     _tonemap,
     _tonemapper,
     crop_of,
     length,
     out_size,
+    prepare,
+    tonemapper_for,
     tonemaps,
 )
 from .encoders import ENCODERS, SAMPLE_SECONDS, SOURCE_IN, run
@@ -79,19 +79,18 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     tonemap: the clip was tonemapped to SDR. The reference goes through the same tonemapper and the clip through
     none, so the score is the compression's alone: the tonemap's own look is a choice, not damage."""
     w, h = crop[:2] if crop else (info["width"], info["height"])
-    cut = f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}," if crop else ""
-    cut = f"{DEINT},{cut}" if info.get("interlaced") else cut  # as the encode was, so only the compression differs
     same = "settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
-    dev, ref_tm = _tonemapper(options.TONEMAP["name"], info) if tonemap and info["hdr"] and options.TONEMAP else ([], None)
+    tool = tonemapper_for(info) if tonemap and info["hdr"] else None
+    dev, ref_tm = _tonemapper(tool["name"], info) if tool else ([], None)
     norm = same if ref_tm else f"{_tonemap(info) + ',' if info['hdr'] else ''}{same}"
-    ref_norm = f"{ref_tm},{same}" if ref_tm else norm
+    ref = ",".join([*prepare(info, crop, ref_tm), norm])  # as the encode was, so only the compression differs
     pre, off = _seek(src, info, start)
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
              # no sound: a filter's clock starts at an MPEG file's first stream, often the sound, but the clip's encode
              # counted from the picture, so the two were compared some frames apart
              "-an", "-sn", "-dn", *SOURCE_IN, *_ss(pre), "-t", str(off + secs + 1), "-i", str(src),
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
-                        f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{cut}{ref_norm}[r];"
+                        f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{ref}[r];"
                         f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
     return _vmaf_score(r)
 

@@ -20,11 +20,13 @@ async function pollEstimate() {
   try {
     est = await (await api(`/api/estimate?${qs({ path: file, ...settings() })}`)).json();
   } catch (e) {
-    if (file === state.file && info === state.info && key === qs(settings())) $("estimate").replaceChildren(
-      el("span", { className: "bad", textContent: `Estimate failed: ${e.message}` }));
+    if (file !== state.file || info !== state.info || key !== qs(settings())) return;
+    state.hdr = info.hdr && { key, error: e.message };
+    $("estimate").replaceChildren(el("span", { className: "bad", textContent: `Estimate failed: ${e.message}` }));
     return;
   }
   if (file !== state.file || info !== state.info || key !== qs(settings())) return;
+  state.hdr = est.hdr && { key, report: est.hdr, losses: est.hdr_losses }; // for the queue's confirmation
   const pct = est.total ? Math.round((1 - est.total / est.source) * 100) : null;
   const size = est.total == null ? "Estimating…" : `≈ ${fmtSize(est.total)}`;
   const savings = pct == null ? "—" : pct === 0 ? "< 1%" : `${Math.abs(pct)}% ${pct > 0 ? "smaller" : "larger"}`;
@@ -37,7 +39,9 @@ async function pollEstimate() {
     est.total != null && est.audio == null && state.info.audio.length ? el("span", { className: "bad", textContent: "Audio size is unknown and excluded from the estimate." }) : "",
     est.error ? el("span", { className: "bad", textContent: est.error }) : "",
     est.losses?.length ? el("div", { className: "bad", textContent: `MP4 can't hold this video's ${est.losses.join(", ")}.${$("delete-original").checked ? " So its original is kept, even with Delete original on." : " MKV can."}` }) : "",
-    est.hdr_losses?.length ? el("div", { className: "bad", textContent: `An encode can't keep this video's ${est.hdr_losses.join(" and ")}.${$("delete-original").checked ? " So its original is kept, even with Delete original on." : ""}` }) : "",
+    hdrNote(est.hdr),
+    !est.hdr && est.hdr_losses?.length ? el("div", { className: "bad", textContent: `An encode can't keep this video's ${est.hdr_losses.join(" and ")}.` }) : "", // an older server
+    est.hdr_losses?.length && $("delete-original").checked ? el("div", { className: "bad", textContent: `The original is kept, even with Delete original on, because the encode loses its ${est.hdr_losses.join(" and ")}.` }) : "",
     est.padded ? el("div", { className: "bad", textContent: `This GPU's AV1 encoder outputs ${est.padded[0]}×${est.padded[1]} with black rows under the picture. HEVC keeps the exact size.` }) : "",
   );
   updateDetailsEstimate(est, partial);

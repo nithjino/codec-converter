@@ -12,7 +12,7 @@ async function playMotion() {
   $("motion").setAttribute("aria-pressed", "true");
   $("motion").lastElementChild.textContent = "Stop";
   const { audio, kbps, langs, container, add_stereo, ...video } = settings();
-  const at = { path: state.file, t: state.t };
+  const at = { path: state.file, t: state.t, ...(hdrPlay() ? { hdr: true } : {}) };
   const urls = [`/api/clip/original?${qs({ ...at, ...tonemapParam() })}`, `/api/clip/encoded?${qs({ ...at, ...video })}`];
   hideClips();
   const statuses = clips().map((c) => c.nextElementSibling);

@@ -6,8 +6,10 @@ import time
 from . import options
 from .encoders import ENCODERS, SOURCE_IN, VAAPI_DEVICE, ToolBroken, _hw_input_args, run
 from .probing import (
+    HLG,
     MP4_AUDIO,
     MP4_VIDEO,
+    PQ,
     TAG,
     _seek,
     _ss,
@@ -63,6 +65,7 @@ def recommend(info, available, anime=False, goal="speed", crop=None):
                    "which keeps flat colour and dark gradients from banding.")
     elif info["ten_bit"] or info["hdr"]:
         why.append(f"Keeps 10-bit{' and HDR' if info['hdr'] else ''}.")
+    why += (hdr_report({"encoder": name, "crop": crop}, info) or {"notes": []})["notes"]
     why.append("Keeps the source resolution; downscaling is visible on a big screen.")
     if crop:
         why.append(f"Crops the black bars: {crop[0]}×{crop[1]} of picture, no bits spent on black.")
@@ -147,6 +150,8 @@ def ten_bit(settings, info):
     e = ENCODERS[settings["encoder"]]
     if e["kind"] == "copy":
         return info["ten_bit"]
+    if info["hdr"] and not tonemaps(settings, info):  # some HDR files are 8-bit; without its colour tags it's no longer HDR
+        return e["ten_bit"]
     return e["ten_bit"] and (info["ten_bit"] or (bool(settings.get("anime")) and e["codec"] != "H.264"))
 
 
@@ -154,6 +159,40 @@ def ten_bit(settings, info):
 # nothing lost. Frames it can't mend, such as ones from a video camera, it marks for bwdif, which rebuilds half the
 # lines. Its marks decide, never the file's flags, which are often wrong. One frame out per frame in, at its time.
 DEINT = "fieldmatch=combmatch=full:combpel=24,bwdif=mode=send_frame:deint=interlaced"
+
+
+def label(info):
+    """[filter] that puts the file's colour label on its frames, or []. VP9, and some HEVC, has it only in the container and
+    its frames come out without: ffmpeg would then convert their colours as if they were something else, and drop the
+    label. Not for Dolby Vision without a picture underneath, whose frames aren't what info says until converted."""
+    if info.get("dv_only"):
+        return []
+    c = {k: x for k, x in info["color"].items() if x not in (None, "unknown", "reserved")}
+    if info["hdr"]:
+        c = {"color_primaries": "bt2020", "color_space": "bt2020nc", **c}
+    names = {"color_primaries": "color_primaries", "color_transfer": "color_trc", "color_space": "colorspace"}
+    return ["setparams=" + ":".join(f"{o}={c[k]}" for k, o in names.items() if k in c)] if c else []
+
+
+def prepare(info, crop, tm):
+    """The filters that come before scaling and the GPU upload: comb lines, black bars, then colours. They take CPU frames."""
+    cut = [f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}"] if crop else []  # early: no work spent on the bars
+    cut = [DEINT, *cut] if info.get("interlaced") else cut  # before the crop, which could shift the lines
+    colour = [tm] if tm else label(info) or dv_to_hdr10(info)
+    # other filters can drop the Dolby Vision data that the colours are worked out from
+    return [*colour, *cut] if info.get("dv_profile") else [*cut, *colour]
+
+
+def _x265_params(anime, info, name, dv):
+    """An encoder's animation options, plus those that write Dolby Vision."""
+    if not dv:
+        return anime
+    if name != "libx265":
+        return [*anime, "-dolbyvision", "1"]
+    # x265 writes it only with a cap on the bitrate. This one is far above what a film needs, so the quality decides
+    kbps = 160_000 if min(info["width"], info["height"]) > 1080 else 40_000
+    cap = f"vbv-maxrate={kbps}:vbv-bufsize={kbps}"
+    return ["-x265-params", f"{anime[1]}:{cap}" if anime else cap, "-dolbyvision", "1"]
 
 
 def video_args(settings, info):
@@ -166,12 +205,8 @@ def video_args(settings, info):
         if info.get("clip"):
             raise ValueError("a trim can only start on any frame if the video is re-encoded; choose an encoder")
         return ["-c:v", "copy"]
-    # Profile 5, and AV1's profile 10 of the same kind, have no HDR10 picture underneath: without the Dolby Vision
-    # metadata, which encodes drop, they play green and purple, and VMAF can't tell because it decodes the source
-    # without the metadata too
-    dv = info.get("dv_profile")
-    if dv == 5 or (dv == 10 and info.get("dv_compat") == 0):
-        raise ValueError(f"Dolby Vision profile {dv} can't be re-encoded: the output would show green and purple colours")
+    if why := hdr_blocked(settings, info):
+        raise ValueError(why)
     # encoders here mark every frame progressive, so players would show the comb lines
     if info.get("interlaced") and not (
             options.DEINTERLACE or info.get("deinterlace") or settings.get("deinterlace")):
@@ -181,10 +216,8 @@ def video_args(settings, info):
     ten = ten_bit(settings, info)
     crop = crop_of(settings)
     size = scaled_size(info, settings.get("max_height"), crop)
-    cut = [f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}"] if crop else []  # early: no work spent on the bars
-    cut = [DEINT, *cut] if info.get("interlaced") else cut  # before the crop, which could shift the lines
     _, tm = tonemap_args(settings, info)
-    cut += [tm] if tm else []  # tonemapped before scaling and the GPU upload: the tonemappers take CPU frames
+    cut = prepare(info, crop, tm)
     # Timestamps keep the source's own clock. Without it the encoder ticks at the stated frame rate, and a file that
     # states 15 fps but holds 30 (some old MKV remuxes) loses every other frame: choppy encodes, previews one
     # frame off, VMAF pairing the wrong frames.
@@ -212,7 +245,7 @@ def video_args(settings, info):
     rate = [e["qflag"], str(q)] if not settings.get("video_kbps") else ["-b:v", f"{settings['video_kbps']}k"]
     if (grain := settings.get("grain")) and not e["grain"]:
         raise ValueError(f"{name} can't recreate film grain")
-    args += ["-c:v", name, *e["extra"], *(e["anime"] if anime else []), *(x.format(grain) for x in e["grain"] if grain), *rate]
+    args += ["-c:v", name, *e["extra"], *_x265_params(e["anime"] if anime else [], info, name, keeps_dv(settings, info)), *(x.format(grain) for x in e["grain"] if grain), *rate]
     preset = settings.get("preset") or e["pdef"]
     if e["presets"]:
         if preset not in e["presets"]:
@@ -291,7 +324,7 @@ def gpu_decodes(settings, info):
     """Whether an encode decodes its source on the GPU; the tonemappers, the deinterlacer and the filter that turns a
     rotated picture upright take CPU frames."""
     return (options.GPU_DECODE and settings.get("encoder") != "copy"
-            and not (tonemaps(settings, info) or info.get("interlaced") or info.get("rotation")))
+            and not (tonemaps(settings, info) or info.get("dv_only") or info.get("interlaced") or info.get("rotation")))
 
 
 def trimmed(info, trim):
@@ -347,7 +380,9 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
     # broke on AMD. extract_extradata hands MP4 the driver's own
     bsf = ["-bsf:v", "extract_extradata"] if mp4 and out == "hevc" and not copy else []
     # faststart: a browser can play it before it's all there. use_metadata_tags: else MP4 drops our tag
-    fmt = [*(["-tag:v", "hvc1"] if out == "hevc" else []),  # Apple players refuse HEVC under its other name
+    # Apple players refuse HEVC under its other name, and Dolby Vision that only plays as such has its own
+    fmt = [*(["-tag:v", "dvh1" if copy and info.get("dv_only") else "hvc1"] if out == "hevc" else []),
+           *(["-strict", "unofficial"] if info.get("dv_profile") else []),  # else ffmpeg leaves the Dolby Vision label out
            "-movflags", "+faststart+use_metadata_tags", "-f", "mp4"] if mp4 else ["-f", "matroska"]
     # an encode of ours that's only copied stays marked as an encode
     tag = [] if copy and info.get("tagged") else ["-metadata", f"{TAG}={settings['encoder']} q{settings.get('quality')}"]
@@ -418,14 +453,32 @@ TONEMAPPERS = {"vaapi": "GPU (VAAPI)", "libplacebo": "GPU (Vulkan)", "cpu": "CPU
 def _tonemapper(name, info, vaapi_device=False):
     """(global args, filter chain) of one tonemapper: CPU frames in, 10-bit BT.709 CPU frames out.
     vaapi_device: the command already has a VAAPI filter device (a VAAPI encode)."""
+    named = "".join(f"{x}," for x in label(info))
     if name == "vaapi":
         dev = [] if vaapi_device else ["-init_hw_device", f"vaapi=tm:{VAAPI_DEVICE}", "-filter_hw_device", "tm"]
-        return dev, ("format=p010,hwupload,tonemap_vaapi=format=p010:t=bt709:m=bt709:p=bt709,hwdownload,format=p010,"
+        return dev, (named + "format=p010,hwupload,tonemap_vaapi=format=p010:t=bt709:m=bt709:p=bt709,hwdownload,format=p010,"
                      + _STRIP_HDR)
     if name == "libplacebo":  # makes its own Vulkan device; takes and gives CPU frames
-        return [], ("libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
+        return [], (named + "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
                     ":format=yuv420p10le," + _STRIP_HDR)
     return [], f"{_tonemap(info)},format=yuv420p10le,{_STRIP_HDR}"
+
+
+def tonemapper_for(info):
+    """The tonemapper this file gets, {"name", "label", "fps4k"}, or None when none here can read it. Intel's VAAPI one
+    takes only HDR10 with mastering data, and only libplacebo reads Dolby Vision."""
+    first = options.TONEMAP or {}
+    return next((t for t in (first, first.get("also")) if t and (
+        t["name"] == "libplacebo" or not info.get("dv_only") and (
+            t["name"] == "cpu" or info["color"].get("color_transfer") == PQ and bool(info.get("mastered"))))), None)
+
+
+def dv_to_hdr10(info):
+    """[filter] that turns Dolby Vision without a picture underneath into HDR10, which goes before all others on the
+    source. Checked against the same video in profile 8.1: 55 dB PSNR. [] for other files, or when it can't run here."""
+    if not info.get("dv_only") or not tonemapper_for(info):
+        return []
+    return ["libplacebo=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:range=tv:format=yuv420p10le," + _STRIP_HDR]
 
 
 def tonemaps(settings, info):
@@ -433,26 +486,119 @@ def tonemaps(settings, info):
     return bool(settings.get("tonemap") and info["hdr"])
 
 
+def keeps_dv(settings, info):
+    """Whether this encode carries the Dolby Vision data over. Only with an HDR10 or HLG picture underneath: ffmpeg writes
+    profile 7's data still pointing at the enhancement layer it left out. Only at full size: the data says where the
+    black bars are, in pixels."""
+    under = {1: PQ, 4: HLG}.get(info.get("dv_compat"))
+    return bool(ENCODERS[settings["encoder"]]["dv"] and info.get("dv_profile") in (8, 10) and not info.get("dv_apart")
+                and under and info["color"].get("color_transfer") == under and not tonemaps(settings, info)
+                and not settings.get("crop") and not scaled_size(info, settings.get("max_height")))
+
+
 def hdr_losses(settings, info):
-    """The scene-by-scene HDR data (Dolby Vision, HDR10+) this encode drops: every encoder here does, and only a copied
-    video keeps it. Not for a tonemapped encode, which was asked to give up all of its HDR."""
-    return [] if settings.get("encoder") == "copy" or tonemaps(settings, info) else info.get("dynamic_hdr", [])
+    """The scene-by-scene HDR data (Dolby Vision, HDR10+, HDR Vivid) this encode drops. Not for a tonemapped encode,
+    which was asked to give up all of its HDR."""
+    if settings.get("encoder") == "copy":
+        return ["Dolby Vision"] if info.get("dv_apart") else []
+    return [] if tonemaps(settings, info) else [
+        d for d in info.get("dynamic_hdr", []) if d != "Dolby Vision" or not keeps_dv(settings, info)]
+
+
+def hdr_blocked(settings, info):
+    """Why this file's HDR can't be encoded with these settings, or None. Refused before any work: each of these would
+    otherwise come out with wrong colours."""
+    if settings["encoder"] == "copy" or not info["hdr"]:
+        return None
+    if info.get("dv_only") and not tonemapper_for(info):
+        return (f"Dolby Vision profile {info['dv_profile']} has no picture that plays without Dolby Vision, and converting it "
+                "needs a GPU with Vulkan, which this machine doesn't have. An encode, HDR or SDR, would show green and "
+                "purple colours, so it's refused. Keep the video as it is works")
+    if tonemaps(settings, info):
+        return None if tonemapper_for(info) else "this machine can't tonemap this video's HDR to SDR"
+    if not ENCODERS[settings["encoder"]]["ten_bit"]:
+        return (f"{settings['encoder']} is 8-bit and can't hold HDR: colours would be wrong. Choose HEVC or AV1"
+                f"{', or tonemap to SDR' if tonemapper_for(info) else ''}")
+    return None
+
+
+def _why_no_dv(settings, info):
+    """Why the encode can't carry this file's Dolby Vision over, and what plays instead."""
+    profile, compat, e = info.get("dv_profile"), info.get("dv_compat"), ENCODERS[settings["encoder"]]
+    if info.get("dv_only"):
+        return (f"Dolby Vision profile {profile} has no picture that plays without Dolby Vision, so it's converted to HDR10. "
+                "The colours stay right, but the scene-by-scene data is gone.")
+    under = "SDR" if not info["hdr"] else "HLG" if info["color"].get("color_transfer") == HLG else "HDR10"
+    rest = f"The encode is the {under} picture underneath."
+    if info.get("dv_apart") or profile in (4, 7):
+        return f"Dolby Vision is dropped: this kind keeps part of it in a second layer, which encodes can't carry. {rest}"
+    if profile not in (8, 10) or compat not in (1, 4):
+        return f"Dolby Vision is dropped: no encoder here can write this profile. {rest}"
+    if not e["dv"]:
+        can = [n for n in ENCODERS if ENCODERS[n]["dv"]]
+        return f"Dolby Vision is dropped: {settings['encoder']} can't write it, only {' and '.join(can)} can. {rest}"
+    return ("Dolby Vision is dropped: its data describes the whole picture at full size, so it can't be kept with a crop or a "
+            f"lower resolution. {rest}")
+
+
+def hdr_report(settings, info):
+    """What becomes of this file's HDR, for the page and the queue: {"source", "output", "notes"}, or None for plain SDR.
+    notes: whatever isn't kept or could look different, in words. For settings hdr_blocked refuses, output is None."""
+    if not (formats := info.get("hdr_formats") or (["HDR"] if info["hdr"] else [])):
+        return None
+    source, lost = ", ".join(formats), hdr_losses(settings, info)
+    def report(output, *notes):
+        return {"source": source, "output": output, "notes": [n for n in notes if n]}
+    if why := hdr_blocked(settings, info):
+        return report(None, why)
+    unsure = info.get("hdr_unsure") and (
+        "This file looks like HDR but doesn't say which kind, so it's treated as SDR" + (
+            " and isn't tonemapped" if settings.get("tonemap") else "") + ". It can look washed out, as the original does on a "
+        "player that goes by the label.")
+    if settings["encoder"] == "copy":
+        if lost:
+            return report(", ".join(formats[1:]), "Dolby Vision is dropped: this file keeps it in a second video track, which "
+                          "a copy leaves out.")
+        return report(source, unsure)
+    scenes = [d for d in info.get("dynamic_hdr", []) if d != "Dolby Vision"]
+    if tonemaps(settings, info):
+        reads_dv = (tonemapper_for(info) or {}).get("name") == "libplacebo" and not info.get("dv_apart")
+        return report("SDR",
+                      info.get("dv_profile") and not reads_dv and
+                      "The tonemapper here can't read Dolby Vision, so the SDR version is made from the picture underneath. "
+                      "Some scenes can come out brighter or darker than Dolby Vision shows them.",
+                      info.get("dv_profile") == 7 and reads_dv and
+                      "The SDR version is made without Dolby Vision's second layer, so highlights can differ a little.",
+                      scenes and f"Tonemapping doesn't follow the scene-by-scene {' and '.join(scenes)} data, so some scenes "
+                      f"can come out brighter or darker than on an {' or '.join(scenes)} TV.")
+    kept = [f for f in formats if not f.startswith("Dolby Vision") and f not in lost]
+    if keeps_dv(settings, info):  # AV1 has its own number for the same thing
+        kept.insert(0, f"Dolby Vision {10 if ENCODERS[settings['encoder']]['codec'] == 'AV1' else 8}.{info['dv_compat']}")
+    rest = "HLG" if info["color"].get("color_transfer") == HLG else "HDR10"
+    return report(", ".join(kept) or "HDR10", "Dolby Vision" in lost and _why_no_dv(settings, info),
+                  (gone := [d for d in scenes if d in lost]) and
+                  f"{' and '.join(gone)} is dropped: no encoder here can write it. TVs show the encode as "
+                  f"{'Dolby Vision or ' if keeps_dv(settings, info) else ''}{rest}, without its scene-by-scene adjustments.",
+                  ENCODERS[settings["encoder"]]["codec"] == "H.264" and info["hdr"] and
+                  "Hardly any TV, phone or browser plays HDR in H.264: choose HEVC or AV1, or tonemap to SDR.",
+                  unsure)
 
 
 def tonemap_args(settings, info):
     """(global args, filter chain) that turn this file's HDR into SDR, or ([], None) when it's kept as it is."""
     if not tonemaps(settings, info):
         return [], None
-    if options.TONEMAP is None:
-        raise ValueError("this machine can't tonemap HDR to SDR")
-    return _tonemapper(options.TONEMAP["name"], info, ENCODERS[settings["encoder"]]["kind"] == "vaapi")
+    if not (t := tonemapper_for(info)):
+        raise ValueError(hdr_blocked(settings, info))
+    return _tonemapper(t["name"], info, ENCODERS[settings["encoder"]]["kind"] == "vaapi")
 
 
 _TEST_HDR = {"hdr": True, "color": {"color_transfer": "smpte2084", "color_space": "bt2020nc", "color_primaries": "bt2020"}}
 
 
 def detect_tonemapper():
-    """The first tonemapper that works here, with its speed on 4K frames: {"name", "label", "fps4k"}, or None."""
+    """The first tonemapper that works here, with its speed on 4K frames, as options.TONEMAP describes it, or None."""
+    vaapi = None
     frames = 96
     # one 4K HDR10 frame made once and repeated, so making the input costs nothing next to the tonemapping
     src = ("testsrc2=size=3840x2160:rate=24,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084"
@@ -466,5 +612,8 @@ def detect_tonemapper():
         except (subprocess.TimeoutExpired, ToolBroken):
             continue
         if r.returncode == 0:  # startup included, so a slight underestimate
-            return {"name": name, "label": label, "fps4k": round(frames / (time.monotonic() - start), 1)}
-    return None
+            found = {"name": name, "label": label, "fps4k": round(frames / (time.monotonic() - start), 1)}
+            if name != "vaapi":
+                return {**vaapi, "also": found} if vaapi else found
+            vaapi = found  # it reads only plain HDR10, so there has to be one for the rest
+    return vaapi

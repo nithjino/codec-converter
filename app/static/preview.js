@@ -50,7 +50,7 @@ async function openFile(path, button) {
   $("fileinfo").title = name;
   $("full-name").textContent = shownName(path);
   $("file-meta").textContent = [codecName(info.video_codec), `${info.width} × ${info.height}`,
-    info.hdr && "HDR", ...(info.dynamic_hdr ?? []), info.fps && `${info.fps} fps`, fmtTime(info.duration)].filter(Boolean).join("  ·  ");
+    ...(info.hdr_formats ?? [info.hdr && "HDR", ...(info.dynamic_hdr ?? [])]), info.fps && `${info.fps} fps`, fmtTime(info.duration)].filter(Boolean).join("  ·  ");
   pendingResults();
   $("results").hidden = !$("encoder").value;
   layoutControls();
@@ -92,7 +92,7 @@ function showDetails(info) {
     return section;
   };
   $("details-file").textContent = `${fmtSize(info.size)} · ${fmtTime(info.duration)} · ${fmtRate(info.bitrate)} overall`;
-  $("details-video").textContent = [codecName(info.video_codec), info.ten_bit ? "10-bit" : "8-bit", info.hdr && "HDR",
+  $("details-video").textContent = [codecName(info.video_codec), info.ten_bit ? "10-bit" : "8-bit", ...(info.hdr_formats ?? [info.hdr && "HDR"]),
     `${info.width}×${info.height}`, info.fps && `${info.fps} fps`, fmtRate(info.video_bitrate)].filter(Boolean).join(" · ");
   $("details-estimate-label").hidden = $("details-estimate").hidden = true;
   $("details-tracks").replaceChildren(
@@ -273,10 +273,10 @@ function showEncoded() {
   $("enc-label").textContent = `${e.codec} q${s.quality}${e.presets.length ? " · " + s.preset : ""}${s.max_height ? ` · ${s.max_height}p` : ""}${s.anime ? " · animation" : ""}${s.grain ? ` · grain ${s.grain}` : ""}${!s.crop ? "" : state.info.crop ? ` · cropped to ${state.info.crop[0]}×${state.info.crop[1]}` : " · no black bars"}`;
   const eight = state.info.ten_bit && !e.ten_bit && !s.tonemap;
   const warn = [
-    eight && (state.info.hdr ? `This source is HDR; ${s.encoder} only does 8-bit, so HDR can't be kept and the encode will fail its check. Choose HEVC or AV1${has("tonemap") ? ", or tonemap it to SDR" : ""}.`
+    eight && !(state.info.hdr && has("hdr_report")) && (state.info.hdr ? `This source is HDR; ${s.encoder} only does 8-bit, so it can't hold HDR and refuses this video. Choose HEVC or AV1${has("tonemap") ? ", or tonemap it to SDR" : ""}.`
       : `This source is 10-bit; ${s.encoder} only does 8-bit, so banding may appear. Prefer HEVC or AV1.`),
     s.tonemap && state.tonemap && tonemapWarn(state.info),
-    state.info.hdr && !hdrScreen() && "This screen or browser can't show HDR, so both previews are tonemapped to SDR automatically and may not match what an HDR TV shows.",
+    state.info.hdr && hdrPreviewNote(),
   ].filter(Boolean).join(" ");
   $("warning").hidden = !warn;
   $("warning").textContent = warn;

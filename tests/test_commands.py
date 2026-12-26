@@ -6,6 +6,8 @@ from helpers import HDR_INFO, MULTI
 
 from app import ffmpeg as ff
 
+LABEL = "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"  # HDR_INFO's, on its frames first
+
 
 @pytest.mark.parametrize("duration,n", [(60, 3), (300, 3), (1800, 10), (7200, 40), (2700, 15)])
 def test_screenshot_count_and_spacing(duration, n):
@@ -24,13 +26,15 @@ def test_hdr_args_keep_10bit_and_colour():
     assert a[a.index("-color_primaries") + 1] == "bt2020"
     assert a[a.index("-enc_time_base") + 1] == "demux"  # else files stating half their real frame rate lose frames
     v = ff.video_args({"encoder": "hevc_vaapi", "quality": 24}, HDR_INFO)
-    assert v[v.index("-vf") + 1] == "format=p010|vaapi,hwupload,scale_vaapi=w=3840:h=2160:format=p010" and "CQP" in v
+    assert v[v.index("-vf") + 1] == LABEL + ",format=p010|vaapi,hwupload,scale_vaapi=w=3840:h=2160:format=p010" and "CQP" in v
     assert "-noautoscale" in v  # else a picture size that changes mid-file fails the encode
-    h = ff.video_args({"encoder": "h264_vaapi", "quality": 24}, HDR_INFO)  # 8-bit only encoder
+    h = ff.video_args({"encoder": "h264_vaapi", "quality": 24}, {**HDR_INFO, "hdr": False})  # 8-bit only encoder
     assert h[h.index("-vf") + 1].endswith("format=nv12") and "-color_trc" not in h
     assert ff.video_args({"encoder": "hevc_vaapi", "quality": 24}, {**HDR_INFO, "dv_profile": 8})  # has an HDR10 base
-    with pytest.raises(ValueError, match="Dolby Vision profile 5"):
-        ff.video_args({"encoder": "hevc_vaapi", "quality": 24}, {**HDR_INFO, "dv_profile": 5})
+    with pytest.raises(ValueError, match="h264_vaapi is 8-bit"):  # refused before any work, not after the encode
+        ff.video_args({"encoder": "h264_vaapi", "quality": 24}, HDR_INFO)
+    eight = ff.video_args({"encoder": "libx265"}, {**HDR_INFO, "ten_bit": False})  # an 8-bit HDR file keeps its tags too
+    assert "smpte2084" in eight and "yuv420p10le" in eight
 
 
 def test_downscale_args():
@@ -39,10 +43,11 @@ def test_downscale_args():
     assert ff.commands.scaled_size(HDR_INFO, 1080) == (1920, 1080)
     assert ff.commands.scaled_size({**HDR_INFO, "width": 1998, "height": 1080}, 720) == (1332, 720)  # even width
     v = ff.video_args({"encoder": "hevc_vaapi", "quality": 24, "max_height": 1080}, HDR_INFO)
-    assert v[v.index("-vf") + 1] == "format=p010|vaapi,hwupload,scale_vaapi=w=1920:h=1080:format=p010"
+    assert v[v.index("-vf") + 1] == LABEL + ",format=p010|vaapi,hwupload,scale_vaapi=w=1920:h=1080:format=p010"
     c = ff.video_args({"encoder": "libx265", "quality": 24, "max_height": 720}, HDR_INFO)
-    assert c[c.index("-vf") + 1] == "scale=1280:720:flags=lanczos" and "yuv420p10le" in c
-    assert "-vf" not in ff.video_args({"encoder": "libx265", "quality": 24}, HDR_INFO)
+    assert c[c.index("-vf") + 1] == LABEL + ",scale=1280:720:flags=lanczos" and "yuv420p10le" in c
+    plain = ff.video_args({"encoder": "libx265", "quality": 24}, HDR_INFO)
+    assert plain[plain.index("-vf") + 1] == LABEL  # nothing else touches the picture
     assert ff.settings_key({"encoder": "libx265", "max_height": 720}) != ff.settings_key({"encoder": "libx265"})
     with pytest.raises(ValueError):
         ff.commands.scaled_size(HDR_INFO, 999)
@@ -167,10 +172,66 @@ def test_only_a_copied_video_keeps_dynamic_hdr():
     assert ff.hdr_losses({"encoder": "copy"}, info) == []
     assert ff.hdr_losses({"encoder": "libx265", "tonemap": True}, info) == []  # asked to give up its HDR
     assert ff.hdr_losses({"encoder": "libx265"}, HDR_INFO) == []
-    av1 = {**HDR_INFO, "dv_profile": 10}
-    assert ff.video_args({"encoder": "libsvtav1"}, {**av1, "dv_compat": 1})
-    with pytest.raises(ValueError, match="profile 10"):  # like profile 5: no HDR10 picture underneath
-        ff.video_args({"encoder": "libsvtav1"}, {**av1, "dv_compat": 0})
+    assert ff.hdr_losses({"encoder": "copy"}, {**info, "dv_apart": True}) == ["Dolby Vision"]  # in a second video track
+
+
+GPU, VULKAN, CPU = ({"name": n, "label": n, "fps4k": 50.0} for n in ("vaapi", "libplacebo", "cpu"))
+
+
+def test_dolby_vision_is_kept_only_where_it_stays_valid():
+    info = {**HDR_INFO, "dynamic_hdr": ["Dolby Vision"], "dv_profile": 8, "dv_compat": 1}
+    def kept(encoder="libx265", more=None, **settings):
+        return not ff.hdr_losses({"encoder": encoder, **settings}, {**info, **(more or {})})
+    assert kept() and kept("libsvtav1") and kept(max_height=2160)
+    assert not kept("hevc_vaapi") and not kept(max_height=1080) and not kept(crop=[3840, 1600, 0, 280])
+    assert not kept(more={"dv_profile": 7, "dv_compat": 6}) and not kept(more={"dv_compat": 2}) and not kept(more={"dv_compat": 4})
+    hlg = {**info["color"], "color_transfer": "arib-std-b67"}
+    assert kept(more={"dv_compat": 4, "color": hlg})
+    # x265 takes only its last -x265-params, so the animation tuning has to share them
+    args = ff.video_args({"encoder": "libx265", "anime": True}, info)
+    assert args.count("-x265-params") == 1 and "aq-mode=3" in " ".join(args) and "vbv-maxrate" in " ".join(args)
+
+
+def test_each_file_gets_a_tonemapper_that_can_read_it(monkeypatch):
+    hdr10, only = {**HDR_INFO, "mastered": True}, {**HDR_INFO, "dv_profile": 5, "dv_only": True}
+    hlg = {**HDR_INFO, "color": {**HDR_INFO["color"], "color_transfer": "arib-std-b67"}}
+    def names(found):
+        monkeypatch.setattr(ff.options, "TONEMAP", found)
+        return [(ff.tonemapper_for(i) or {}).get("name") for i in (hdr10, HDR_INFO, hlg, only)]
+    assert names({**GPU, "also": VULKAN}) == ["vaapi", "libplacebo", "libplacebo", "libplacebo"]
+    assert names({**GPU, "also": CPU}) == ["vaapi", "cpu", "cpu", None]
+    assert names(GPU) == ["vaapi", None, None, None]
+    assert names(None) == [None] * 4
+    for s in ({"encoder": "libx265"}, {"encoder": "libx265", "tonemap": True}):  # green and purple, HDR or SDR
+        with pytest.raises(ValueError, match="green and purple"):
+            ff.video_args(s, only)
+    monkeypatch.setattr(ff.options, "TONEMAP", VULKAN)
+    args = ff.video_args({"encoder": "libx265", "crop": [3840, 1600, 0, 280]}, only)
+    assert args[args.index("-vf") + 1].startswith("libplacebo=")  # first: a crop could drop the data it reads
+
+
+def test_the_page_is_told_what_becomes_of_hdr(monkeypatch):
+    def told(info, encoder="hevc_vaapi", tool=VULKAN, **settings):
+        monkeypatch.setattr(ff.options, "TONEMAP", tool)
+        r = ff.hdr_report({"encoder": encoder, **settings}, {**HDR_INFO, **info})
+        return r["output"], " ".join(r["notes"])
+    assert ff.hdr_report({"encoder": "libx265"}, {**HDR_INFO, "hdr": False}) is None
+    assert told({"hdr_formats": ["HDR10"]}) == ("HDR10", "")
+    dv = {"hdr_formats": ["Dolby Vision 8.1", "HDR10+", "HDR10"], "dynamic_hdr": ["Dolby Vision", "HDR10+"], "dv_profile": 8, "dv_compat": 1}
+    out, why = told(dv)
+    assert out == "HDR10" and "hevc_vaapi can't write it" in why and "HDR10+ is dropped" in why
+    out, why = told(dv, "libsvtav1")
+    assert out == "Dolby Vision 10.1, HDR10" and "Dolby Vision is dropped" not in why and "HDR10+ is dropped" in why
+    assert "full size" in told(dv, "libx265", max_height=720)[1]
+    assert told(dv, "copy") == ("Dolby Vision 8.1, HDR10+, HDR10", "")
+    assert "can't read Dolby Vision" in told(dv, tool=CPU, tonemap=True)[1]
+    assert "can't read Dolby Vision" not in told(dv, tonemap=True)[1]
+    only = {"hdr_formats": ["Dolby Vision 5"], "dynamic_hdr": ["Dolby Vision"], "dv_profile": 5, "dv_only": True}
+    assert told(only)[0] == "HDR10" and "converted to HDR10" in told(only)[1]
+    assert told(only, tool=CPU)[0] is None and told({"hdr_formats": ["HDR10"]}, "h264_vaapi")[0] is None
+    assert "H.264" in told({"hdr_formats": ["HDR10"]}, "libx264")[1]
+    unsure = {"hdr": False, "hdr_unsure": True, "hdr_formats": ["HDR without a label"]}
+    assert "isn't tonemapped" in told(unsure, tonemap=True)[1]
 
 
 def test_extra_stereo_only_where_a_language_has_none():
@@ -194,3 +255,12 @@ def test_film_grain_only_where_an_encoder_can():
     assert "-svtav1-params" not in ff.video_args({"encoder": "libsvtav1", "quality": 30}, info)
     with pytest.raises(ValueError, match="film grain"):
         ff.video_args({"encoder": "libx265", "quality": 30, "grain": 15}, info)
+
+
+def test_label_names_only_what_the_file_says():
+    def of(hdr=False, **color):
+        return ff.commands.label({"hdr": hdr, "color": {"color_primaries": None, "color_transfer": None, "color_space": None, **color}})
+    assert of() == of(color_primaries="reserved", color_space="unknown") == []  # setparams refuses "reserved"
+    assert of(color_space="smpte170m", color_transfer="bt709") == ["setparams=color_trc=bt709:colorspace=smpte170m"]
+    assert of(True, color_transfer="smpte2084") == ["setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"]
+    assert ff.commands.label({"hdr": True, "dv_only": True, "color": {"color_transfer": "smpte2084"}}) == []

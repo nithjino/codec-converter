@@ -1,6 +1,7 @@
 """Full encodes with real ffmpeg, and the checks on their output: app/ffmpeg/encoding.py."""
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 from helpers import HDR_INFO, ffmpeg
@@ -224,6 +225,39 @@ def test_estimate_range_and_stopping_an_encode_that_outgrows(phone, tmp_path):
     assert not list(tmp_path.glob("*x.mkv*")) and 0.5 <= seen[-1] < 0.95
 
 
+@pytest.mark.parametrize(("encoder", "container"), [("libx265", "mkv"), ("libx265", "mp4"), ("libsvtav1", "mp4")])
+def test_dolby_vision_reaches_the_output(tmp_path, encoder, container):
+    if encoder not in ff.detect_encoders():
+        pytest.skip(f"no {encoder} here")
+    src = Path(__file__).parent / "dovi-p81.mp4"
+    info, out = ff.probe(src), tmp_path / f"out.{container}"
+    s = {"encoder": encoder, "quality": 30, "preset": {"libx265": "ultrafast", "libsvtav1": "12"}.get(encoder), "container": container}
+    ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+    ff.check_output(src, info, out, s)
+    got = ff.probe(out)
+    assert (got["dv_profile"], got["dv_compat"]) == (10 if encoder == "libsvtav1" else 8, 1)
+    with pytest.raises(RuntimeError, match="wasn't planned"):
+        ff.check_output(src, info, out, {**s, "crop": [1920, 1080, 0, 0]})
+
+
+def test_dolby_vision_5_becomes_plain_hdr10_or_sdr(tmp_path, monkeypatch):
+    tool = ff.detect_tonemapper()
+    monkeypatch.setattr(ff.options, "TONEMAP", tool)
+    src = Path(__file__).parent / "dovi-p5.mp4"
+    info = ff.probe(src)
+    if not ff.tonemapper_for(info):
+        pytest.skip("no Vulkan here")
+    for tonemap, trc in ((False, "smpte2084"), (True, "bt709")):
+        s, out = {"encoder": "libx265", "quality": 30, "preset": "ultrafast", "tonemap": tonemap}, tmp_path / f"{trc}.mkv"
+        ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+        ff.check_output(src, info, out, s)
+        got = ff.probe(out)
+        assert got["color"]["color_transfer"] == trc and got["dv_profile"] is None
+    copy, out = {"encoder": "copy", "container": "mp4"}, tmp_path / "copy.mp4"
+    ff.encode(src, out, copy, info, lambda f: None, lambda p: None)
+    ff.check_output(src, info, out, copy)
+
+
 def test_tonemapped_encode_is_sdr_without_hdr10_metadata(clip, tmp_path, monkeypatch):
     monkeypatch.setattr(ff.options, "TONEMAP", {"name": "cpu", "label": "CPU", "fps4k": 24.0})
     hdr = tmp_path / "hdr.mkv"
@@ -445,3 +479,22 @@ def test_copying_video_that_lacks_some_timestamps(tmp_path, name):
            "-q:v", 4, "-bf", 2, src)
     out = _made(src, tmp_path / "out.mkv", {"encoder": "copy", "quality": None})
     assert out["duration"] == pytest.approx(4, abs=0.2)
+
+
+def test_a_label_only_in_the_container_is_kept(tmp_path):
+    """VP9 has no field for the kind of HDR, and some HEVC leaves it out: the frames come out unlabelled."""
+    raw, src, out = tmp_path / "raw.mkv", tmp_path / "src.mkv", tmp_path / "out.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24,format=yuv420p10le", "-t", "2",
+                    "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-crf", "10", "-b:v", "0", str(raw)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(raw), "-c", "copy", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+                    "-colorspace", "bt2020nc", str(src)], check=True)
+    info = ff.probe(src)
+    assert info["hdr"]
+    s = {"encoder": "libx265", "quality": 14, "preset": "ultrafast", "audio": {"mode": "copy"}}
+    ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+    ff.check_output(src, info, out, s)
+    assert ff.probe(out)["color"] == info["color"]
+    same = "settb=AVTB,setpts=N,setparams=color_primaries=unknown:color_trc=unknown:colorspace=unknown"
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(out), "-i", str(raw), "-lavfi",
+                        f"[0:v]{same}[a];[1:v]{same}[b];[a][b]psnr", "-f", "null", "-"], check=True, capture_output=True, text=True)
+    assert float(r.stderr.rsplit("average:", 1)[-1].split()[0]) > 35  # 27 when ffmpeg converted the colours
