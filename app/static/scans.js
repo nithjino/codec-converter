@@ -138,7 +138,7 @@ function renderScanList() {
       el("span", { className: "name", textContent: g.name, title: g.path }),
       el("small", { textContent: `${plural(g.count, "video")} · ${fmtSize(g.size)}` }),
       saving(g),
-      el("button", { type: "button", textContent: "Queue", onclick: () => queue([g.path], `"${g.name}"`, !/\.(mkv|mp4|m4v|avi|mov|ts|m2ts|wmv|webm)$/i.test(g.path)) })))
+      el("button", { type: "button", textContent: "Queue", onclick: () => queue([g.path], `"${g.name}"`, !isVideo(g.path)) })))
     : files.map((f) => el("li", {},
       el("span", { className: "name", textContent: f.path.slice(folder.length).replace(/^\//, "") || f.path, title: f.path }),
       el("small", { textContent: `${codecName(f.codec)} · ${f.width}×${f.height} · ${fmtRate(f.bitrate)} · ${fmtSize(f.size)}` }),

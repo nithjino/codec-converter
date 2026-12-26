@@ -114,27 +114,35 @@ function icon(name) {
 
 const isUpload = (path) => path.startsWith("@quick/");
 const shownName = (path) => (isUpload(path) ? path.split("/").pop() : path);
+// the server's ff.VIDEO_EXTS
+const VIDEO_EXTS = "mkv mk3d webm mp4 m4v f4v mov qt 3gp 3g2 avi divx wmv asf flv mpg mpeg mpe vob ts m2ts mts m2t tp ogv ogm rm rmvb mxf dv wtv".split(" ");
+const isVideo = (name) => VIDEO_EXTS.includes(name.split(".").pop().toLowerCase());
 const isOutput = (name) => /-encoded\.[^.]+$/.test(name);
 
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
-function toast(text, onclick) {
+function toast(text, onclick, ms = 6000) {
   const t = $("toast");
   ([...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body).append(t); // an open dialog covers everything outside it
   t.textContent = text;
   t.hidden = false;
   t.onclick = () => { t.hidden = true; onclick?.(); };
   clearTimeout(state.toastTimer);
-  state.toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+  state.toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
 
-// A click on the backdrop closes a dialog. It (and the dialog's own padding) targets the dialog itself: close only outside its box
+// A click on the backdrop closes a dialog. It (and the dialog's own padding) targets the dialog itself: close only outside
+// its box, and only when the press began there too, so selecting text in a field and letting go outside doesn't close it
 function closeOnBackdrop(d) {
-  d.addEventListener("click", (e) => {
+  const outside = (e) => {
     const r = d.getBoundingClientRect();
-    if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close();
-  });
+    return e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
+  let pressed = false;
+  d.addEventListener("pointerdown", (e) => { pressed = outside(e); });
+  d.addEventListener("click", (e) => { if (pressed && outside(e)) d.close(); });
 }
+for (const id of ["file-details", "help", "quick"]) closeOnBackdrop($(id));
 
 // The app's own dialog, in place of alert/confirm. Resolves "ok", or the value of one of the optional
 // choices ([value, label] pairs); Esc or Cancel resolve "" (falsy). One at a time: a late error message must not
@@ -159,5 +167,6 @@ function showAsk({ title, text = "", rows = [], warn = "", ok = "OK", choices = 
   $("rule-days").value = rules?.min_days || "";
   d.returnValue = "";
   d.showModal();
+  $("confirm-body").scrollTop = 0;
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "cancel" ? "" : d.returnValue), { once: true }));
 }

@@ -480,7 +480,7 @@
       <label id="quick-drop"><svg aria-hidden="true" class="icon"><use href="#i-swap"/></svg>
         <strong>Drop a video here, or choose one</strong>
         <small>It stays on your server and is deleted after <span id="quick-hours">24</span> hours without use.</small>
-        <input type="file" id="quick-file" accept="video/*,.mkv,.ts,.m2ts,.mts,.avi,.wmv,.flv,.vob">
+        <input type="file" id="quick-file">
       </label>
     </section>
     <section id="quick-upload" hidden>
@@ -525,6 +525,7 @@
   <div id="drop-hint" hidden><strong>Drop to convert</strong></div>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <form method="dialog">
+      <div id="confirm-body">
       <p id="confirm-title" class="dialog-title"></p>
       <p id="confirm-text"></p>
       <dl id="confirm-rows"></dl>
@@ -541,6 +542,7 @@
         <label class="field">Days unchanged<input id="rule-days" type="number" min="0" step="any" inputmode="decimal" placeholder="Any age"></label>
       </fieldset>
       <p id="confirm-warn" class="warn" role="alert" hidden></p>
+      </div>
       <div class="dialog-actions">
         <button value="cancel" id="confirm-cancel" class="quiet" formnovalidate>Cancel</button>
         <span id="confirm-choices"></span>
@@ -560,7 +562,7 @@
       </span>
     </div>
     <div id="savings" hidden>
-      <dl>
+      <dl id="sav-totals">
         <div><dt>Before</dt><dd id="sav-before"></dd></div>
         <div><dt>After</dt><dd id="sav-after"></dd></div>
         <div><dt>Saved</dt><dd id="sav-saved"></dd></div>

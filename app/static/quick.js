@@ -162,6 +162,7 @@ function quickReset() {
   $("quick-file").value = "";
   quickStep("pick");
 }
+$("quick-file").accept = ["video/*", ...VIDEO_EXTS.map((x) => `.${x}`)].join();
 $("quick-open").onclick = () => $("quick").showModal();
 $("quick-close").onclick = () => $("quick").close();
 $("quick").addEventListener("close", () => $("quick-result").pause());

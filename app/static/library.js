@@ -13,14 +13,19 @@ $("filter").addEventListener("input", filterEntries);
 
 async function browse(path) {
   state.browsing = path;
+  $("entries").ariaBusy = "true"; // a sleeping drive takes seconds to answer
   let data;
   try {
     data = await (await api(`/api/browse?${qs({ path })}`)).json();
   } catch (e) {
-    if (state.browsing === path) toast(`Couldn't open ${path}: ${e.message}`);
+    if (state.browsing !== path) return;
+    toast(`Couldn't open ${path}: ${e.message}`);
+    $("entries").ariaBusy = "false";
+    if (state.cwd) $("library").value = store.library = state.cwd.split("/")[0]; // the list still shows this one
     return;
   }
   if (state.browsing !== path) return; // another folder was clicked meanwhile
+  $("entries").ariaBusy = "false";
   $("filter").value = "";
   $("no-matches").hidden = true;
   $("entries").scrollTop = 0;

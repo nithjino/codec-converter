@@ -218,6 +218,7 @@ const onEnter = (input, button) => input.addEventListener("keydown", (e) => {
   button.click();
 });
 onEnter($("notify-url"), $("notify-save"));
+onEnter($("scan-n"), $("scan-queue"));
 
 const serverRows = {};
 for (const [name, port, where] of [

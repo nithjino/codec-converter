@@ -58,7 +58,7 @@ function showHistory(data) {
   const now = new Date(), dated = Object.keys(days).length > 0;
   const periods = dated ? historyPeriods(days, Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) : [];
   const ticks = dated ? historyTicks(Math.max(1, ...periods.map((p) => p.before - p.after))) : [];
-  const top = ticks.at(-1), every = Math.ceil(periods.length / 7);
+  const top = ticks.at(-1), every = Math.ceil(periods.length / (innerWidth <= 600 ? 4 : 7));
   $("history-chart").replaceChildren(
     ...ticks.map((t) => el("div", { className: "tick", style: `bottom:${(t / top) * 100}%` }, el("span", { textContent: fmtSize(t).replace(/\.0+ /, " ") }))),
     ...periods.map((p, i) => {

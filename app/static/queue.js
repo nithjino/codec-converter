@@ -3,7 +3,7 @@
 
 
 async function queue(paths, label, folder = false) {
-  if (!$("encoder").value) return;
+  if (!$("encoder").value) return toast("There's no working encoder to queue with. Reload the page to check again.");
   const s = settings();
   delete s.tonemap; // the open video's choice: tm below decides for what's queued
   const auto = $("auto-quality").checked && !copying(), rp = ruleParams();
@@ -67,6 +67,7 @@ async function queue(paths, label, folder = false) {
   if (!choice) return;
   const watch = choice === "watch" || choice === "watch_only";
   const rules = rulesNow();
+  toast(`Adding ${label}…`, null, 600000); // a big folder takes a while to list
   try {
     const r = await (await api(watch ? "/api/watches" : "/api/jobs", post({ paths, ...s, quality: auto ? null : Number(s.quality), kbps: Number(s.kbps),
         max_height: s.max_height ? Number(s.max_height) : null, auto_target: auto ? vmafTarget() : null, vmaf_rule: rp.rule, vmaf_gap: rp.gap ?? null,
@@ -74,6 +75,7 @@ async function queue(paths, label, folder = false) {
         output: output || null, delete_original: del, delete_bad_output: delBad, thorough_check: thorough, trash, rename, linked,
         tonemap: tm, delete_bigger: !has("delete_bigger") || $("delete-bigger").checked,
         ...(watch && has("watch_rules") && { rules }), ...(choice === "watch_only" && { watch_only: true }) }))).json();
+    $("toast").hidden = true;
     const bad = r.bad_names ?? []; // an older backend sends none
     if (bad.length) await ask({ title: `Skipped ${plural(bad.length, "file")}`, cancel: false,
       text: `${bad.length > 1 ? "These names aren't" : "This name isn't"} UTF-8, so the queue can't take ${bad.length > 1 ? "them" : "it"}. Rename ${bad.length > 1 ? "them" : "it"}, then queue again: ${bad.slice(0, 10).join(", ")}${bad.length > 10 ? ", …" : ""}` });
@@ -84,9 +86,10 @@ async function queue(paths, label, folder = false) {
     else if (!r.added.length) ask({ title: "Nothing new to queue", text: encoded ? `All of them are already encoded or in the queue (${encoded}).` : "No videos here, or they're already in the queue.", cancel: false });
     else {
       setQueueOpen(true);
-      if (encoded) toast(`Queued ${plural(r.added.length, "file")}; ${encoded}`);
+      toast(`Queued ${plural(r.added.length, "file")}${encoded ? `; ${encoded}` : ""}`);
     }
   } catch (e) {
+    $("toast").hidden = true;
     ask({ title: "Couldn't queue", text: e.message, cancel: false });
   }
   refreshJobs();
@@ -154,7 +157,8 @@ async function refreshJobs() {
     $("queue-count").hidden = !waiting;
     if (!open) return;
     const { before, after } = totals;
-    $("savings").hidden = !before;
+    $("savings").hidden = !before && !has("history"); // the history outlives the totals, which Clear and Reset empty
+    $("sav-totals").hidden = $("sav-reset").hidden = !before;
     if (before) {
       const saved = before - after;
       $("sav-before").textContent = fmtSize(before);

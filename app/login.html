@@ -31,6 +31,7 @@
       font: inherit; color: var(--text); background: var(--bg);
       border: 1px solid var(--line); border-radius: 5px; padding: 9px 10px;
     }
+    @media (pointer: coarse) { input { font-size: 16px; } } /* smaller, and an iPhone zooms in on it */
     input:hover { border-color: var(--muted); }
     input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     button {

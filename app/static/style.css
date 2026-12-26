@@ -105,6 +105,8 @@ header {
 .search .icon { position: absolute; top: 9px; left: 10px; color: var(--muted); }
 #filter { width: 100%; padding-left: 34px; background: var(--bg); border-color: var(--line); }
 #entries { overflow-y: auto; flex: 1; margin: 0 -10px; padding: 0 4px 12px; }
+#entries { transition: opacity .15s .25s; } /* late, so a quick answer doesn't flicker */
+#entries[aria-busy=true] { opacity: .45; }
 #entries li {
   position: relative; display: flex; align-items: center; gap: 8px; padding: 0 10px;
   min-height: 40px; border-radius: 6px; margin-bottom: 2px;
@@ -387,6 +389,11 @@ dialog::backdrop { background: rgb(3 4 7 / .72); }
 .check small { display: block; margin-top: 3px; }
 .prefs-panel .check { margin-top: 0; }
 .check:has(input:disabled) { opacity: .5; cursor: default; }
+/* the buttons stay in view while a long question scrolls */
+#confirm { padding: 0; overflow: hidden; }
+#confirm form { display: grid; grid-template-rows: minmax(0, 1fr) auto; max-height: calc(100dvh - 34px); }
+#confirm-body { padding: 24px 24px 20px; overflow: auto; overscroll-behavior: contain; }
+#confirm .dialog-actions { margin: 0; padding: 12px 24px; border-top: 1px solid var(--line); }
 #confirm-choices { display: contents; }
 dialog dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; font-size: 13px; }
 dialog dt { color: var(--muted); }
@@ -467,6 +474,7 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
   background: rgb(16 17 20 / .88); border: 2px dashed var(--accent); border-radius: 14px; font-size: 21px;
 }
 #scan { width: min(740px, calc(100vw - 28px)); }
+#scan-top { display: flex; align-items: center; gap: 8px; }
 #scan-n { width: 5em; }
 .scan-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
 #scan-status { flex: 1; margin: 0; color: var(--muted); }
@@ -474,7 +482,7 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
 #toast {
   position: fixed; left: 50%; bottom: 20px; z-index: 30; transform: translateX(-50%); max-width: calc(100vw - 28px);
   padding: 10px 16px; background: var(--field); border: 1px solid var(--edge); border-radius: 8px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / .4); color: var(--text);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .4); color: var(--text); white-space: normal; overflow-wrap: anywhere;
 }
 #scan-list { max-height: 55vh; overflow-y: auto; }
 #scan-list li { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -492,7 +500,7 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
   .prefs-tabs {
     flex-direction: row; gap: 2px; padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--line);
   }
-  .prefs-tabs button { flex: 1 1 auto; justify-content: center; padding-inline: 5px; font-size: 12px; }
+  .prefs-tabs button { flex: 1 0 auto; justify-content: center; padding-inline: 5px; font-size: 12px; }
   .prefs-panel { padding: 16px; }
   #prefs .dialog-actions { padding: 10px 16px; }
 }
@@ -523,7 +531,20 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
   #preview .quality { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
   .frame:not(:has(.zoomed)) { touch-action: pan-y; }
 }
+@media (max-width: 900px) { /* with counts on, the labels don't fit beside each other */
+  .header-actions button span:not(.count) { display: none; }
+}
+@media (max-height: 500px) { /* a phone on its side: the whole panel scrolls, or its head leaves no room for the list */
+  .drawer { overflow-y: auto; }
+  .drawer-list { flex: none; overflow: visible; }
+}
 @media (pointer: coarse) {
+  .segments button, .strip-head button, .preset-actions button, .queue-tools button, .drawer-list .meta button, .queue-actions button { min-height: 36px; }
+  .strip-head button { min-width: 36px; }
+  #crumbs button { min-height: 36px; }
+  #quality { height: 36px; }
+  #quality::-webkit-slider-thumb { width: 24px; height: 24px; }
+  #quality::-moz-range-thumb { width: 24px; height: 24px; }
   #entries .q { position: static; opacity: 1; pointer-events: auto; min-height: 36px; width: 36px; }
   #entries li { min-height: 48px; }
   #entries li:has(.q):not(:has(small)) { padding-right: 10px; }
@@ -532,15 +553,26 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
   select, input:not([type=range],[type=checkbox]) { font-size: 16px; min-height: 42px; }
 }
 @media (max-width: 600px) {
-  header { padding: 0 10px; }
-  h1 { font-size: 15px; gap: 6px; }
+  header { padding: 0 10px; gap: 8px; }
+  /* the name wraps under the logo, out of sight, when the buttons leave no room for it */
+  h1 { font-size: 15px; gap: 6px; flex: 1; min-width: 0; height: 28px; flex-wrap: wrap; overflow: hidden; white-space: nowrap; }
   .mark { width: 22px; }
   .header-actions, #quick-open, #queue-toggle, #scans-toggle, #watched-toggle { gap: 2px; }
   .header-actions form { border: none; padding: 0; }
-  .header-actions button, #quick-open, #queue-toggle, #scans-toggle, #watched-toggle { padding: 6px; margin: 0; }
-  .header-actions button span:not(.count) { display: none; }
-  .count { padding-left: 4px; border: 0; font-size: 11px; }
+  .header-actions button, #quick-open, #queue-toggle, #scans-toggle, #watched-toggle { flex-direction: column; gap: 1px; min-width: 36px; min-height: 42px; padding: 4px; margin: 0; }
+  .count { padding: 0; border: 0; font-size: 10px; line-height: 1.2; letter-spacing: -.02em; }
   dialog { padding: 18px; }
+  #confirm-body { padding: 18px 18px 16px; }
+  #confirm .dialog-actions { padding: 12px 18px; }
+  .scan-head { flex-direction: column; }
+  #queue .queue-head { flex-wrap: wrap; gap: 6px; }
+  #queue .queue-head h2 { flex: 1 0 calc(100% - 50px); }
+  #queue .queue-actions { display: contents; }
+  #queue .queue-actions button:not(#queue-close) { order: 1; } /* under the title, with Close beside it */
+  #queue-filter { flex: 1 1 110px; }
+  #jobs .meta span:nth-child(2) { flex-basis: calc(100% - 6.5em); } /* the row's buttons go together on the next line */
+  #jobs .running .meta span:nth-child(2) { flex-basis: 100%; }
+  #toast { bottom: calc(64px + env(safe-area-inset-bottom)); width: max-content; } /* above the tabs */
   #quick-drop { padding: 30px 14px; }
   #scan-list li { grid-template-columns: 1fr auto; }
   #scan-list .saving { grid-area: 3 / 1; }
@@ -548,9 +580,7 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
   #mobile-nav button { font-size: 12px; gap: 5px; padding-inline: 3px; }
 }
 @media (max-width: 370px) {
-  h1 { max-width: 112px; white-space: normal; }
   .dialog-actions button { padding-inline: 10px; }
-  .queue-actions { gap: 0; }
 }
 @container (max-width: 610px) {
   .metric strong { font-size: 16px; }
