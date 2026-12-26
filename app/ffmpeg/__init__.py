@@ -38,6 +38,7 @@ from .encoding import (
 from .probing import (
     MP4_VIDEO,
     _seek,
+    _ss,
     file_key,
     likely_saving,
     mp4_losses,

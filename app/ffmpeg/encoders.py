@@ -7,7 +7,11 @@ from . import options
 
 VAAPI_DEVICE = os.environ.get("VAAPI_DEVICE", "/dev/dri/renderD128")
 SAMPLE_SECONDS = 4.0
-VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".wmv", ".webm"}
+# Only containers that hold films. Not .m2v (a bare stream, no length or sound), .iso, .dat or .trp: those are mostly
+# parts of games and discs, which a folder job would break.
+VIDEO_EXTS = {".mkv", ".mk3d", ".webm", ".mp4", ".m4v", ".f4v", ".mov", ".qt", ".3gp", ".3g2", ".avi", ".divx",
+              ".wmv", ".asf", ".flv", ".mpg", ".mpeg", ".mpe", ".vob", ".ts", ".m2ts", ".mts", ".m2t", ".tp",
+              ".ogv", ".ogm", ".rm", ".rmvb", ".mxf", ".dv", ".wtv"}
 
 _X26X_PRESETS = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]
 _QSV_PRESETS = ["veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]

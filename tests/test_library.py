@@ -88,3 +88,12 @@ def test_goal_settings(tmp_path, monkeypatch):
         main.library.goal_settings("play", {**info, "hdr": True, "pix_fmt": "yuv420p10le"})
     with pytest.raises(ValueError, match="vp8"):
         main.library.goal_settings("mp4", {**info, "video_codec": "vp8"})
+
+
+def test_every_film_container_is_listed_but_no_disc_or_game_parts(tmp_path):
+    from app.library import _videos_under
+    films = ["a.FLV", "b.mpeg", "c.mpg", "d.vob", "e.ogm", "f.rmvb", "g.3gp", "h.mts", "i.wtv", "j.mkv"]
+    for n in (*films, "VIDEO_TS.VOB", "VTS_01_1.VOB", "cutscene.m2v", "game.iso", "data.dat", "TROPHY.TRP"):
+        (tmp_path / n).write_bytes(b"x")
+    assert [f.name for f in _videos_under(tmp_path)] == films
+    assert _videos_under(tmp_path / "VTS_01_1.VOB") == []  # nor when it's picked itself

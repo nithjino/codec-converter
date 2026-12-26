@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 
 from . import ffmpeg as ff
 from .library import (
+    _is_video,
     _not_utf8,
     available,
     detect_anime,
@@ -35,7 +36,7 @@ def browse(path: str = ""):
             continue
         if c.is_dir():
             dirs.append(c.name)
-        elif c.suffix.lower() in ff.VIDEO_EXTS:
+        elif _is_video(c.name):
             with suppress(OSError):  # a link whose target is gone: leave it out
                 files.append({"name": c.name, "size": c.stat().st_size})
     return {"path": rel(d), "dirs": dirs, "files": files}

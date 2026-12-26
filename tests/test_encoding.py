@@ -436,3 +436,12 @@ def test_extra_stereo_track(tmp_path, container, mode):
     est = ff.estimate([(1000, 1)], {**info, "audio": [{**t, "bitrate": 1000} for t in info["audio"]]}, settings["audio"])
     plain = ff.estimate([(1000, 1)], {**info, "audio": [{**t, "bitrate": 1000} for t in info["audio"]]}, {**settings["audio"], "add_stereo": False})
     assert est["audio"] - plain["audio"] == pytest.approx(24_000 * info["duration"])
+
+
+@pytest.mark.parametrize("name", ["a.mpg", "a.avi"])
+def test_copying_video_that_lacks_some_timestamps(tmp_path, name):
+    src = tmp_path / name  # these store no display time for B-frames, which MKV needs
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 4, "-c:v", "mpeg4" if name == "a.avi" else "mpeg2video",
+           "-q:v", 4, "-bf", 2, src)
+    out = _made(src, tmp_path / "out.mkv", {"encoder": "copy", "quality": None})
+    assert out["duration"] == pytest.approx(4, abs=0.2)

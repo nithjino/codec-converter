@@ -36,7 +36,6 @@ from .queue import (
 
 router = APIRouter()
 
-QUICK_EXTS = ff.VIDEO_EXTS | {".3gp", ".mpg", ".mpeg", ".vob", ".flv", ".ogv", ".mts", ".wmv", ".asf"}
 QUICK_FREE = 2 * 1024**3  # left free on the cache drive, which the queue is saved on too
 
 
@@ -59,7 +58,7 @@ async def upload(request: Request, name: str):
     name = re.sub(r"[\x00-\x1f/\\]", "_", name).lstrip(".")
     stem, ext = os.path.splitext(name)
     stem = stem.encode()[:150].decode(errors="ignore") or "video"
-    if ext.lower() not in QUICK_EXTS:
+    if ext.lower() not in ff.VIDEO_EXTS:
         raise HTTPException(400, f"not a video file this app knows: {ext or name}")
     QUICK_DIR.mkdir(parents=True, exist_ok=True)
     size = request.headers.get("content-length", "")

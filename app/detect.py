@@ -138,7 +138,7 @@ def _frame(src, info, t) -> bytes:
     pre, off = ff._seek(src, info, t)
     vf = [ff._tonemap(info)] if info["hdr"] else []
     vf.append(f"scale={SIZE}:{SIZE}:force_original_aspect_ratio=increase:flags=bicubic,crop={SIZE}:{SIZE}")
-    r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-ss", str(pre), "-i", str(src),
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", *ff._ss(pre), "-i", str(src),
                         *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}", "-frames:v", "1",
                         "-vf", ",".join(vf), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                        capture_output=True, timeout=60, check=False)  # bytes: ff.run decodes output as text

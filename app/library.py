@@ -197,6 +197,14 @@ def _walk(d: Path):
                 dirs.append(e.path)
 
 
+_DVD_PART = re.compile(r"(VIDEO_TS|VTS_\d\d_\d)\.VOB", re.IGNORECASE)
+
+
+def _is_video(name: str) -> bool:
+    """A file to list and encode. Not the numbered parts of a DVD folder: its menus and index only work with all of them."""
+    return Path(name).suffix.lower() in ff.VIDEO_EXTS and not _DVD_PART.fullmatch(name)
+
+
 def _videos_under(p: Path, bad: list[str] | None = None, encoded=False):
     """Videos to encode under p; our own -encoded outputs are never re-encoded, so they're only listed on request. Names that aren't UTF-8 are
     left out, and added to bad for the page to show."""
@@ -209,7 +217,7 @@ def _videos_under(p: Path, bad: list[str] | None = None, encoded=False):
             f = f.resolve()
             if not _in_library(f):
                 continue
-        if f.suffix.lower() in ff.VIDEO_EXTS and (encoded or not f.stem.endswith(ENCODED_SUFFIX)):
+        if _is_video(f.name) and (encoded or not f.stem.endswith(ENCODED_SUFFIX)):
             if _not_utf8(str(f)):
                 if bad is not None:
                     bad.append(os.fsencode(f).decode(errors="replace"))

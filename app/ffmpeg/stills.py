@@ -22,7 +22,7 @@ from .commands import (
     video_args,
 )
 from .encoders import SAMPLE_SECONDS, SOURCE_IN, ToolBroken, _hw_input_args, run
-from .probing import _seek
+from .probing import _seek, _ss
 
 
 def detect_avif():
@@ -130,7 +130,7 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
         if not out.exists():
             cache.mkdir(parents=True, exist_ok=True)
             pre, off = _seek(src, info, t)
-            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *SOURCE_IN, "-ss", str(pre), "-i", str(src),
+            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *SOURCE_IN, *_ss(pre), "-i", str(src),
                                  *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}", "-frames:v", "1",
                                  "-vf", vf, *_still_out(info, hdr_out), str(out)], "still")
     return out
@@ -141,7 +141,7 @@ def _clip_cmd(src, info, start, secs, settings, out, gpu_decode=True):
     pre, off = _seek(src, info, start)
     return ["ffmpeg", "-hide_banner", "-v", "error", "-y",
             *_hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)), *tonemap_args(settings, info)[0],
-            *SOURCE_IN, "-ss", str(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
+            *SOURCE_IN, *_ss(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
             "-map", f"0:{info['video_index']}", *video_args(settings, info),
             "-an", "-sn", "-dn", "-f", "matroska", str(out)]
 
@@ -236,7 +236,7 @@ def motion(src, info, t, settings, cache: Path, tonemap=False):
                 source = ["-i", str(clip)]
             else:
                 pre, off = _seek(src, info, start)
-                source = [*SOURCE_IN, "-ss", str(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
+                source = [*SOURCE_IN, *_ss(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
                           "-map", f"0:{info['video_index']}"]
                 if tm:
                     dev, chain = _tonemapper(tm["name"], info)
@@ -279,7 +279,7 @@ def detect_crop(src, info, cache: Path):
 
         def box(t):
             pre, off = _seek(src, info, t)
-            r = run(["ffmpeg", "-hide_banner", "-nostdin", *SOURCE_IN, "-ss", str(pre), "-i", str(src),
+            r = run(["ffmpeg", "-hide_banner", "-nostdin", *SOURCE_IN, *_ss(pre), "-i", str(src),
                      *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}",
                      "-frames:v", str(CROP_FRAMES), "-vf", "cropdetect=round=2:reset=0:skip=0", "-f", "null", "-"],
                     timeout=120)

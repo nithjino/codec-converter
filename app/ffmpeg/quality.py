@@ -17,7 +17,7 @@ from .commands import (
     tonemaps,
 )
 from .encoders import ENCODERS, SAMPLE_SECONDS, SOURCE_IN, run
-from .probing import _seek, kept_streams, stereo_source
+from .probing import _seek, _ss, kept_streams, stereo_source
 from .stills import _encode_clip, _intact, _lock_for, settings_key
 
 
@@ -33,7 +33,7 @@ def check_target(t):
 VMAF_TARGET = check_target(os.environ.get("VMAF_TARGET") or 95)  # default; the UI can pick another
 FLOOR_GAP = 2
 TUNE_CLIPS = 5
-SCORES = 2  # bumped when scoring changes, so old VMAF scores and quality searches aren't reused
+SCORES = 3  # bumped when scoring changes, so old VMAF scores and quality searches aren't reused
 
 
 class Cancelled(Exception):
@@ -87,7 +87,9 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     ref_norm = f"{ref_tm},{same}" if ref_tm else norm
     pre, off = _seek(src, info, start)
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
-             *SOURCE_IN, "-ss", str(pre), "-t", str(off + secs + 1), "-i", str(src),
+             # no sound: a filter's clock starts at an MPEG file's first stream, often the sound, but the clip's encode
+             # counted from the picture, so the two were compared some frames apart
+             "-an", "-sn", "-dn", *SOURCE_IN, *_ss(pre), "-t", str(off + secs + 1), "-i", str(src),
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
                         f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{cut}{ref_norm}[r];"
                         f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)

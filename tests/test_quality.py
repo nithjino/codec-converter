@@ -169,3 +169,28 @@ def test_film_grain_is_scored_without_its_grain(tmp_path, monkeypatch):
     assert small["vmaf"] < r["vmaf"] - 2  # a smaller picture still does
     assert ff.settings_key(base) != ff.settings_key({**base, "grain": 8}) != ff.settings_key({**base, "grain": None})
     assert not list((tmp_path / "c").rglob("*.mkv"))
+
+
+def test_vmaf_pairs_frames_when_sound_starts_first(tmp_path):
+    src, clip = tmp_path / "early.ts", tmp_path / "clip.mkv"  # one keyframe at the start: a seek further in decodes from there
+    ffmpeg("-itsoffset", 0.3, "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25,noise=alls=12:allf=t", "-f", "lavfi",
+           "-i", "sine", "-t", 8, "-map", 0, "-map", 1, "-c:v", "mpeg2video", "-q:v", 3, "-g", 300, "-c:a", "mp2", src)
+    info = ff.probe(src)
+    start = 2.013  # between two frames
+    assert ff._seek(src, info, start)[1]  # the case that went wrong
+    ff.stills._atomic_ffmpeg(clip, ff.stills._clip_cmd(src, info, start, 4.0, {"encoder": "libx264", "quality": 0}, clip), "encode")
+    assert ff.quality.vmaf(src, info, start, 4.0, clip, (320, 240)) > 97  # paired one frame off scored ~30
+
+
+def test_a_clip_at_the_start_of_an_flv(tmp_path):
+    src, clip = tmp_path / "a.flv", tmp_path / "clip.mkv"  # -ss 0 went to its second keyframe, 4 s in
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-f", "lavfi", "-i", "sine=r=44100", "-t", 8,
+           "-c:v", "libx264", "-g", 100, "-bf", 2, "-pix_fmt", "yuv420p", "-c:a", "aac", src)
+    info = ff.probe(src)
+    ff.stills._atomic_ffmpeg(clip, ff.stills._clip_cmd(src, info, 0.0, 2.0, {"encoder": "libx264", "quality": 0}, clip), "encode")
+    whole, first = tmp_path / "whole.png", tmp_path / "first.png"
+    ffmpeg("-i", src, "-frames:v", 1, whole)
+    ffmpeg("-i", clip, "-frames:v", 1, first)
+    r = subprocess.run(["ffmpeg", "-i", whole, "-i", first, "-lavfi", "psnr", "-f", "null", "-"], capture_output=True, text=True, check=True)
+    psnr = r.stderr.rsplit("average:", 1)[1].split()[0]
+    assert psnr == "inf" or float(psnr) > 45, psnr

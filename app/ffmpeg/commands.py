@@ -10,6 +10,7 @@ from .probing import (
     MP4_VIDEO,
     TAG,
     _seek,
+    _ss,
     is_mp4,
     kept_streams,
     output_streams,
@@ -317,9 +318,9 @@ def _input_args(src, settings, info, gpu_decode):
         # always a second early, then cut on the way out: copied audio starts wherever the seek lands, so cut only on
         # the way in, it would play up to a keyframe's length of sound before the first picture
         pre = _seek(src, info, max(0.0, start - 1))[0]
-        seek, cut = ["-ss", str(pre)], ["-ss", str(start - pre), "-t", str(secs), "-map_chapters", "-1"]
+        seek, cut = _ss(pre), ["-ss", str(start - pre), "-t", str(secs), "-map_chapters", "-1"]
     return [*_hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)),
-            *tonemap_args(settings, info)[0], *([] if copy else SOURCE_IN), *seek, "-i", str(src), *cut,
+            *tonemap_args(settings, info)[0], *(["-fflags", "+genpts"] if copy else SOURCE_IN), *seek, "-i", str(src), *cut,
             "-map", f"0:{info['video_index']}"]
 
 

@@ -101,6 +101,10 @@ Encodes keep plain HDR10 or HLG, but lose Dolby Vision and HDR10+, which adjust 
 
 Dolby Vision profile 5 files are refused, and so are AV1 files of the same kind. They have no HDR10 picture underneath, so an encode would play green and purple.
 
+## File types
+
+The app reads MKV, MP4, MOV, AVI, WMV, FLV, MPEG, VOB, TS, 3GP, OGV, OGM, RealMedia, MXF, DV and WTV files. It leaves out the numbered parts of a DVD folder, such as `VTS_01_1.VOB`, because its menus need every part. It also leaves out disc images and `.m2v` files, which are often parts of games.
+
 ## Interlaced and rotated videos
 
 Interlaced videos, such as many TV recordings and DVDs, are refused because an encode would show comb lines on movement. The picture itself is checked for those lines, so clean video that is only flagged as interlaced is encoded.

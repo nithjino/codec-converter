@@ -42,6 +42,11 @@ def _seek(src, info, t):
     return pre, t - pre
 
 
+def _ss(pre):
+    """The input option that seeks to pre. None at 0: in some FLVs even -ss 0 skips to the second keyframe."""
+    return ["-ss", str(pre)] if pre else []
+
+
 COMB_MIN = 96  # of 128: combed scenes reach 104-128, the finest drawn detail (cobwebs) 80
 
 
