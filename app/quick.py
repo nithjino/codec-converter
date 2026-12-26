@@ -8,7 +8,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 from starlette.requests import ClientDisconnect
 
 from . import ffmpeg as ff
@@ -26,6 +26,7 @@ from .library import (
 )
 from .queue import (
     WAITING,
+    EncodeOptions,
     JobRequest,
     _job_settings,
     _jobs_cv,
@@ -37,14 +38,16 @@ from .queue import (
 router = APIRouter()
 
 QUICK_FREE = 2 * 1024**3  # left free on the cache drive, which the queue is saved on too
+# options that a copied picture can't have; nor can it be trimmed
+RE_ENCODES = {"quality", "preset", "auto_target", "max_height", "grain", "crop"}
 
 
-class QuickRequest(BaseModel):
+class QuickRequest(EncodeOptions):
+    """The goal picks the settings for the file; any option sent as well replaces the goal's choice."""
     path: str
     goal: Goal
     size_mb: float | None = Field(None, gt=0, le=1e5)
-    start: float | None = Field(None, ge=0)
-    end: float | None = Field(None, gt=0)
+    encoder: str | None = None
 
 
 def _room_for(size: int):
@@ -94,23 +97,26 @@ def quick_convert(req: QuickRequest):
     if not req.path.startswith(QUICK):
         raise HTTPException(400, "not an uploaded file")
     src, info, _ = load(req.path)
-    job_req = JobRequest(paths=[req.path], **goal_settings(req.goal, info, req.size_mb), start=req.start, end=req.end)
+    given = req.model_dump(exclude_unset=True, exclude_none=True, exclude={"path", "goal", "size_mb"})
+    wanted = {**goal_settings(req.goal, info, req.size_mb), **given}
+    if "quality" in given and "auto_target" not in given:
+        wanted.pop("auto_target", None)  # or the goal's own target would win over the quality asked for
+    if wanted["encoder"] == "copy" and (req.start or req.end or req.model_dump(include=RE_ENCODES, exclude_defaults=True)):
+        if req.goal == "mp4" or req.encoder:
+            raise ValueError("trimming or changing the picture needs the video converted: choose Plays anywhere")
+        wanted["encoder"] = next((n for n in _PLAY_ORDER if n in available), None)
+        if not wanted["encoder"]:
+            raise ValueError("no H.264 encoder works on this machine")
+    job_req = JobRequest(paths=[req.path], **wanted)
     settings = _job_settings(job_req)
     part = ff.trimmed(info, settings.get("trim"))  # says what's wrong now, not when the job runs
-    if part.get("clip") and settings["encoder"] == "copy":  # a cut on any frame needs an encode
-        if req.goal == "mp4":
-            raise ValueError("trimming needs the video converted: choose Plays anywhere")
-        settings["encoder"] = next((n for n in _PLAY_ORDER if n in available), None)
-        if not settings["encoder"]:
-            raise ValueError("no H.264 encoder works on this machine")
-        settings |= {"quality": ff.ENCODERS[settings["encoder"]]["qdef"], "preset": ff.ENCODERS[settings["encoder"]]["pdef"]}
     if settings.get("fit_bytes"):
         ff.fit(settings, part)
     settings["no_location"] = True  # these files are for sending: don't tell where a phone clip was filmed
     # its own name each time, so the same upload can be converted for two goals
     job = _new_job(src, src.with_name(f"{src.stem}-{secrets.token_hex(3)}.{job_req.container}"),
-                   {**settings, "anime": False}, job_req)
-    job.update(quick=True, allow_bigger=req.goal != "small")
+                   {**settings, "anime": bool(req.anime)}, job_req)
+    job.update(quick=True, allow_bigger=job["allow_bigger"] or (req.goal != "small" and not given.get("delete_bigger")))
     with _jobs_cv:
         job["id"] = next(queue._ids)
         at = next((i for i, j in enumerate(jobs) if j["state"] == "queued" and not j.get("quick")), len(jobs))

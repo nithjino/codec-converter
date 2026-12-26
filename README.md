@@ -213,7 +213,26 @@ curl -H "$AUTH" "$API/jobs/12"                                              # re
 curl -H "$AUTH" -OJ "$API/jobs/12/download"
 ```
 
-The goals are `play`, `small`, `size` and `mp4`. `start` and `end` trim, in seconds.
+The goals are `play`, `small`, `size` and `mp4`. The goal picks the settings, and any of these sent with it to `quick/convert` replaces its choice:
+
+| Option | Value |
+| --- | --- |
+| `encoder` | Such as `av1_vaapi`, `hevc_vaapi` or `libx265`, if it works on this machine |
+| `auto_target` | The VMAF to reach. The app measures the file and picks the quality |
+| `vmaf_rule`, `vmaf_gap` | `both`, `average` or `worst`, and how far under the target a clip may score with `average` |
+| `quality`, `preset` | The encoder's own values, instead of `auto_target` |
+| `max_height` | 2160, 1440, 1080, 720 or 480 |
+| `container` | `mp4` or `mkv` |
+| `audio`, `kbps` | `copy`, `aac` or `opus`, and the bitrate |
+| `langs` | Audio and subtitle languages to keep, such as `"eng, jpn"` |
+| `start`, `end` | Trim, in seconds |
+| `add_stereo`, `anime`, `crop`, `deinterlace`, `tonemap` | `true` or `false` |
+| `grain` | Film grain to recreate, 1 to 50, for encoders that can |
+| `thorough_check` | `true` decodes every frame of the result |
+| `delete_bad_output` | `true` fails the job when the result doesn't pass its check. Otherwise the job is `done`, with the problem in `error` |
+| `delete_bigger` | `true` deletes a result bigger than the upload, and `false` keeps it. Only `small` deletes it unless told |
+
+For example, `{"path": "@quick/...", "goal": "small", "encoder": "av1_vaapi", "auto_target": 95}`. `size` always uses libx264 at the quality that fits, and `mp4` never changes the picture. A job can also end as `failed`, `cancelled` or `skipped`, with the reason in `error`. `small` skips a file it would shrink by less than 10%.
 
 ## Run with Docker
 

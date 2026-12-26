@@ -53,6 +53,39 @@ def test_quick_convert_upload_to_download(phone, tmp_path, monkeypatch):
         assert not main.library.media(path).exists() and c.get("/api/jobs").json() == []
 
 
+def test_quick_convert_takes_the_job_options(phone, tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(main.worker, "_next_job", lambda: None)  # only what is queued matters here
+    with signed_in(main) as c:
+        path = c.put("/api/quick?name=a.mov", content=phone.read_bytes()).json()["path"]
+        send = lambda **o: c.post("/api/quick/convert", json={"path": path, **o})
+        def queued(**o):
+            r = send(**o)
+            assert r.status_code == 200, r.text
+            return c.get(f"/api/jobs/{r.json()['job']}").json()
+        plain = queued(goal="small")
+        assert plain["settings"]["auto_target"] == ff.VMAF_TARGET and not plain["allow_bigger"]
+        assert plain["settings"]["container"] == "mp4" and plain["settings"]["encoder"] != "libx264"
+        nulls = queued(goal="small", encoder=None, quality=None, auto_target=None)
+        assert nulls["settings"] == plain["settings"]
+        j = queued(goal="small", encoder="libx264", auto_target=90, vmaf_rule="average", vmaf_gap=3, max_height=720, audio="opus",
+                   kbps=96, container="mkv", crop=True, anime=True, langs="eng", thorough_check=True, delete_bad_output=True)
+        s = j["settings"]
+        assert (s["encoder"], s["auto_target"], s["auto_rule"], s["auto_gap"]) == ("libx264", 90, "average", 3)
+        assert s["max_height"] == 720 and s["crop"] is True and s["anime"] is True and s["no_location"]
+        assert (s["audio"]["mode"], s["audio"]["kbps"], s["audio"]["langs"]) == ("opus", 96, ["eng"])
+        assert j["dst"].endswith(".mkv") and j["quick"] and j["thorough_check"] and j["delete_bad_output"]
+        s = queued(goal="small", encoder="libx264", quality=30)["settings"]
+        assert s["quality"] == 30 and "auto_target" not in s  # not the goal's target
+        assert queued(goal="play", start=0)["settings"]["encoder"] == "copy"
+        j = queued(goal="play", max_height=480)  # a copied picture can't be scaled
+        assert j["settings"]["encoder"] != "copy" and j["settings"]["max_height"] == 480 and j["allow_bigger"]
+        assert not queued(goal="play", encoder="libx264", delete_bigger=True)["allow_bigger"]
+        for bad in ({"goal": "mp4", "crop": True}, {"goal": "mp4", "end": 3}, {"goal": "play", "encoder": "copy", "quality": 20},
+                    {"goal": "small", "encoder": "nope"}, {"goal": "small", "auto_target": 900}):
+            assert send(**bad).status_code == 400, bad
+
+
 def test_quick_jobs_take_the_next_free_slot_even_when_paused(tmp_path, monkeypatch):
     main = empty_app(tmp_path, monkeypatch, ENCODE_HOURS="", PARALLEL_JOBS="2")
     job = lambda i, state="queued", quick=False: {"id": i, "state": state, "quick": quick, "dst": str(i)}

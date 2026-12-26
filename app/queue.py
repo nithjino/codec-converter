@@ -262,9 +262,8 @@ def _load_jobs():
         _ids = itertools.count(max((j["id"] for j in jobs), default=0) + 1)
 
 
-class JobRequest(BaseModel):
-    paths: list[str]
-    encoder: str
+class EncodeOptions(BaseModel):
+    """What a library job and a quick convert can both ask for."""
     quality: int | None = None
     preset: str | None = None
     audio: str = "copy"
@@ -274,14 +273,7 @@ class JobRequest(BaseModel):
     vmaf_rule: Rule = "both"  # with auto_target: what must reach it (ff.RULES)
     vmaf_gap: float | None = None  # with vmaf_rule average: how far under the target a clip may score; None: no limit
     anime: bool | None = None  # None: decided per file from its path (a folder can mix anime and live action)
-    output: str | None = None  # folder to mirror outputs into, by their path under MEDIA_ROOT; None: next to the original
-    delete_original: bool = False  # delete the source once its encode is done and checked
     delete_bad_output: bool = False  # delete the encode if it fails the decode check; False: keep it, flagged
-    rename: bool = False  # with delete_original: the encode takes the original's name (as .mkv)
-    trash: bool = False  # with delete_original: move the original to a trash folder for config's trash_days instead
-    # with delete_original, when the original has other hardlinks, such as a torrent that's still seeding: point them at
-    # the encode, skip the file, or hold the job until they are gone
-    linked: Literal["follow", "skip", "wait"] = "follow"
     thorough_check: bool = False  # decode every frame and all the audio; False: read it all, decode 20 samples
     delete_bigger: bool = True  # delete an encode that came out bigger than its original (which is always kept)
     tonemap: bool = False  # HDR files are tonemapped to SDR; SDR files are encoded as usual
@@ -290,10 +282,22 @@ class JobRequest(BaseModel):
     grain: int = 0  # film grain taken out and recreated by the player, 1 to 50; 0: encoded like any detail
     crop: bool = False  # cut off black bars, measured per file when the job starts
     container: Container = "mkv"
-    fit_mb: float | None = Field(None, gt=0, le=1e6)  # make a file no bigger than this, whatever quality that allows
     start: float | None = Field(None, ge=0)  # keep only this part of the video, in seconds
     end: float | None = Field(None, gt=0)
     deinterlace: bool = False  # even with Deinterlace off in Settings
+
+
+class JobRequest(EncodeOptions):
+    paths: list[str]
+    encoder: str
+    output: str | None = None  # folder to mirror outputs into, by their path under MEDIA_ROOT; None: next to the original
+    delete_original: bool = False  # delete the source once its encode is done and checked
+    rename: bool = False  # with delete_original: the encode takes the original's name (as .mkv)
+    trash: bool = False  # with delete_original: move the original to a trash folder for config's trash_days instead
+    # with delete_original, when the original has other hardlinks, such as a torrent that's still seeding: point them at
+    # the encode, skip the file, or hold the job until they are gone
+    linked: Literal["follow", "skip", "wait"] = "follow"
+    fit_mb: float | None = Field(None, gt=0, le=1e6)  # make a file no bigger than this, whatever quality that allows
     watch_only: bool = False  # a watch that leaves the folder's current videos alone and queues only new ones
 
 
