@@ -304,7 +304,7 @@ def test_switches_in_settings_are_remembered(tmp_path, monkeypatch):
         assert not c.get("/api/queue").json()["deinterlace"] and not ff.options.DEINTERLACE  # off until turned on
         assert c.post("/api/queue", json={"deinterlace": True}).json()["deinterlace"] is True and ff.options.DEINTERLACE
         ff.options.GPU_DECODE, ff.options.DEINTERLACE = True, False
-        main.queue._load_totals()  # as at a restart
+        main.queue.load_queue()  # as at a restart
         assert ff.options.DEINTERLACE and not ff.options.GPU_DECODE
 
 
@@ -387,7 +387,7 @@ def test_history_by_day_and_library(tmp_path, monkeypatch):
     # first start with a history: the jobs still listed, and what the totals know beyond them
     queue.jobs[:] = [job(1, "Show/a.mkv", 100, 40), job(2, "@quick/b.mkv", 9, 1, quick=True), job(3, "Show/c.mkv", 50, None, state="failed")]
     main.library.TOTALS_FILE.write_text(json.dumps({"before": 400, "after": 140}))
-    queue._load_totals()
+    queue.load_queue()
     assert queue.get_history() == {"earlier": {"Show": [1, 100, 40], "": [0, 300, 100]}}
     day = queue.time.strftime("%Y-%m-%d")
     queue._count(job(4, "Movies/Film/d.mkv", 70, 30))
@@ -397,10 +397,10 @@ def test_history_by_day_and_library(tmp_path, monkeypatch):
     want = {"earlier": {"Show": [1, 100, 40], "": [0, 300, 100]}, day: {"Movies": [2, 100, 40]}}
     assert queue.get_history() == want
     queue.history.clear()
-    queue._load_totals()  # a restart: read back, not seeded again
+    queue.load_queue()  # a restart: read back, not seeded again
     assert queue.get_history() == want and queue.totals == {"before": 0, "after": 0}
     main.library.HISTORY_FILE.write_text("{not json")
-    queue._load_totals()  # totals were reset, so only the listed job is known
+    queue.load_queue()  # totals were reset, so only the listed job is known
     assert queue.get_history() == {"earlier": {"Show": [1, 100, 40]}} and list(cache.glob("history.corrupt"))
 
 
@@ -408,7 +408,7 @@ def test_a_damaged_trash_list_is_kept(tmp_path, monkeypatch):
     main = empty_app(tmp_path, monkeypatch)
     main.library.CACHE_ROOT.mkdir(parents=True)
     main.library.TRASH_FILE.write_text('[{"job_id": 1, "src": "Show/a.mkv"')
-    main.queue._load_totals()
+    main.queue.load_queue()
     assert main.queue._save_jobs()
     assert "Show/a.mkv" in (main.library.CACHE_ROOT / "trash.corrupt").read_text() and main.queue.trash == []
     main.library.JOBS_FILE.with_suffix(".tmp").mkdir()  # nothing can be written there

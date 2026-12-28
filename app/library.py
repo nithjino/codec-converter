@@ -151,6 +151,31 @@ def load(rel_path: str):
     return src, _probe_cache[key], cache
 
 
+Container = Literal["mkv", "mp4"]
+Rule = Literal["both", "average", "worst"]  # ff.RULES: what must reach the VMAF target
+
+
+def _gap(rule, gap):
+    """The clip allowance that applies: only the average rule has one, and there None means no limit."""
+    if rule != "average" or gap is None:
+        return None
+    if not 0 <= gap <= ff.MAX_GAP:  # also rejects NaN
+        raise HTTPException(400, f"clip allowance must be between 0 and {ff.MAX_GAP}, got {gap:g}")
+    return gap
+
+
+def _target(target):
+    try:
+        return ff.VMAF_TARGET if target is None else ff.check_target(target)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _measurable(encoder):
+    if encoder == "copy":
+        raise HTTPException(400, "the video isn't re-encoded, so there is no quality to measure")
+
+
 def parse_langs(langs: str) -> list[str]:
     """ "eng, jpn" -> ["eng", "jpn"]; empty keeps every track."""
     out = [x.lower() for x in re.split(r"[\s,]+", langs or "") if x]
@@ -161,7 +186,7 @@ def parse_langs(langs: str) -> list[str]:
 
 def settings_from(encoder: str, quality: int | None, preset: str | None, audio: str = "copy", kbps: int = 128,
                   max_height: int | None = None, anime: bool = False, langs: str = "", crop: bool = False,
-                  tonemap: bool = False, container: str = "mkv", add_stereo: bool = False, grain: int = 0):
+                  tonemap: bool = False, container: Container = "mkv", add_stereo: bool = False, grain: int = 0):
     if encoder not in available:
         raise HTTPException(400, f"encoder {encoder!r} not available")
     e = ff.ENCODERS[encoder]

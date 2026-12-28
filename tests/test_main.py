@@ -49,7 +49,7 @@ def test_startup_cleanup_waits_for_the_saved_queue(tmp_path, monkeypatch):
     main = empty_app(tmp_path, monkeypatch, LOGIN="off")
     old = main.library.QUICK_DIR / "old"
     old.mkdir(parents=True)
-    os.utime(old, (0, 0))  # its cleanup saves the queue, the trash and the watches
+    os.utime(old, (0, 0))  # its cleanup saves the queue and the trash
     entry = {"job_id": 1, "src": "Show/a.mkv", "path": f"Show/{main.library.TRASH_DIR}/1-1/a.mkv", "until": time.time() + 9e5}
     main.library.TRASH_FILE.write_text(json.dumps([entry]))
     main.library.QUEUE_FILE.write_text(json.dumps({"paused": True}))

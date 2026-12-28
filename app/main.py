@@ -31,11 +31,11 @@ async def lifespan(_app):
     if not 1 <= library.PARALLEL_JOBS <= library.MAX_PARALLEL:
         raise RuntimeError(f"PARALLEL_JOBS must be 1 to {library.MAX_PARALLEL}")
     config.load()
-    queue._load_jobs()
-    queue._load_totals()
+    queue.load_queue()
+    watch.load_watches()
     scans._load_scans()
     prefs.update(library.load_json(library.PREFS_FILE, "the page starts with its defaults") or {})
-    threading.Thread(target=_prune_loop, daemon=True).start()  # after the loads: it saves the queue, trash and watches
+    threading.Thread(target=_prune_loop, daemon=True).start()  # after the loads: it saves the queue and the trash
     for _ in range(library.MAX_PARALLEL):  # idle ones wait; queue_state["parallel"] says how many may run
         threading.Thread(target=worker._worker, daemon=True).start()
     for kind in ("savings", "health"):

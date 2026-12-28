@@ -6,6 +6,7 @@ Each pass queues only files not seen before, by ff.file_key, so a replaced file 
 still be arriving for a later one.
 With rules, only files that match them are queued. The others aren't remembered: one can match later, once it's old
 enough or the rules change."""
+import itertools
 import json
 import re
 import subprocess
@@ -19,17 +20,39 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from . import ffmpeg as ff
-from . import queue
-from .library import _videos_under, config, rel, safe_path
-from .queue import JobRequest, _jobs_cv, _save_jobs, add_jobs, watches
+from .library import (
+    WATCHES_FILE,
+    _videos_under,
+    config,
+    load_json,
+    rel,
+    safe_path,
+    save_json,
+)
+from .queue import JobRequest, _jobs_cv, add_jobs
 from .scans import _save_scans, _scan_cache, _scans_cv
 
 router = APIRouter()
 
 SETTLE_SECONDS = 600  # a file changed more recently may still be downloading or copying: it waits for a later pass
-
-
 MODERN = ("hevc", "av1", "vp9", "vvc")  # what the "older" rule leaves alone
+
+watches: list[dict] = []
+_watch_ids = itertools.count(1)
+
+
+def _save_watches():
+    with _jobs_cv:  # held for the write too: two threads must not share the tmp file
+        try:
+            save_json(WATCHES_FILE, watches)
+        except OSError as e:  # disk full etc.: they carry on in memory
+            print(f"saving the watched folders failed: {e}", flush=True)
+
+
+def load_watches():
+    global _watch_ids
+    watches[:] = load_json(WATCHES_FILE, "watch the folders again from the page") or []
+    _watch_ids = itertools.count(max((w["id"] for w in watches), default=0) + 1)
 
 
 class Rules(BaseModel):
@@ -66,11 +89,11 @@ def add_watch(req: WatchRequest):
             with suppress(OSError):  # vanished: nothing to remember
                 seen.append(ff.file_key(f))
     with _jobs_cv:
-        w = {"id": next(queue._watch_ids), "path": p, "request": req.model_dump(exclude={"paths", "watch_only", "rules"}),
+        w = {"id": next(_watch_ids), "path": p, "request": req.model_dump(exclude={"paths", "watch_only", "rules"}),
              "rules": req.rules.model_dump(), "seen": seen,
              "created": time.time(), "last_check": None, "added": 0, "error": None, "paused": False}
         watches.append(w)
-    _save_jobs()
+    _save_watches()
     if not req.watch_only:
         threading.Thread(target=_watch_pass, daemon=True).start()
     return {**r, "bad_names": [rel(Path(n)) for n in bad_names], "watch": _watch_summary(w)}
@@ -101,7 +124,7 @@ def set_watch(watch_id: int, req: WatchState):
             w["paused"] = req.paused
         if req.rules is not None:
             w["rules"] = req.rules.model_dump()
-    _save_jobs()
+    _save_watches()
     if req.rules is not None:
         threading.Thread(target=_watch_pass, daemon=True).start()
     return _watch_summary(w)
@@ -111,7 +134,7 @@ def set_watch(watch_id: int, req: WatchState):
 def delete_watch(watch_id: int):
     with _jobs_cv:
         watches.remove(_watch(watch_id))
-    _save_jobs()
+    _save_watches()
     return {"ok": True}
 
 
@@ -139,7 +162,7 @@ def _check_watches(now, ready: set[str]):
     """Queue the new, settled videos of every watched folder. Our own encodes (tagged) are only remembered.
     ready: names of files known to be complete, which needn't settle first."""
     probed = False
-    for w in list(watches):  # a copy: Remove can take a watch out from another thread mid-loop
+    for w in watches.copy():  # Remove can take a watch out from another thread mid-loop
         if w.get("paused"):  # watches saved before Stop existed have no "paused"
             continue
         try:
@@ -178,7 +201,7 @@ def _check_watches(now, ready: set[str]):
             w["error"] = str(e)
         w["last_check"] = now
     if watches:
-        _save_jobs()
+        _save_watches()
     if probed:
         _save_scans()
 

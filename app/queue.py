@@ -28,8 +28,12 @@ from .library import (
     TOTALS_FILE,
     TRASH_DIR,
     TRASH_FILE,
-    WATCHES_FILE,
+    Container,
+    Rule,
+    _gap,
+    _measurable,
     _probe_cache,
+    _target,
     _videos_under,
     available,
     config,
@@ -42,12 +46,12 @@ from .library import (
     save_json,
     settings_from,
 )
-from .preview import Container, Rule, _est_key, _estimates, _gap, _measurable, _target
+from .preview import _est_key, _estimates
 
 router = APIRouter()
 
 jobs: list[dict] = []
-_ids = itertools.count(1)  # replaced at startup, so other files use queue._ids; the same goes for _watch_ids
+_ids = itertools.count(1)  # replaced at startup, so other files use queue._ids
 _jobs_cv = threading.Condition()
 _procs: dict[int, subprocess.Popen] = {}
 
@@ -57,7 +61,7 @@ def _save_jobs() -> bool:
     with _jobs_cv:  # held for the write too: two threads must not share the tmp file
         try:
             for path, data in ((JOBS_FILE, jobs), (TOTALS_FILE, totals), (QUEUE_FILE, queue_state), (TRASH_FILE, trash),
-                               (WATCHES_FILE, watches), (HISTORY_FILE, history)):
+                               (HISTORY_FILE, history)):
                 save_json(path, data)
         except OSError as e:  # disk full etc.: the queue carries on in memory instead of killing the worker
             print(f"saving the queue failed: {e}", flush=True)
@@ -67,13 +71,13 @@ def _save_jobs() -> bool:
 
 totals = {"before": 0, "after": 0}
 history: dict[str, dict[str, list[int]]] = {}  # {day, or "earlier": {library, or "": [files, bytes before, bytes after]}}
-queue_state: dict = {"paused": False, "reason": None, "parallel": PARALLEL_JOBS, "gpu_decode": True,
+queue_state: dict = {"paused": False, "reason": None,  # why the queue paused itself
+                     "parallel": PARALLEL_JOBS, "gpu_decode": True,
                      "deinterlace": False,  # off: it can leave artifacts, so interlaced videos are refused instead
                      "stream_pause": False,  # pause while someone is watching on Jellyfin or Plex
                      "watching": None,  # the server someone is watching on, while that pauses the queue
-                     "audio_retry": None,  # reason: why the queue paused itself
+                     "audio_retry": None,  # the codec to encode the audio with when copied audio is damaged; None: don't retry
                      "thorough_speed": None}  # pixels/s the last Thorough check decoded, for the page's time estimate
-watches: list[dict] = []
 trash: list[dict] = []  # {job_id, src, path, until}: apart from the jobs, so dismissing a job never orphans a file
 
 
@@ -94,7 +98,6 @@ def _record(day, library, files, before, after):
 
 
 def _load_history():
-    """After the totals, which say how much was saved before the history began."""
     history.clear()
     if (saved := load_json(HISTORY_FILE, "starting from what is known without it")) is not None:
         history.update(saved)
@@ -115,22 +118,33 @@ def _count(job):
     _record(time.strftime("%Y-%m-%d"), job["src"].split("/")[0], 1, job["size_in"], job["size_out"])
 
 
-def _load_totals():
+def _load_switches():
     queue_state.update(load_json(QUEUE_FILE, "the queue isn't paused") or {})
     queue_state["watching"] = None  # asked again; without the server in .env, nothing would ever clear it
     ff.options.GPU_DECODE = queue_state["gpu_decode"]
     ff.options.DEINTERLACE = queue_state["deinterlace"]
+
+
+def _load_totals():
     if (saved := load_json(TOTALS_FILE, "counting what's finished in the list")) is not None:
         totals.update(saved)
     else:
         for j in jobs:
             if j["state"] == "done" and j["size_out"] is not None:
                 _count(j)
-    _load_history()
-    global _watch_ids
-    watches[:] = load_json(WATCHES_FILE, "watch the folders again from the page") or []
-    _watch_ids = itertools.count(max((w["id"] for w in watches), default=0) + 1)
+
+
+def _load_trash():
     trash[:] = load_json(TRASH_FILE, f"files under {TRASH_DIR} folders must be removed by hand") or []
+
+
+def load_queue():
+    """Everything saved about the queue, at startup."""
+    _load_jobs()
+    _load_switches()
+    _load_totals()  # counts the jobs when there are no totals yet
+    _load_history()  # starts from the jobs and the totals when there is none yet
+    _load_trash()
 
 
 @router.get("/api/totals")
@@ -694,4 +708,3 @@ def purge_trash(now: float | None = None):
                 job["trashed_until"] = None
     if due:
         _save_jobs()
-_watch_ids = itertools.count(1)

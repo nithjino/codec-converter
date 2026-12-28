@@ -4,15 +4,20 @@ import os
 import threading
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
 from . import ffmpeg as ff
 from .library import (
+    Container,
+    Rule,
+    _gap,
     _is_video,
+    _measurable,
     _not_utf8,
+    _target,
     available,
     detect_anime,
     goals,
@@ -128,9 +133,6 @@ _est_lock = threading.Lock()
 _est_current: list = [None]
 
 
-Container = Literal["mkv", "mp4"]
-
-
 def _est_key(src, settings):
     return ff.file_key(src), ff.settings_key(settings)
 
@@ -206,30 +208,6 @@ def _background(kind, key, fn):
         if st["error"]:
             _bg.pop((kind, key))  # reported once; the next request tries again
     return st
-
-
-Rule = Literal["both", "average", "worst"]  # ff.RULES: what must reach the VMAF target
-
-
-def _gap(rule, gap):
-    """The clip allowance that applies: only the average rule has one, and there None means no limit."""
-    if rule != "average" or gap is None:
-        return None
-    if not 0 <= gap <= ff.MAX_GAP:  # also rejects NaN
-        raise HTTPException(400, f"clip allowance must be between 0 and {ff.MAX_GAP}, got {gap:g}")
-    return gap
-
-
-def _target(target):
-    try:
-        return ff.VMAF_TARGET if target is None else ff.check_target(target)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-def _measurable(encoder):
-    if encoder == "copy":
-        raise HTTPException(400, "the video isn't re-encoded, so there is no quality to measure")
 
 
 def _with_estimate(st, info, ok, target, rule, gap):
