@@ -103,7 +103,7 @@ def watching() -> str | None:
     return None
 
 
-def _why(e: Exception) -> str:
+def why_failed(e: Exception) -> str:
     """What went wrong, for the page."""
     if isinstance(e, urllib.error.HTTPError):
         return "it refused the key" if e.code in (401, 403) else f"it answered {e}"
@@ -119,9 +119,9 @@ def check(name: str, at=None) -> str | None:
         path, kind = {"Jellyfin": ("/Library/VirtualFolders", list), "Plex": ("/library/sections", dict)}.get(
             name, ("/api/v3/system/status", dict))
         if not isinstance(_call(name, path, at=at), kind):
-            raise ValueError  # noqa: TRY004 - told apart in _why
+            raise ValueError  # noqa: TRY004 - told apart in why_failed
     except Exception as e:  # noqa: BLE001 - shown in Settings
-        return _why(e)
+        return why_failed(e)
     return None
 
 
@@ -134,7 +134,7 @@ def _status(name: str) -> dict:
             if not any(_theirs(lib, root) for _, root in _roots(name) for lib in libraries()):
                 error = "connected, but none of its library folders has the name of one of yours, so it can't be told about changes"
         except Exception as e:  # noqa: BLE001 - as in check
-            error = _why(e)
+            error = why_failed(e)
     return {"name": name, "url": config["servers"][name][0], "ok": not error, "error": error}  # never the key
 
 

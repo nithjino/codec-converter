@@ -79,13 +79,13 @@ def test_seeks_land_on_the_asked_frame(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(og), "-c", "copy", "-bsf:v", "filter_units=remove_types=6",
                     str(bad)], check=True)
     info = ff.probe(bad)
-    assert ff._seek(bad, info, 20.0) == (20.0, 0.0)  # a real IDR: only the bad spots seek earlier
+    assert ff.find_seek(bad, info, 20.0) == (20.0, 0.0)  # a real IDR: only the bad spots seek earlier
 
     def frame(*args):
         r = subprocess.run(["ffmpeg", "-v", "error", *args, "-frames:v", "1", "-f", "framemd5", "-"],
                            capture_output=True, text=True, check=True)
         return r.stdout.strip().splitlines()[-1].split(",")[-1]
-    pre, off = ff._seek(bad, info, 18.0)
+    pre, off = ff.find_seek(bad, info, 18.0)
     assert frame("-ss", str(pre), "-i", str(bad), "-ss", str(off)) == frame("-i", str(bad), "-ss", "18")  # decoded from 0
     clip = tmp_path / "clip.mkv"
     ff.stills._atomic_ffmpeg(clip, ff.stills._clip_cmd(bad, info, 18.0, 4.0, {"encoder": "libx264", "quality": 30}, clip), "encode")

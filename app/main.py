@@ -33,15 +33,15 @@ async def lifespan(_app):
     config.load()
     queue.load_queue()
     watch.load_watches()
-    scans._load_scans()
+    scans.load_scans()
     prefs.update(library.load_json(library.PREFS_FILE, "the page starts with its defaults") or {})
     threading.Thread(target=_prune_loop, daemon=True).start()  # after the loads: it saves the queue and the trash
     for _ in range(library.MAX_PARALLEL):  # idle ones wait; queue_state["parallel"] says how many may run
-        threading.Thread(target=worker._worker, daemon=True).start()
+        threading.Thread(target=worker.job_loop, daemon=True).start()
     for kind in ("savings", "health"):
-        threading.Thread(target=scans._scan_worker, args=(kind,), daemon=True).start()
-    threading.Thread(target=watch._watch_loop, daemon=True).start()
-    threading.Thread(target=worker._stream_loop, daemon=True).start()
+        threading.Thread(target=scans.scan_loop, args=(kind,), daemon=True).start()
+    threading.Thread(target=watch.watch_loop, daemon=True).start()
+    threading.Thread(target=worker.stream_loop, daemon=True).start()
     yield
 
 

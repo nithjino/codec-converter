@@ -94,7 +94,7 @@ def test_cancel_during_the_check_keeps_the_original(replacing, monkeypatch):
     queue = r.main.queue
     monkeypatch.setattr(ff, "verify", lambda *a: queue.cancel_job(next(j["id"] for j in queue.jobs if j["state"] == "running")))
     r.run()
-    poll(lambda: queue._procs, lambda p: not p)  # the worker is done with the job, not only marked cancelled
+    poll(lambda: queue.procs, lambda p: not p)  # the worker is done with the job, not only marked cancelled
     j = r.c.get("/api/jobs").json()[-1]
     assert j["state"] == "cancelled" and not j["original_deleted"], j
     assert r.src.exists() and r.out.exists()
@@ -146,7 +146,7 @@ def test_hardlinks_stay_when_the_original_does(clip, tmp_path, monkeypatch):
     main.worker._delete_original(j, src, dst, ff.probe(src))
     kept(j, "couldn't move it to the trash")
     (root / main.library.TRASH_DIR).unlink()
-    monkeypatch.setattr(main.worker, "_save_jobs", lambda: False)  # a full disk: Restore couldn't find it after a restart
+    monkeypatch.setattr(main.worker, "save_jobs", lambda: False)  # a full disk: Restore couldn't find it after a restart
     j = job()
     main.worker._delete_original(j, src, dst, ff.probe(src))
     kept(j, "couldn't be saved")
@@ -222,7 +222,7 @@ def test_symlinks_follow_the_encode(clip, tmp_path, monkeypatch):
     (tmp_path / "outside.mkv").write_bytes(b"x")
     (movies / "out.mkv").symlink_to(tmp_path / "outside.mkv")
     # a queued folder's links become the files they point to; one outside the libraries is left out
-    assert main.library._videos_under(movies) == [src]
+    assert main.library.videos_under(movies) == [src]
     job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}}
     main.worker._delete_original(job, src, dst, ff.probe(src))
     assert job["original_deleted"] and job["error"] is None and not src.exists()
@@ -243,8 +243,8 @@ def test_symlink_search_is_shared_and_rechecks_each_link(tmp_path, monkeypatch):
     for n in "ab":
         (show / f"{n}.mkv").write_bytes(b"x")
         (show / f"{n}-link.mkv").symlink_to(show / f"{n}.mkv")
-    walks, walk = [], main.library._walk
-    monkeypatch.setattr(main.worker, "_walk", lambda d: walks.append(d) or walk(d))
+    walks, walk = [], main.library.walk
+    monkeypatch.setattr(main.worker, "walk", lambda d: walks.append(d) or walk(d))
     assert main.worker._symlinks_to({show / "a.mkv"}) == [(show / "a-link.mkv", show / "a.mkv")]
     (show / "b-link.mkv").unlink()  # gone since the search
     assert main.worker._symlinks_to({show / "b.mkv"}) == []

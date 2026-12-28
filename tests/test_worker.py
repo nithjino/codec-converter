@@ -140,14 +140,14 @@ def test_progress_speed_and_time_left():
 
 
 def test_notify_request_shapes():
-    from app.worker import _notify_request
-    d = _notify_request("https://discord.com/api/webhooks/1/abc", "Queue finished", "3 encoded")
+    from app.worker import notify_request
+    d = notify_request("https://discord.com/api/webhooks/1/abc", "Queue finished", "3 encoded")
     assert json.loads(d.data) == {"content": "**Queue finished**\n3 encoded"}  # pyright: ignore[reportArgumentType]
     assert d.get_header("Content-type") == "application/json" and d.get_method() == "POST"
-    g = _notify_request("http://gotify.lan/message?token=T", "Encode failed", "a.mkv\nboom")
+    g = notify_request("http://gotify.lan/message?token=T", "Encode failed", "a.mkv\nboom")
     assert json.loads(g.data) == {"title": "Encode failed", "message": "a.mkv\nboom", "priority": 5}  # pyright: ignore[reportArgumentType]
     assert g.full_url == "http://gotify.lan/message?token=T"
-    n = _notify_request("https://ntfy.sh/my-encodes", "Queue finished", "Ägypten.mkv done")
+    n = notify_request("https://ntfy.sh/my-encodes", "Queue finished", "Ägypten.mkv done")
     assert n.data == "Ägypten.mkv done".encode() and n.get_header("Title") == "Queue finished"
     assert n.get_header("Content-type") == "text/plain; charset=utf-8"
 
@@ -229,7 +229,7 @@ def test_cancel_running_job(clip, tmp_path, monkeypatch):
         jid = c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264", "preset": "veryfast"}).json()["added"][0]
         poll(lambda: c.get("/api/jobs").json()[0], lambda j: j["state"] == "running" and j["progress"] > 0)
         assert c.delete(f"/api/jobs/{jid}").json() == {"ok": True}
-        poll(lambda: main.queue._procs, lambda p: not p)  # worker has finished cleaning up
+        poll(lambda: main.queue.procs, lambda p: not p)  # worker has finished cleaning up
         assert c.get("/api/jobs").json()[0]["state"] == "cancelled"
     assert os.listdir(s01) == ["ep1.mkv"]  # no partial, no output
     assert (s01 / "ep1.mkv").read_bytes() == before

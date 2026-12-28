@@ -14,8 +14,8 @@ from pydantic import BaseModel, Field
 
 from . import servers
 from .library import SETTINGS_FILE, config, load_json, save_json
-from .queue import _jobs_cv, in_window
-from .worker import _notify_request
+from .queue import in_window, jobs_cv
+from .worker import notify_request
 
 router = APIRouter()
 
@@ -56,7 +56,7 @@ def load():
 
 def _change(new: dict):
     """Save, then apply, so a full disk leaves everything as it was."""
-    with _jobs_cv:
+    with jobs_cv:
         after = {**_saved, **new}
         try:
             save_json(SETTINGS_FILE, after, private=True)
@@ -64,7 +64,7 @@ def _change(new: dict):
             raise HTTPException(500, f"couldn't save: {e.strerror}") from e
         _saved.update(new)
         _apply()
-        _jobs_cv.notify_all()  # the encode hours may have opened
+        jobs_cv.notify_all()  # the encode hours may have opened
 
 
 @router.get("/api/config")
@@ -101,9 +101,9 @@ def test_notification():
     if not config["notify_url"]:
         raise HTTPException(400, "no address is saved")
     try:
-        urllib.request.urlopen(_notify_request(config["notify_url"], "Test", "Notifications from Codec Converter work."), timeout=10).close()
+        urllib.request.urlopen(notify_request(config["notify_url"], "Test", "Notifications from Codec Converter work."), timeout=10).close()
     except Exception as e:
-        raise HTTPException(502, servers._why(e)) from e
+        raise HTTPException(502, servers.why_failed(e)) from e
     return {"ok": True}
 
 

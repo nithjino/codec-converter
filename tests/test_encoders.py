@@ -17,12 +17,12 @@ def test_run_names_crashes_and_cant_start():
 
 
 def test_gpu_decode_args(monkeypatch):
-    assert "-hwaccel_output_format" in ff.encoders._hw_input_args("hevc_vaapi")  # on by default; frames stay on the GPU
-    assert ff.encoders._hw_input_args("hevc_nvenc") == ff.encoders._hw_input_args("hevc_qsv") == ff.encoders._hw_input_args("libx265") == ["-hwaccel", "auto"]
-    assert "-hwaccel" not in ff.encoders._hw_input_args("hevc_vaapi", decode=False)  # encoder detection: lavfi input
+    assert "-hwaccel_output_format" in ff.encoders.hw_input_args("hevc_vaapi")  # on by default; frames stay on the GPU
+    assert ff.encoders.hw_input_args("hevc_nvenc") == ff.encoders.hw_input_args("hevc_qsv") == ff.encoders.hw_input_args("libx265") == ["-hwaccel", "auto"]
+    assert "-hwaccel" not in ff.encoders.hw_input_args("hevc_vaapi", decode=False)  # encoder detection: lavfi input
     monkeypatch.setattr(ff.options, "GPU_DECODE", False)
-    assert ff.encoders._hw_input_args("hevc_vaapi") == ["-init_hw_device", f"vaapi=va:{ff.encoders.VAAPI_DEVICE}", "-filter_hw_device", "va"]
-    assert ff.encoders._hw_input_args("hevc_nvenc") == ff.encoders._hw_input_args("libx265") == []
+    assert ff.encoders.hw_input_args("hevc_vaapi") == ["-init_hw_device", f"vaapi=va:{ff.encoders.VAAPI_DEVICE}", "-filter_hw_device", "va"]
+    assert ff.encoders.hw_input_args("hevc_nvenc") == ff.encoders.hw_input_args("libx265") == []
 
 
 def test_vaapi_if_present(clip, tmp_path):

@@ -7,10 +7,10 @@ from pathlib import Path
 
 from .commands import STEREO_KBPS, length, prepare
 from .encoders import ENCODERS, SAMPLE_SECONDS, SOURCE_IN, run
-from .hdr import _tonemap, _tonemapper, tonemapper_for, tonemaps
-from .probing import _seek, _ss, kept_streams, stereo_source
+from .hdr import tonemap_filter, tonemapper_args, tonemapper_for, tonemaps
+from .probing import find_seek, kept_streams, ss_args, stereo_source
 from .sizes import crop_of, out_size
-from .stills import _encode_clip, _intact, _lock_for, settings_key
+from .stills import clip_intact, encode_clip, lock_for, settings_key
 
 
 def check_target(t):
@@ -43,7 +43,7 @@ _NO_GRAIN = ["-c:v", "libdav1d", "-export_side_data", "film_grain"]  # the grain
 def _grain_vmaf(ref, info, clip, out_size, tonemap):
     """VMAF of an encoded clip against ref, a near-lossless encode of the same frames, both without their grain."""
     w, h = out_size
-    norm = f"{_tonemap(info) + ',' if info['hdr'] and not tonemap else ''}settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
+    norm = f"{tonemap_filter(info) + ',' if info['hdr'] and not tonemap else ''}settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *_NO_GRAIN, "-i", str(clip), *_NO_GRAIN, "-i", str(ref),
              "-lavfi", (f"[0:v]scale={w}:{h}:flags=bicubic,{norm}[d];[1:v]{norm}[r];"
                        f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
@@ -73,14 +73,14 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     w, h = crop[:2] if crop else (info["width"], info["height"])
     same = "settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
     tool = tonemapper_for(info) if tonemap and info["hdr"] else None
-    dev, ref_tm = _tonemapper(tool["name"], info) if tool else ([], None)
-    norm = same if ref_tm else f"{_tonemap(info) + ',' if info['hdr'] else ''}{same}"
+    dev, ref_tm = tonemapper_args(tool["name"], info) if tool else ([], None)
+    norm = same if ref_tm else f"{tonemap_filter(info) + ',' if info['hdr'] else ''}{same}"
     ref = ",".join([*prepare(info, crop, ref_tm), norm])  # as the encode was, so only the compression differs
-    pre, off = _seek(src, info, start)
+    pre, off = find_seek(src, info, start)
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
              # no sound: a filter's clock starts at an MPEG file's first stream, often the sound, but the clip's encode
              # counted from the picture, so the two were compared some frames apart
-             "-an", "-sn", "-dn", *SOURCE_IN, *_ss(pre), "-t", str(off + secs + 1), "-i", str(src),
+             "-an", "-sn", "-dn", *SOURCE_IN, *ss_args(pre), "-t", str(off + secs + 1), "-i", str(src),
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
                         f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{ref}[r];"
                         f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
@@ -100,8 +100,8 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
     one = min(SAMPLE_SECONDS, dur)
     clips = [(at + min(max(0.0, dur * (i + 0.5) / n - one / 2), dur - one), one) for i in range(n)]
     size = out_size(settings, info)
-    with _lock_for(out):
-        if _intact(out):
+    with lock_for(out):
+        if clip_intact(out):
             return json.loads(out.read_text())
         d.mkdir(parents=True, exist_ok=True)
         scores, sizes = [], []
@@ -118,15 +118,15 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
             mkv, ref = d / f"vmaf_{start:.3f}.mkv", d / f"vmaf_ref_{start:.3f}.mkv"
             # kept per clip: a cancelled run carries on from it, so two pages cancelling each other both get done
             clip = d / f"vmaf{SCORES}_{start:.3f}.json"
-            if not _intact(clip):
+            if not clip_intact(clip):
                 try:
-                    _encode_clip(src, info, start, secs, settings, mkv, "VMAF encode")
+                    encode_clip(src, info, start, secs, settings, mkv, "VMAF encode")
                     nbytes = mkv.stat().st_size
                     if settings.get("grain"):
                         # at full size, so a smaller picture still costs points
                         whole = {**settings, **_GRAIN_REF, "max_height": None}
                         # shortcut: made again for every quality tried; keep it per search if measuring gets too slow
-                        _encode_clip(src, info, start, secs, whole, ref, "film grain reference")
+                        encode_clip(src, info, start, secs, whole, ref, "film grain reference")
                         vm = _grain_vmaf(ref, info, mkv, out_size(whole, info), tonemaps(settings, info))
                     else:
                         vm = vmaf(src, info, start, secs, mkv, size, crop_of(settings), tonemaps(settings, info))
@@ -151,7 +151,7 @@ def measure_audio(src, info, cache: Path):
     if info["audio_bytes"] is not None or all(a["bitrate"] is not None for a in info["audio"]):
         return
     out = cache / "audio_bytes"
-    if not _intact(out, int):
+    if not clip_intact(out, int):
         r = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(src), "-map", "0:a", "-c", "copy", "-f", "null", "-"],
                 timeout=1800)
         m = re.search(r"audio:\s*(\d+)\s*(?:KiB|kB)", r.stderr)
@@ -196,7 +196,7 @@ def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: Tr
     # the default keeps the cache names from before rules
     rule_tag = "" if rule == "both" else f"_{rule}{gap:g}" if rule == "average" and gap is not None else f"_{rule}"
     out = cache / f"tune{SCORES}_{settings_key({**base, 'quality': None}, info)}_{target:g}{rule_tag}.json"
-    if _intact(out):
+    if clip_intact(out):
         return json.loads(out.read_text())
     qs = list(range(e["qmin"], e["qmax"] + 1, max(1, (e["qmax"] - e["qmin"]) // 50)))  # best quality first
     if e["better"] == "higher":

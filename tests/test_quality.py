@@ -14,7 +14,7 @@ def _fake_scores(monkeypatch, score):
     done = []
     monkeypatch.setattr(ff.stills, "_clip_cmd", lambda _src, _info, start, _secs, settings, _out: [settings["quality"], start])
     monkeypatch.setattr(ff.stills, "_atomic_ffmpeg", lambda out, args, _what: (done.append(args), out.write_bytes(b"x")))
-    monkeypatch.setattr(ff.stills, "_check_video_goes_on", lambda *_a: None)  # it would run ffprobe on "src" each time
+    monkeypatch.setattr(ff.stills, "check_video_goes_on", lambda *_a: None)  # it would run ffprobe on "src" each time
     monkeypatch.setattr(ff.quality, "vmaf", lambda *_a: score(done[-1][0], int(done[-1][1] // 20)))
     return done
 
@@ -162,7 +162,7 @@ def test_film_grain_is_scored_without_its_grain(tmp_path, monkeypatch):
     base = {"encoder": "libsvtav1", "quality": 34, "preset": "10", "max_height": None, "grain": 40}
     r = ff.score(src, info, base, tmp_path / "c")
     clip = tmp_path / "clip.mkv"
-    ff.stills._encode_clip(src, info, 0.0, 2.0, base, clip, "clip")
+    ff.stills.encode_clip(src, info, 0.0, 2.0, base, clip, "clip")
     plain = ff.quality.vmaf(src, info, 0.0, 2.0, clip, (640, 360))
     assert r["vmaf"] > plain + 1, (r, plain)  # the grain itself costs it nothing
     small = ff.score(src, info, {**base, "max_height": 240}, tmp_path / "c")
@@ -177,7 +177,7 @@ def test_vmaf_pairs_frames_when_sound_starts_first(tmp_path):
            "-i", "sine", "-t", 8, "-map", 0, "-map", 1, "-c:v", "mpeg2video", "-q:v", 3, "-g", 300, "-c:a", "mp2", src)
     info = ff.probe(src)
     start = 2.013  # between two frames
-    assert ff._seek(src, info, start)[1]  # the case that went wrong
+    assert ff.find_seek(src, info, start)[1]  # the case that went wrong
     ff.stills._atomic_ffmpeg(clip, ff.stills._clip_cmd(src, info, start, 4.0, {"encoder": "libx264", "quality": 0}, clip), "encode")
     assert ff.quality.vmaf(src, info, start, 4.0, clip, (320, 240)) > 97  # paired one frame off scored ~30
 

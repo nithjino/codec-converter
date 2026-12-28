@@ -131,7 +131,7 @@ def test_streams_pause_the_queue(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(worker.servers, "watching", lambda: on[0])
     def job(i, **more):
-        queue._procs[i] = SimpleNamespace(send_signal=lambda s: sent.append((i, s)))
+        queue.procs[i] = SimpleNamespace(send_signal=lambda s: sent.append((i, s)))
         return {"id": i, "src": f"{i}.mkv", "dst": f"{i}-encoded.mkv", "state": "running", "paused": False, "phase": "encoding", "progress": 0.5,
                 "size_in": 1, "eta": None, **more}
     jobs = {1: job(1), 2: job(2, paused=True), 3: job(3, quick=True), 4: job(4, phase="verifying"), 5: job(5)}

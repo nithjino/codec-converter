@@ -14,7 +14,7 @@ from starlette.requests import ClientDisconnect
 from . import ffmpeg as ff
 from . import queue
 from .library import (
-    _PLAY_ORDER,
+    PLAY_ORDER,
     QUICK,
     QUICK_DIR,
     QUICK_HOURS,
@@ -28,11 +28,11 @@ from .queue import (
     WAITING,
     EncodeOptions,
     JobRequest,
-    _job_settings,
-    _jobs_cv,
-    _new_job,
-    _save_jobs,
+    job_settings,
     jobs,
+    jobs_cv,
+    new_job,
+    save_jobs,
 )
 
 router = APIRouter()
@@ -104,25 +104,25 @@ def quick_convert(req: QuickRequest):
     if wanted["encoder"] == "copy" and (req.start or req.end or req.model_dump(include=RE_ENCODES, exclude_defaults=True)):
         if req.goal == "mp4" or req.encoder:
             raise ValueError("trimming or changing the picture needs the video converted: choose Plays anywhere")
-        wanted["encoder"] = next((n for n in _PLAY_ORDER if n in available), None)
+        wanted["encoder"] = next((n for n in PLAY_ORDER if n in available), None)
         if not wanted["encoder"]:
             raise ValueError("no H.264 encoder works on this machine")
     job_req = JobRequest(paths=[req.path], **wanted)
-    settings = _job_settings(job_req)
+    settings = job_settings(job_req)
     part = ff.trimmed(info, settings.get("trim"))  # says what's wrong now, not when the job runs
     if settings.get("fit_bytes"):
         ff.fit(settings, part)
     settings["no_location"] = True  # these files are for sending: don't tell where a phone clip was filmed
     # its own name each time, so the same upload can be converted for two goals
-    job = _new_job(src, src.with_name(f"{src.stem}-{secrets.token_hex(3)}.{job_req.container}"),
+    job = new_job(src, src.with_name(f"{src.stem}-{secrets.token_hex(3)}.{job_req.container}"),
                    {**settings, "anime": bool(req.anime)}, job_req)
     job.update(quick=True, allow_bigger=job["allow_bigger"] or (req.goal != "small" and not given.get("delete_bigger")))
-    with _jobs_cv:
-        job["id"] = next(queue._ids)
+    with jobs_cv:
+        job["id"] = next(queue.job_ids)
         at = next((i for i, j in enumerate(jobs) if j["state"] == "queued" and not j.get("quick")), len(jobs))
         jobs.insert(at, job)
-        _jobs_cv.notify_all()
-    _save_jobs()
+        jobs_cv.notify_all()
+    save_jobs()
     return {"path": req.path, "job": job["id"]}
 
 
@@ -133,10 +133,10 @@ def purge_quick(now: float | None = None):
         return
     for d in list(QUICK_DIR.iterdir()):
         mine = f"{QUICK}{d.name}/"
-        with _jobs_cv:
+        with jobs_cv:
             if now - d.stat().st_mtime < QUICK_HOURS * 3600 or any(
                     j["state"] in WAITING and j["src"].startswith(mine) for j in jobs):
                 continue
             jobs[:] = [j for j in jobs if not j["src"].startswith(mine)]
         shutil.rmtree(d, ignore_errors=True)
-        _save_jobs()
+        save_jobs()

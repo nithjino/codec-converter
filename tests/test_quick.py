@@ -103,7 +103,7 @@ def test_bulk_actions_leave_quick_converts_alone(tmp_path, monkeypatch):
     main = empty_app(tmp_path, monkeypatch)
     with signed_in(main) as c:
         main.queue.queue_state.update(paused=True)
-        with main.queue._jobs_cv:  # held quick converts, so no worker starts them
+        with main.queue.jobs_cv:  # held quick converts, so no worker starts them
             main.queue.jobs[:] = [{"id": i, "state": s, "quick": q, "src": f"{'@quick/a' if q else 'Show'}/{i}.mkv", "dst": str(i),
                              "size_in": 1, "progress": 0} for i, (s, q) in enumerate(
                 [("queued", False), ("held", True), ("failed", True), ("done", True), ("done", False), ("skipped", False)])]

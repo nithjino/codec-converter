@@ -69,7 +69,7 @@ class ToolBroken(Exception):
     """ffmpeg or ffprobe can't start at all. Not a RuntimeError/ValueError, so per-file handling lets it through."""
 
 
-def _stderr(args, rc, stderr):
+def error_text(args, rc, stderr):
     """stderr, with a crash named: a crashed ffmpeg often prints nothing at all. Raises ToolBroken if it never ran."""
     if rc != 0 and any(m in stderr for m in _CANT_START):
         raise ToolBroken(f"{args[0]} can't start: {stderr.strip()[-300:]}")
@@ -84,7 +84,7 @@ def _stderr(args, rc, stderr):
 def run(args, timeout=None):
     # tags can be in any encoding (Shift-JIS handler names): ffmpeg prints their raw bytes
     r = subprocess.run(args, check=False, capture_output=True, text=True, errors="replace", timeout=timeout)  # callers check
-    r.stderr = _stderr(args, r.returncode, r.stderr)
+    r.stderr = error_text(args, r.returncode, r.stderr)
     return r
 
 
@@ -93,7 +93,7 @@ def run(args, timeout=None):
 SOURCE_IN = ["-apply_cropping", "codec"]
 
 
-def _hw_input_args(enc, decode=True):
+def hw_input_args(enc, decode=True):
     """The encoder's GPU device and, when GPU_DECODE is on, GPU decoding. A source the GPU can't decode (10-bit H.264,
     MPEG-4, VC-1 on AMD) ffmpeg decodes on the CPU by itself, and video_args' filters take either kind of frame."""
     decode = decode and options.GPU_DECODE
@@ -120,7 +120,7 @@ def detect_encoders():
             continue
         vf = ["-vf", "format=nv12,hwupload"] if ENCODERS[name]["kind"] == "vaapi" else ["-pix_fmt", "yuv420p"]
         try:
-            r = run(["ffmpeg", "-hide_banner", "-v", "error", *_hw_input_args(name, decode=False),
+            r = run(["ffmpeg", "-hide_banner", "-v", "error", *hw_input_args(name, decode=False),
                      "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-frames:v", "5",
                      *vf, "-c:v", name, "-f", "null", "-"], timeout=30)
             if r.returncode == 0:

@@ -21,7 +21,7 @@ def test_api_scan(clip, tmp_path, monkeypatch):
     shutil.copy(clip[1], root / "Show" / "done.mkv")
     shutil.copy(clip[1], root / "Show" / "done-encoded.mkv")  # already encoded: left out
     main = fresh_main()
-    monkeypatch.setattr(main.worker, "_worker", lambda: None)
+    monkeypatch.setattr(main.worker, "job_loop", lambda: None)
     with signed_in(main) as c:
         assert c.post("/api/scans", json={"path": "Show/S01/ep1.mkv"}).status_code == 400
         assert c.post("/api/scans", json={"path": "OtherDrive"}).status_code == 403
@@ -88,7 +88,7 @@ def test_scan_of_links_to_videos_elsewhere(clip, tmp_path, monkeypatch):
 def test_scans_survive_restart(clip, tmp_path, monkeypatch):
     media_folder(clip, tmp_path, monkeypatch)
     main = fresh_main()
-    monkeypatch.setattr(main.worker, "_worker", lambda: None)
+    monkeypatch.setattr(main.worker, "job_loop", lambda: None)
     with signed_in(main) as c:
         sid = c.post("/api/scans", json={"path": "Show"}).json()["id"]
         before = poll(lambda: c.get(f"/api/scans/{sid}").json(), lambda s: s["state"] == "done")["result"]
@@ -97,7 +97,7 @@ def test_scans_survive_restart(clip, tmp_path, monkeypatch):
     saved["scans"][0]["state"] = "running"
     main.library.SCANS_FILE.write_text(json.dumps(saved))
     main = fresh_main()
-    monkeypatch.setattr(main.worker, "_worker", lambda: None)
+    monkeypatch.setattr(main.worker, "job_loop", lambda: None)
     def probe(p):
         raise AssertionError(f"probed {p} again")  # fails the scan, with this as its error
     monkeypatch.setattr(ff, "quick_info", probe)
@@ -113,7 +113,7 @@ def test_health_scan(clip, tmp_path, monkeypatch):
     (s01 / "bad.mkv").write_bytes(b"not a video")
     shutil.copy(clip[1], s01 / "ep1-encoded.mkv")  # ours are checked too
     main = fresh_main()
-    monkeypatch.setattr(main.worker, "_worker", lambda: None)
+    monkeypatch.setattr(main.worker, "job_loop", lambda: None)
     asked = []
     monkeypatch.setattr(ff, "health", lambda f, full, go: asked.append(f.name) or ("broken" if f.name == "bad.mkv" else ""))
     with signed_in(main) as c:
@@ -137,7 +137,7 @@ def test_health_scan(clip, tmp_path, monkeypatch):
     main.library.SCANS_FILE.write_text(json.dumps(saved))
     asked.clear()
     main = fresh_main()
-    monkeypatch.setattr(main.worker, "_worker", lambda: None)
+    monkeypatch.setattr(main.worker, "job_loop", lambda: None)
     with signed_in(main) as c:
         s = poll(lambda: c.get(f"/api/scans/{again}").json(), lambda s: s["state"] == "done")
         assert asked == ["ep1-encoded.mkv"] and len(s["result"]["files"]) == 1

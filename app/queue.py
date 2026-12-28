@@ -30,35 +30,35 @@ from .library import (
     TRASH_FILE,
     Container,
     Rule,
-    _gap,
-    _measurable,
-    _probe_cache,
-    _target,
-    _videos_under,
     available,
+    check_measurable,
+    clip_gap,
     config,
     detector,
     encoded_path,
     load_json,
     media,
+    probe_cache,
     rel,
     safe_path,
     save_json,
     settings_from,
+    videos_under,
+    vmaf_target,
 )
-from .preview import _est_key, _estimates
+from .preview import estimate_key, estimates
 
 router = APIRouter()
 
 jobs: list[dict] = []
-_ids = itertools.count(1)  # replaced at startup, so other files use queue._ids
-_jobs_cv = threading.Condition()
-_procs: dict[int, subprocess.Popen] = {}
+job_ids = itertools.count(1)  # replaced at startup, so other files use queue.job_ids
+jobs_cv = threading.Condition()
+procs: dict[int, subprocess.Popen] = {}
 
 
-def _save_jobs() -> bool:
+def save_jobs() -> bool:
     """Whether everything was saved."""
-    with _jobs_cv:  # held for the write too: two threads must not share the tmp file
+    with jobs_cv:  # held for the write too: two threads must not share the tmp file
         try:
             for path, data in ((JOBS_FILE, jobs), (TOTALS_FILE, totals), (QUEUE_FILE, queue_state), (TRASH_FILE, trash),
                                (HISTORY_FILE, history)):
@@ -110,7 +110,7 @@ def _load_history():
         _record("earlier", "", 0, totals["before"] - known[0], max(0, totals["after"] - known[1]))
 
 
-def _count(job):
+def count_saved(job):
     if job.get("quick"):  # a file someone converted to send, not library space saved
         return
     totals["before"] += job["size_in"]
@@ -131,7 +131,7 @@ def _load_totals():
     else:
         for j in jobs:
             if j["state"] == "done" and j["size_out"] is not None:
-                _count(j)
+                count_saved(j)
 
 
 def _load_trash():
@@ -154,15 +154,15 @@ def get_totals():
 
 @router.get("/api/history")
 def get_history():
-    with _jobs_cv:  # the worker adds to it
+    with jobs_cv:  # the worker adds to it
         return json.loads(json.dumps(history))
 
 
 @router.delete("/api/totals")
 def reset_totals():
-    with _jobs_cv:
+    with jobs_cv:
         totals.update(before=0, after=0)
-    _save_jobs()
+    save_jobs()
     return totals
 
 
@@ -176,7 +176,7 @@ JOB_FILTERS = {"all": lambda j: True, "running": lambda j: j["state"] == "runnin
 @router.get("/api/queue")
 def get_queue():
     left, n = _time_left()
-    with _jobs_cv:  # counts for the queue badge and Show menu, so the page never needs every job
+    with jobs_cv:  # counts for the queue badge and Show menu, so the page never needs every job
         counts = {name: sum(map(keep, jobs)) for name, keep in JOB_FILTERS.items()}
         running = next((j["progress"] for j in jobs if j["state"] == "running"), None)
     return {**queue_state, "hours": config["encode_hours"], "in_window": in_window(time.localtime().tm_hour, config["encode_hours"]),
@@ -187,7 +187,7 @@ def _time_left():
     """(seconds, jobs) until the queue is done, or (None, 0) while nothing is encoding. Held jobs don't count.
     shortcut: assumes the queue keeps encoding at the running jobs' combined bytes/s and skips Auto's ~1 min
     measuring; per-file durations would need a probe each."""
-    with _jobs_cv:
+    with jobs_cv:
         library = [j for j in jobs if not j.get("quick")]  # a quick convert's speed says nothing about the queue's
         runs = [j for j in library if j["state"] == "running" and j.get("eta") is not None]
         running = sum(j["state"] == "running" for j in library)
@@ -212,7 +212,7 @@ class QueueState(BaseModel):
 def set_queue(req: QueueState):
     """Pause or resume starting jobs, set how many run at once, whether they decode on the GPU and whether they
     deinterlace; a running job always finishes as it started."""
-    with _jobs_cv:
+    with jobs_cv:
         if req.paused is not None:
             queue_state.update(paused=req.paused, reason=None)
         if req.parallel is not None:
@@ -225,13 +225,13 @@ def set_queue(req: QueueState):
             queue_state["stream_pause"] = req.stream_pause
         if req.audio_retry is not None:
             queue_state["audio_retry"] = None if req.audio_retry == "off" else req.audio_retry
-        _jobs_cv.notify_all()
-    _save_jobs()
+        jobs_cv.notify_all()
+    save_jobs()
     return get_queue()
 
 
 def _load_jobs():
-    global _ids
+    global job_ids
     if (loaded := load_json(JOBS_FILE, "the queue starts empty")) is None:
         return
     for j in loaded:
@@ -248,9 +248,9 @@ def _load_jobs():
                                    and ff.file_key(media(j["src"])) == j.get("src_key"))
             except OSError as e:  # e.g. its drive isn't mounted: never stop the app starting
                 print(f"couldn't tidy up job {j['id']}: {e}", flush=True)
-    with _jobs_cv:
+    with jobs_cv:
         jobs[:] = loaded
-        _ids = itertools.count(max((j["id"] for j in jobs), default=0) + 1)
+        job_ids = itertools.count(max((j["id"] for j in jobs), default=0) + 1)
 
 
 class EncodeOptions(BaseModel):
@@ -295,7 +295,7 @@ class JobRequest(EncodeOptions):
 WAITING = ("queued", "running", "held")  # jobs not finished: a file in one of these isn't queued again
 
 
-def _job_settings(req: JobRequest) -> dict:
+def job_settings(req: JobRequest) -> dict:
     """The encode settings a request asks for, checked."""
     settings = settings_from(req.encoder, req.quality, req.preset, req.audio, req.kbps, req.max_height,
                              langs=req.langs, crop=req.crop, tonemap=req.tonemap, container=req.container,
@@ -309,9 +309,9 @@ def _job_settings(req: JobRequest) -> dict:
         e = ff.ENCODERS["libx264"]  # two passes hit a size; the GPU encoders can only aim near it
         settings |= {"encoder": "libx264", "quality": e["qdef"], "preset": e["pdef"], "fit_bytes": int(req.fit_mb * 1e6)}
     elif req.auto_target is not None:
-        _measurable(req.encoder)
-        settings |= {"quality": None, "auto_target": _target(req.auto_target),  # quality is set per file
-                     "auto_rule": req.vmaf_rule, "auto_gap": _gap(req.vmaf_rule, req.vmaf_gap)}
+        check_measurable(req.encoder)
+        settings |= {"quality": None, "auto_target": vmaf_target(req.auto_target),  # quality is set per file
+                     "auto_rule": req.vmaf_rule, "auto_gap": clip_gap(req.vmaf_rule, req.vmaf_gap)}
     if req.start or req.end:
         settings["trim"] = [req.start, req.end]
     if req.deinterlace:
@@ -319,8 +319,8 @@ def _job_settings(req: JobRequest) -> dict:
     return settings
 
 
-def _new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
-    est = _estimates.get(_est_key(src, settings)) if not settings.get("trim") else None
+def new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
+    est = estimates.get(estimate_key(src, settings)) if not settings.get("trim") else None
     job = {"id": None, "src": rel(src), "dst": rel(dst),  # id: given when it joins the queue
            "settings": settings, "state": "queued", "progress": 0.0, "error": None,
            "size_in": src.stat().st_size, "size_out": None, "estimate": None, "est_range": None,
@@ -337,20 +337,20 @@ def _new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
            "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
            "paused": False, "speed": None, "eta": None}
     if est:
-        info, samples = _probe_cache[ff.file_key(src)], list(est["samples"].values())
+        info, samples = probe_cache[ff.file_key(src)], list(est["samples"].values())
         if len(samples) >= len(ff.sample_times(info)):  # still sampling: a few spots could skip the file, so the job takes its own
-            _set_estimate(job, ff.estimate(samples, info, settings["audio"]))
+            set_estimate(job, ff.estimate(samples, info, settings["audio"]))
     return job
 
 
-def _set_estimate(job, est):
+def set_estimate(job, est):
     job["estimate"] = est["total"]
     job["est_range"] = None if est["low"] is None else [round(est["low"]), round(est["high"])]
 
 
 @router.post("/api/jobs")
 def add_jobs(req: JobRequest):
-    settings = _job_settings(req)
+    settings = job_settings(req)
     out = safe_path(req.output) if req.output else None
     if out and not out.is_dir():
         raise HTTPException(400, "output folder is not a directory")
@@ -365,8 +365,8 @@ def add_jobs(req: JobRequest):
     ext = f".{req.container}"
     added, already_encoded, bad_names = [], 0, []
     # walked before taking the lock: a big library takes a while, and Pause, Cancel and the workers wait on it
-    walked = {p: _videos_under(safe_path(p), bad_names) for p in req.paths}
-    with _jobs_cv:
+    walked = {p: videos_under(safe_path(p), bad_names) for p in req.paths}
+    with jobs_cv:
         active = {j["src"] for j in jobs if j["state"] in WAITING}
     new = []  # built without the lock too: each file is looked up on its drive
     for p in req.paths:
@@ -381,18 +381,18 @@ def add_jobs(req: JobRequest):
                 continue
             # None: the worker asks the local model, which needs the file probed first
             anime = ff.looks_like_anime(src) or (None if detector.ready() else False)
-            job = _new_job(f, dst, {**settings, "anime": anime if req.anime is None else req.anime}, req)
+            job = new_job(f, dst, {**settings, "anime": anime if req.anime is None else req.anime}, req)
             active.add(src)
             new.append(job)
-    with _jobs_cv:
+    with jobs_cv:
         active = {j["src"] for j in jobs if j["state"] in WAITING}  # again: another request may have queued some meanwhile
         for job in new:
             if job["src"] not in active:
-                job["id"] = next(_ids)
+                job["id"] = next(job_ids)
                 jobs.append(job)
                 added.append(job["id"])
-        _jobs_cv.notify_all()
-    _save_jobs()
+        jobs_cv.notify_all()
+    save_jobs()
     return {"added": added, "already_encoded": already_encoded, "bad_names": [rel(Path(n)) for n in bad_names]}
 
 
@@ -404,7 +404,7 @@ def list_jobs(show: str = "all", q: str = "", limit: int | None = None):
     if keep is None:
         raise HTTPException(400, f"show must be one of {', '.join(JOB_FILTERS)}")
     q = q.casefold()
-    with _jobs_cv:  # json.dumps directly: FastAPI's own encoder takes ~1 s on 11k jobs
+    with jobs_cv:  # json.dumps directly: FastAPI's own encoder takes ~1 s on 11k jobs
         shown = [j for j in jobs if keep(j) and (not q or q in j["src"].casefold())]
         return Response(json.dumps(shown[:limit]), media_type="application/json", headers={"X-Total": str(len(shown))})
 
@@ -442,12 +442,12 @@ def clear_jobs(which: str):
             "skipped": lambda s: s == "skipped"}.get(which)
     if drop is None:
         raise HTTPException(400, "which must be completed, done, failed, skipped or all")
-    with _jobs_cv:
+    with jobs_cv:
         in_trash = {(t["job_id"], t["src"]) for t in trash}
         jobs[:] = [j for j in jobs if j.get("quick") or not drop(j["state"]) or (j["id"], j["src"]) in in_trash]
         if which not in ("failed", "skipped"):
             totals.update(before=0, after=0)
-    _save_jobs()
+    save_jobs()
     return {"ok": True}
 
 
@@ -462,7 +462,7 @@ def _requeue(job):
 def retry_failed():
     """Queue every failed job again, except quick converts and ones whose file is gone or already waiting in the queue."""
     missing = 0
-    with _jobs_cv:
+    with jobs_cv:
         active = {j["src"] for j in jobs if j["state"] in WAITING}
         again = []
         for job in [j for j in jobs if j["state"] == "failed" and not j.get("quick")]:
@@ -476,14 +476,14 @@ def retry_failed():
         for job in again:
             _requeue(job)
         retried = len(again)
-        _jobs_cv.notify_all()
-    _save_jobs()
+        jobs_cv.notify_all()
+    save_jobs()
     return {"retried": retried, "missing": missing}
 
 
 @router.post("/api/jobs/{job_id}/retry")
 def retry_job(job_id: int):
-    with _jobs_cv:
+    with jobs_cv:
         job = _job(job_id)
         if job["state"] != "failed":
             raise HTTPException(409, "only a failed job can be retried")
@@ -491,8 +491,8 @@ def retry_job(job_id: int):
             raise HTTPException(409, "this file is already in the queue")
         jobs.remove(job)
         _requeue(job)
-        _jobs_cv.notify_all()
-    _save_jobs()
+        jobs_cv.notify_all()
+    save_jobs()
     return {"ok": True}
 
 
@@ -517,32 +517,32 @@ def hold_jobs(req: HoldMany):
     """Hold every waiting job whose path contains q (every one when q is empty), or release every such held one:
     set a queue aside while a newer folder encodes, then put it back in line where it was. Not quick converts."""
     q = req.q.casefold()
-    with _jobs_cv:
+    with jobs_cv:
         hit = [j for j in jobs if j["state"] == ("queued" if req.on else "held") and q in j["src"].casefold()
                and not j.get("quick")]
         for j in hit:
             j.update(state="held" if req.on else "queued", waits_for_links=False)
-        _jobs_cv.notify_all()
-    _save_jobs()
+        jobs_cv.notify_all()
+    save_jobs()
     return {"changed": len(hit)}
 
 
 @router.post("/api/jobs/{job_id}/hold")
 def hold_job(job_id: int, req: Toggle):
     """Hold a waiting job (the queue skips it and starts the next one) or release it back to its place in line."""
-    with _jobs_cv:
+    with jobs_cv:
         job = _job(job_id)
         if job["state"] != ("queued" if req.on else "held"):
             raise HTTPException(409, "only a waiting job can be held" if req.on else "this job isn't held")
         job.update(state="held" if req.on else "queued", waits_for_links=False)
-        _jobs_cv.notify_all()
-    _save_jobs()
+        jobs_cv.notify_all()
+    save_jobs()
     return {"ok": True}
 
 
 def release_unlinked():
     """Put the jobs that waited for their original's other hardlinks to go back in line, once they are gone."""
-    with _jobs_cv:
+    with jobs_cv:
         held = [j for j in jobs if j["state"] == "held" and j["waits_for_links"]]
     free = set()
     for j in held:  # not under the lock: a sleeping drive takes a while to answer
@@ -553,46 +553,46 @@ def release_unlinked():
             pass
     if not free:
         return
-    with _jobs_cv:
+    with jobs_cv:
         for j in jobs:
             if j["id"] in free and j["state"] == "held" and j["waits_for_links"]:
                 j.update(state="queued", waits_for_links=False, error=None)
-        _jobs_cv.notify_all()
-    _save_jobs()
+        jobs_cv.notify_all()
+    save_jobs()
 
 
 @router.post("/api/jobs/{job_id}/pause")
 def pause_job(job_id: int, req: Toggle):
     """Freeze the running job's ffmpeg in place, or let it carry on from the same frame. Asked for while Auto
     measures or the size is estimated, the encode is frozen as soon as it starts."""
-    with _jobs_cv:
+    with jobs_cv:
         job = _job(job_id)
         if job["state"] != "running" or job.get("phase") in ("verifying", "replacing"):
             raise HTTPException(409, "only a running encode can be paused")
         job["paused"] = req.on
-        if p := _procs.get(job_id):
+        if p := procs.get(job_id):
             p.send_signal(signal.SIGSTOP if req.on else signal.SIGCONT)  # a no-op once ffmpeg has exited
-    _save_jobs()
+    save_jobs()
     return {"ok": True}
 
 
 @router.post("/api/jobs/{job_id}/top")
 def job_to_top(job_id: int):
     """Move a queued job to the front of the waiting ones, so it starts next: after any quick converts."""
-    with _jobs_cv:
+    with jobs_cv:
         job = _job(job_id)
         if job["state"] != "queued":
             raise HTTPException(409, "only a waiting job can be moved")
         jobs.remove(job)
         jobs.insert(next((i for i, j in enumerate(jobs) if j["state"] == "queued"
                           and (job.get("quick") or not j.get("quick"))), len(jobs)), job)
-    _save_jobs()
+    save_jobs()
     return {"ok": True}
 
 
 @router.delete("/api/jobs/{job_id}")
 def cancel_job(job_id: int):
-    with _jobs_cv:
+    with jobs_cv:
         job = _job(job_id)
         if job["state"] in ("queued", "held"):
             job["state"] = "cancelled"
@@ -600,14 +600,14 @@ def cancel_job(job_id: int):
             if job.get("phase") == "replacing":
                 raise HTTPException(409, "too late to cancel: the original is being replaced")
             job["state"] = "cancelled"
-            if p := _procs.get(job_id):
+            if p := procs.get(job_id):
                 p.kill()
-            _jobs_cv.notify_all()  # its check may still run for a while: another worker takes the next job now
+            jobs_cv.notify_all()  # its check may still run for a while: another worker takes the next job now
         elif _trash_entry(job):
             raise HTTPException(409, "its original is in the trash, and only this job can restore it")
         else:  # finished jobs: remove from the list
             jobs.remove(job)
-    _save_jobs()
+    save_jobs()
     return {"ok": True}
 
 
@@ -616,7 +616,7 @@ def restore_original(job_id: int):
     """Put a trashed original back, in its old folder even if that was renamed or removed since. An encode that took its
     name goes back to its -encoded name first, unless it's no longer there. Hardlinks moved to the encode come back too.
     shortcut: symlinks moved to the encode stay on it; restoring them would need their old names and targets recorded."""
-    with _jobs_cv:
+    with jobs_cv:
         job = _job(job_id)
         entry = _trash_entry(job)
         if entry is None:
@@ -643,7 +643,7 @@ def restore_original(job_id: int):
         job.update(original_deleted=False, trashed_until=None)
     servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in entry.get("links", []))])
     _tidy(kept.parent)
-    _save_jobs()
+    save_jobs()
     return {"ok": True}
 
 
@@ -688,7 +688,7 @@ def _tidy(d: Path):
 def purge_trash(now: float | None = None):
     """Delete trashed originals whose time is up. One on a drive that isn't mounted waits for the next run."""
     now = now or time.time()
-    with _jobs_cv:
+    with jobs_cv:
         due = [t for t in trash if t["until"] <= now]
     for t in due:
         p = MEDIA_ROOT / t["path"]
@@ -700,11 +700,11 @@ def purge_trash(now: float | None = None):
             print(f"couldn't purge {t['path']}: {e}", flush=True)
             continue
         _tidy(p.parent)
-        with _jobs_cv:
+        with jobs_cv:
             if t not in trash:  # restored meanwhile
                 continue
             trash.remove(t)
             if job := next((j for j in jobs if j["id"] == t["job_id"] and j["src"] == t["src"]), None):
                 job["trashed_until"] = None
     if due:
-        _save_jobs()
+        save_jobs()

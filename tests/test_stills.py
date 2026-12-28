@@ -50,7 +50,7 @@ def test_detect_and_preview_and_estimate(clip, tmp_path):
     info = ff.probe(path)
     assert info["duration"] == pytest.approx(20, abs=0.2) and len(info["audio"]) == 1
     assert 0 < info["video_bitrate"] <= info["bitrate"] and info["fps"] == 24  # no BPS tags: falls back to overall
-    assert ff._seek(path, info, 10.0) == (10.0, 0.0)
+    assert ff.find_seek(path, info, 10.0) == (10.0, 0.0)
     s = {"encoder": "libx264", "quality": 28, "preset": "veryfast"}
     orig = ff.original_still(path, info, 10.0, tmp_path)
     png, nbytes, secs = ff.sample(path, info, 10.0, s, tmp_path)
@@ -97,11 +97,11 @@ def test_clip_encodes_retry_on_cpu_decode(tmp_path, monkeypatch):
     monkeypatch.setattr(ff.stills, "_clip_cmd", clip_cmd)
     monkeypatch.setattr(ff.stills, "_atomic_ffmpeg", run_it)
     monkeypatch.setattr(ff.options, "GPU_DECODE", True)
-    ff.stills._encode_clip("in.mp4", info, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
+    ff.stills.encode_clip("in.mp4", info, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
     assert tries == [True, False]
     monkeypatch.setattr(ff.options, "GPU_DECODE", False)
     with pytest.raises(RuntimeError):
-        ff.stills._encode_clip("in.mp4", info, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
+        ff.stills.encode_clip("in.mp4", info, 0, 4, {}, tmp_path / "c.mkv", "sample encode")
 
 
 def test_a_video_that_stops_early_is_named(clip, tmp_path):
@@ -111,12 +111,12 @@ def test_a_video_that_stops_early_is_named(clip, tmp_path):
                     "-c:v", "libx264", "-preset", "ultrafast", "-g", "999", "-c:a", "copy", str(short)], check=True)
     s = {"encoder": "libx264", "quality": 30}
     with pytest.raises(RuntimeError, match=r"the video stops at 0:05 but the file runs 0:20"):
-        ff.stills._encode_clip(short, ff.probe(short), 12.0, 4.0, s, tmp_path / "c.mkv", "sample encode")
-    ff.stills._encode_clip(short, ff.probe(short), 5.0, 0.5, s, tmp_path / "c.mkv", "sample encode")  # long after its one keyframe
+        ff.stills.encode_clip(short, ff.probe(short), 12.0, 4.0, s, tmp_path / "c.mkv", "sample encode")
+    ff.stills.encode_clip(short, ff.probe(short), 5.0, 0.5, s, tmp_path / "c.mkv", "sample encode")  # long after its one keyframe
     still = tmp_path / "still.mkv"  # a picture at 0 s and the next at 15 s: it hasn't stopped at 5 s
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vf", "select=eq(n\\,0)+gte(t\\,15)", "-fps_mode", "passthrough",
                     "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy", str(still)], check=True)
-    ff.stills._check_video_goes_on(still, ff.probe(still), 5.0, 4.0)
+    ff.stills.check_video_goes_on(still, ff.probe(still), 5.0, 4.0)
 
 
 def test_motion_clips_keep_hdr_for_a_browser_that_plays_it(tmp_path, monkeypatch):

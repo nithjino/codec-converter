@@ -22,15 +22,15 @@ from pydantic import BaseModel, Field
 from . import ffmpeg as ff
 from .library import (
     WATCHES_FILE,
-    _videos_under,
     config,
     load_json,
     rel,
     safe_path,
     save_json,
+    videos_under,
 )
-from .queue import JobRequest, _jobs_cv, add_jobs
-from .scans import _save_scans, _scan_cache, _scans_cv
+from .queue import JobRequest, add_jobs, jobs_cv
+from .scans import save_scans, scan_cache, scans_cv
 
 router = APIRouter()
 
@@ -42,7 +42,7 @@ _watch_ids = itertools.count(1)
 
 
 def _save_watches():
-    with _jobs_cv:  # held for the write too: two threads must not share the tmp file
+    with jobs_cv:  # held for the write too: two threads must not share the tmp file
         try:
             save_json(WATCHES_FILE, watches)
         except OSError as e:  # disk full etc.: they carry on in memory
@@ -84,11 +84,11 @@ def add_watch(req: WatchRequest):
         raise HTTPException(409, f"{p} is already watched")
     r = add_jobs(req.model_copy(update={"paths": []}))  # only checks the settings: a bad request saves no watch
     seen, bad_names = [], []
-    for f in _videos_under(d, bad_names):
+    for f in videos_under(d, bad_names):
         if req.watch_only:
             with suppress(OSError):  # vanished: nothing to remember
                 seen.append(ff.file_key(f))
-    with _jobs_cv:
+    with jobs_cv:
         w = {"id": next(_watch_ids), "path": p, "request": req.model_dump(exclude={"paths", "watch_only", "rules"}),
              "rules": req.rules.model_dump(), "seen": seen,
              "created": time.time(), "last_check": None, "added": 0, "error": None, "paused": False}
@@ -118,7 +118,7 @@ class WatchState(BaseModel):
 @router.post("/api/watches/{watch_id}")
 def set_watch(watch_id: int, req: WatchState):
     """Stop or start a watch, or change its rules. Started again, it queues what arrived while it was stopped."""
-    with _jobs_cv:
+    with jobs_cv:
         w = _watch(watch_id)
         if req.paused is not None:
             w["paused"] = req.paused
@@ -132,7 +132,7 @@ def set_watch(watch_id: int, req: WatchState):
 
 @router.delete("/api/watches/{watch_id}")
 def delete_watch(watch_id: int):
-    with _jobs_cv:
+    with jobs_cv:
         watches.remove(_watch(watch_id))
     _save_watches()
     return {"ok": True}
@@ -169,7 +169,7 @@ def _check_watches(now, ready: set[str]):
             d = safe_path(w["path"])  # 404 while its drive isn't mounted
             seen, fresh, ours = set(w["seen"]), [], []
             rules = Rules(**w.get("rules", {}))  # watches saved before rules existed have none
-            for f in _videos_under(d):
+            for f in videos_under(d):
                 try:
                     key = ff.file_key(f)
                     st = f.stat()
@@ -178,14 +178,14 @@ def _check_watches(now, ready: set[str]):
                         continue
                     if st.st_size < rules.min_gb * 1024**3 or age < rules.min_days * 86400:
                         continue
-                    if key not in _scan_cache:  # the savings finder's probe cache: one quick ffprobe per file
+                    if key not in scan_cache:  # the savings finder's probe cache: one quick ffprobe per file
                         q = ff.quick_info(f)
-                        with _scans_cv:
-                            _scan_cache[key] = q
+                        with scans_cv:
+                            scan_cache[key] = q
                         probed = True
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     continue  # unreadable for now (e.g. still being written): tried again next pass
-                q = _scan_cache[key]
+                q = scan_cache[key]
                 # a file whose video we only copied can still be encoded, but not copied again and again
                 done = q.get("tagged") or (q.get("remuxed") and w["request"]["encoder"] == "copy")
                 if done:
@@ -203,7 +203,7 @@ def _check_watches(now, ready: set[str]):
     if watches:
         _save_watches()
     if probed:
-        _save_scans()
+        save_scans()
 
 
 def _names_in(data) -> set[str]:
@@ -239,7 +239,7 @@ async def new_files(request: Request):
     return {"watched_folders": sum(not w.get("paused") for w in watches)}
 
 
-def _watch_loop():
+def watch_loop():
     last = time.monotonic()  # a new watch queues its folder itself, so the first pass can wait
     while True:
         time.sleep(60)  # short, so a changed interval counts at once

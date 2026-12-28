@@ -25,7 +25,7 @@ def label(info):
     return ["setparams=" + ":".join(f"{o}={c[k]}" for k, o in names.items() if k in c)] if c else []
 
 
-def _tonemap(info):
+def tonemap_filter(info):
     """HDR -> SDR BT.709 filter chain. Used for the preview stills (so PNGs aren't washed out) and for VMAF,
     whose model is trained on SDR video and misjudges raw PQ/HLG pixels."""
     c = info["color"]
@@ -41,7 +41,7 @@ _STRIP_HDR = "sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA,sidedata=mode
 TONEMAPPERS = {"vaapi": "GPU (VAAPI)", "libplacebo": "GPU (Vulkan)", "cpu": "CPU"}
 
 
-def _tonemapper(name, info, vaapi_device=False):
+def tonemapper_args(name, info, vaapi_device=False):
     """(global args, filter chain) of one tonemapper: CPU frames in, 10-bit BT.709 CPU frames out.
     vaapi_device: the command already has a VAAPI filter device (a VAAPI encode)."""
     named = "".join(f"{x}," for x in label(info))
@@ -52,7 +52,7 @@ def _tonemapper(name, info, vaapi_device=False):
     if name == "libplacebo":  # makes its own Vulkan device; takes and gives CPU frames
         return [], (named + "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
                     ":format=yuv420p10le," + _STRIP_HDR)
-    return [], f"{_tonemap(info)},format=yuv420p10le,{_STRIP_HDR}"
+    return [], f"{tonemap_filter(info)},format=yuv420p10le,{_STRIP_HDR}"
 
 
 def tonemapper_for(info):
@@ -181,7 +181,7 @@ def tonemap_args(settings, info):
         return [], None
     if not (t := tonemapper_for(info)):
         raise ValueError(hdr_blocked(settings, info))
-    return _tonemapper(t["name"], info, ENCODERS[settings["encoder"]]["kind"] == "vaapi")
+    return tonemapper_args(t["name"], info, ENCODERS[settings["encoder"]]["kind"] == "vaapi")
 
 
 _TEST_HDR = {"hdr": True, "color": {"color_transfer": "smpte2084", "color_space": "bt2020nc", "color_primaries": "bt2020"}}
@@ -195,7 +195,7 @@ def detect_tonemapper():
     src = ("testsrc2=size=3840x2160:rate=24,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084"
            f":colorspace=bt2020nc,trim=end_frame=1,loop=loop={frames - 1}:size=1")
     for name, label in TONEMAPPERS.items():
-        dev, chain = _tonemapper(name, _TEST_HDR)
+        dev, chain = tonemapper_args(name, _TEST_HDR)
         start = time.monotonic()
         try:
             r = run(["ffmpeg", "-hide_banner", "-v", "error", *dev, "-f", "lavfi", "-i", src, "-vf", chain,

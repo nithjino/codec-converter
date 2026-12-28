@@ -14,19 +14,26 @@ from fractions import Fraction
 from pathlib import Path
 
 from .commands import (
-    _input_args,
     encode_cmd,
     fit,
     gpu_decodes,
+    input_args,
     length,
     ten_bit,
     video_args,
 )
-from .encoders import SOURCE_IN, _stderr, run
+from .encoders import SOURCE_IN, error_text, run
 from .hdr import keeps_dv, tonemaps
-from .probing import _chapters, is_mp4, output_streams, probe, side_data, stereo_source
+from .probing import (
+    chapter_list,
+    is_mp4,
+    output_streams,
+    probe,
+    side_data,
+    stereo_source,
+)
 from .quality import Cancelled
-from .stills import _check, _check_video_goes_on
+from .stills import check_ran, check_video_goes_on
 
 CHECK_SAMPLES, CHECK_SECONDS = 20, 2  # quick integrity check
 
@@ -69,7 +76,7 @@ def _packets(path, stream):
     """The packets of one stream, in file order ({"pts", "dts", "pos", "flags"}, strings), and its time base."""
     r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
              "stream=time_base:packet=pts,dts,pos,flags", "-of", "json", str(path)], timeout=3600)
-    _check(r, "listing the packets")
+    check_ran(r, "listing the packets")
     data = json.loads(r.stdout)
     num, den = data["streams"][0]["time_base"].split("/")
     return data.get("packets", []), Fraction(int(num), int(den))
@@ -117,7 +124,7 @@ def _fresh_decode(path, key, until, end_pos=None):
         if copy.stdout:  # always set: stdout=PIPE
             copy.stdout.close()
         copy.wait()
-    r.stderr = _stderr(["ffmpeg"], r.returncode, r.stderr)
+    r.stderr = error_text(["ffmpeg"], r.returncode, r.stderr)
     err = _decode_errors(r)  # what the pictures' decoder said; the null muxer's timestamp complaints aren't about them
     frames = max((int(l[6:]) for l in r.stdout.splitlines() if l.startswith("frame=") and l[6:].isdigit()), default=0)
     if r.returncode or err:
@@ -197,7 +204,7 @@ def _quietly(args, keep_going):
             p.wait()
         log.seek(0)
         text = log.read(1_000_000).decode(errors="replace")
-    r = subprocess.CompletedProcess(args, p.returncode, "", _stderr(["ffmpeg"], p.returncode, text))
+    r = subprocess.CompletedProcess(args, p.returncode, "", error_text(["ffmpeg"], p.returncode, text))
     return _decode_errors(r) or (f"ffmpeg exited {p.returncode}" if p.returncode else "")
 
 
@@ -208,7 +215,7 @@ def health(path, every_frame=False, keep_going=lambda: True):
     try:
         info = probe(path)
         if info["duration"] > 60:  # a last frame can last a few seconds, so a short clip says nothing
-            _check_video_goes_on(path, info, info["duration"] * 0.95, 1)
+            check_video_goes_on(path, info, info["duration"] * 0.95, 1)
     except (ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
         return str(e)
     streams = ["-map", "0:V", "-map", "0:a?"]
@@ -245,7 +252,7 @@ def check_output(src, info, dst, settings):
     the planned bit depth, colours and HDR (or SDR when tonemapped), and the source's frames, each shown at its time.
     Returns the output's keyframes for verify."""
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-of", "json", str(dst)], timeout=120)
-    _check(r, "reading the output")
+    check_ran(r, "reading the output")
     data = json.loads(r.stdout)
     streams = [s for s in data.get("streams", []) if not s.get("disposition", {}).get("attached_pic")]
     got = {k: sum(s["codec_type"] == k for s in streams) for k in ("video", "audio", "subtitle", "attachment")}
@@ -253,7 +260,7 @@ def check_output(src, info, dst, settings):
     if got != (want := _plan_streams(settings, info)):
         diff = ", ".join(f"{got[k]} {k} (expected {want[k]})" for k in want if got[k] != want[k])
         raise RuntimeError(f"the output has {diff}")
-    chapters = _chapters(data)
+    chapters = chapter_list(data)
     # ffmpeg moves the timeline, chapters too, to 0; a trim has none
     want = [] if info.get("clip") else [max(0.0, c - info["start"]) for c in info["chapters"]]
     if len(chapters) != len(want) or any(abs(a - b) > 0.001 for a, b in zip(chapters, want)):
@@ -368,7 +375,7 @@ def save_covers(src, info, folder):
     for c in info.get("covers", []):
         out.append(Path(folder) / f"cover{c['index']}")
         # -ss: ffmpeg hands over the picture first but still reads on to the end of the file, 13 GB for a 20 KB cover
-        _check(run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", str(info["duration"]), "-i", str(src),
+        check_ran(run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", str(info["duration"]), "-i", str(src),
                     "-map", f"0:{c['index']}", "-c", "copy", "-frames:v", "1", "-f", "image2", "-update", "1", str(out[-1])], timeout=120),
                "copying the cover art")
     return out
@@ -416,7 +423,7 @@ def _run_encode(args, info, on_progress, set_proc, part=None, stop_over=None):
 
 
 def _failed(rc, msg):
-    return RuntimeError(_stderr(["ffmpeg"], rc, msg).strip()[-800:] or f"ffmpeg exited {rc}")
+    return RuntimeError(error_text(["ffmpeg"], rc, msg).strip()[-800:] or f"ffmpeg exited {rc}")
 
 
 def _finish(part, dst):
@@ -455,7 +462,7 @@ def _encode_to_fit(src, dst, settings, info, on_progress, set_proc, gpu_decode, 
         plan = fit(settings, info, scale)
         two = ["-passlogfile", str(log), "-pass"]
         for on_gpu in _decode_tries(settings, info, gpu_decode):
-            first = ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_input_args(src, plan, info, on_gpu), *video_args(plan, info),
+            first = ["ffmpeg", "-hide_banner", "-nostdin", "-y", *input_args(src, plan, info, on_gpu), *video_args(plan, info),
                      "-fps_mode", "passthrough", *two, "1", "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
             cmd = encode_cmd(src, part, plan, info, on_gpu)
             rc, msg = _run_encode(first, info, lambda f: on_progress(f / 2), set_proc)

@@ -32,7 +32,7 @@ def _seek_lands_late(path, _key, video_index, start, t):
 SEEK_MARGIN = 20.0  # longer than the keyframe spacing of any real encode (x264's default is 10 s)
 
 
-def _seek(src, info, t):
+def find_seek(src, info, t):
     """(seek to, then decode and drop) to start exactly at t. Where a seek lands late, it goes SEEK_MARGIN earlier,
     so the decoder reaches a frame it can start from before t; elsewhere straight to t. Tested at t itself: a file
     can have a few bad spots only."""
@@ -42,7 +42,7 @@ def _seek(src, info, t):
     return pre, t - pre
 
 
-def _ss(pre):
+def ss_args(pre):
     """The input option that seeks to pre. None at 0: in some FLVs even -ss 0 skips to the second keyframe."""
     return ["-ss", str(pre)] if pre else []
 
@@ -184,12 +184,12 @@ def probe(path):
         # cover art: ffmpeg shows it as a one-picture video stream; encode attaches each to the output again
         "covers": [{"index": s["index"], "codec": s.get("codec_name"), "name": s.get("tags", {}).get("filename")}
                    for s in streams if s["codec_type"] == "video" and s.get("disposition", {}).get("attached_pic")],
-        "chapters": _chapters(data),
+        "chapters": chapter_list(data),
         "start": float(data["format"].get("start_time") or 0),  # encodes start at 0, chapters moved with the picture
     }
 
 
-def _chapters(data):
+def chapter_list(data):
     """Chapter start times in seconds, from ffprobe's -show_chapters JSON."""
     return [float(c["start_time"]) for c in data.get("chapters", [])]
 

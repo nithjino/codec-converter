@@ -133,7 +133,7 @@ def encoded_path(src: Path, ext: str = ".mkv", trim=None) -> Path:
     return src.with_name(src.stem + part + ENCODED_SUFFIX + ext)
 
 
-_probe_cache: dict[str, dict] = {}
+probe_cache: dict[str, dict] = {}
 
 
 def load(rel_path: str):
@@ -141,21 +141,21 @@ def load(rel_path: str):
     if not src.is_file():
         raise HTTPException(400, "not a file")
     key = ff.file_key(src)
-    if key not in _probe_cache:
-        _probe_cache[key] = ff.probe(src)
+    if key not in probe_cache:
+        probe_cache[key] = ff.probe(src)
     cache = CACHE_ROOT / key
     if cache.exists():
         os.utime(cache)  # mark as recently used so pruning evicts other files first
     if rel_path.startswith(QUICK):
         os.utime(src.parent)
-    return src, _probe_cache[key], cache
+    return src, probe_cache[key], cache
 
 
 Container = Literal["mkv", "mp4"]
 Rule = Literal["both", "average", "worst"]  # ff.RULES: what must reach the VMAF target
 
 
-def _gap(rule, gap):
+def clip_gap(rule, gap):
     """The clip allowance that applies: only the average rule has one, and there None means no limit."""
     if rule != "average" or gap is None:
         return None
@@ -164,14 +164,14 @@ def _gap(rule, gap):
     return gap
 
 
-def _target(target):
+def vmaf_target(target):
     try:
         return ff.VMAF_TARGET if target is None else ff.check_target(target)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-def _measurable(encoder):
+def check_measurable(encoder):
     if encoder == "copy":
         raise HTTPException(400, "the video isn't re-encoded, so there is no quality to measure")
 
@@ -222,7 +222,7 @@ def with_crop(settings, src, info, cache):
     return {**settings, "crop": ff.detect_crop(src, info, cache) if settings.get("crop") else None}
 
 
-def _not_utf8(name: str) -> bool:
+def not_utf8(name: str) -> bool:
     """A name saved in another encoding, like Latin-1 "M\xe1s.mkv" from an old Windows copy: Python keeps the stray
     byte as a surrogate, which can't be hashed, put in JSON or sent to the page."""
     try:
@@ -232,7 +232,7 @@ def _not_utf8(name: str) -> bool:
     return False
 
 
-def _walk(d: Path):
+def walk(d: Path):
     """Every file and link under d as an os.DirEntry, which knows what it is without asking the drive again. Linked
     folders are given, not entered; hidden and unreadable folders are left out."""
     dirs: list[Path | str] = [d]
@@ -252,16 +252,16 @@ def _walk(d: Path):
 _DVD_PART = re.compile(r"(VIDEO_TS|VTS_\d\d_\d)\.VOB", re.IGNORECASE)
 
 
-def _is_video(name: str) -> bool:
+def is_video(name: str) -> bool:
     """A file to list and encode. Not the numbered parts of a DVD folder: its menus and index only work with all of them."""
     return Path(name).suffix.lower() in ff.VIDEO_EXTS and not _DVD_PART.fullmatch(name)
 
 
-def _videos_under(p: Path, bad: list[str] | None = None, encoded=False):
+def videos_under(p: Path, bad: list[str] | None = None, encoded=False):
     """Videos to encode under p; our own -encoded outputs are never re-encoded, so they're only listed on request. Names that aren't UTF-8 are
     left out, and added to bad for the page to show."""
     files = [p] if p.is_file() else sorted(
-        f for e in _walk(p) if not e.name.startswith(".")
+        f for e in walk(p) if not e.name.startswith(".")
         and (e.is_symlink() or e.name.lower().endswith(tuple(ff.VIDEO_EXTS))) and (f := Path(e.path)).is_file())
     found = []
     for f in files:
@@ -269,8 +269,8 @@ def _videos_under(p: Path, bad: list[str] | None = None, encoded=False):
             f = f.resolve()
             if not _in_library(f):
                 continue
-        if _is_video(f.name) and (encoded or not f.stem.endswith(ENCODED_SUFFIX)):
-            if _not_utf8(str(f)):
+        if is_video(f.name) and (encoded or not f.stem.endswith(ENCODED_SUFFIX)):
+            if not_utf8(str(f)):
                 if bad is not None:
                     bad.append(os.fsencode(f).decode(errors="replace"))
                 continue
@@ -283,7 +283,7 @@ def _videos_under(p: Path, bad: list[str] | None = None, encoded=False):
 # files, and quick convert for files dropped on the page.
 
 Goal = Literal["play", "small", "size", "mp4"]
-_PLAY_ORDER = ["h264_nvenc", "h264_qsv", "h264_videotoolbox", "h264_vaapi", "libx264"]
+PLAY_ORDER = ["h264_nvenc", "h264_qsv", "h264_videotoolbox", "h264_vaapi", "libx264"]
 # HEVC before AV1: these files are for other people's devices, and phones from before 2023 can't play AV1
 _SMALL_ORDER = ["hevc_nvenc", "hevc_qsv", "hevc_vaapi", "hevc_videotoolbox", "libx265", "av1_nvenc", "av1_qsv", "libsvtav1"]
 
@@ -310,7 +310,7 @@ def goal_settings(goal: Goal, info, size_mb: float | None = None) -> dict:
     elif video == "h264" and info["pix_fmt"] in ("yuv420p", "yuvj420p") and side <= 1080 and not info["interlaced"]:
         return {**base, "encoder": "copy"}  # already plays anywhere: only the container and audio may not
     else:
-        if not (name := next((n for n in _PLAY_ORDER if n in available), None)):
+        if not (name := next((n for n in PLAY_ORDER if n in available), None)):
             raise ValueError("no H.264 encoder works on this machine")
         out = {**base, "encoder": name, **({"max_height": 1080} if side > 1080 else {})}
     if info["hdr"]:  # H.264 is 8-bit, which can't show HDR

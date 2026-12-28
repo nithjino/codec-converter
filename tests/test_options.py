@@ -11,7 +11,7 @@ def test_values_that_change_while_running_are_never_copied():
     names = {t.id for p, tree in trees.items() if p.stem == "options" for t in ast.walk(tree)
              if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)}
     names |= {x for tree in trees.values() for n in ast.walk(tree) if isinstance(n, ast.Global) for x in n.names}
-    assert {"GPU_DECODE", "_ids"} <= names
+    assert {"GPU_DECODE", "job_ids"} <= names
     copied = [f"{p.name}: {a.name}" for p, tree in trees.items() for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
               for a in n.names if a.name in names]
     assert not copied

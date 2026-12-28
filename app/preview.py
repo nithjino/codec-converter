@@ -13,18 +13,18 @@ from . import ffmpeg as ff
 from .library import (
     Container,
     Rule,
-    _gap,
-    _is_video,
-    _measurable,
-    _not_utf8,
-    _target,
     available,
+    check_measurable,
+    clip_gap,
     detect_anime,
     goals,
+    is_video,
     load,
+    not_utf8,
     rel,
     safe_path,
     settings_from,
+    vmaf_target,
     with_crop,
 )
 
@@ -38,11 +38,11 @@ def browse(path: str = ""):
         raise HTTPException(400, "not a directory")
     dirs, files = [], []
     for c in sorted(d.iterdir(), key=lambda c: c.name.lower()):
-        if c.name.startswith(".") or _not_utf8(c.name):  # queueing the folder names those
+        if c.name.startswith(".") or not_utf8(c.name):  # queueing the folder names those
             continue
         if c.is_dir():
             dirs.append(c.name)
-        elif _is_video(c.name):
+        elif is_video(c.name):
             with suppress(OSError):  # a link whose target is gone: leave it out
                 files.append({"name": c.name, "size": c.stat().st_size})
     return {"path": rel(d), "dirs": dirs, "files": files}
@@ -57,7 +57,7 @@ def folder_sizes(path: str = ""):
         raise HTTPException(400, "not a directory")
     sizes = {}
     for c in d.iterdir():
-        if c.is_dir() and not c.name.startswith(".") and not _not_utf8(c.name):
+        if c.is_dir() and not c.name.startswith(".") and not not_utf8(c.name):
             total = 0
             for root, _dirs, names in os.walk(c):
                 for n in names:
@@ -128,17 +128,17 @@ def clip_encoded(path: str, t: float, video: Video, hdr: bool = False):
 # Samples for one (file, video settings) are encoded in the background. Only the most recently
 # requested estimate keeps running, so dragging the quality slider doesn't pile up work.
 
-_estimates: dict[tuple, dict] = {}
+estimates: dict[tuple, dict] = {}
 _est_lock = threading.Lock()
 _est_current: list = [None]
 
 
-def _est_key(src, settings):
+def estimate_key(src, settings):
     return ff.file_key(src), ff.settings_key(settings)
 
 
 def _run_estimate(key, src, info, settings, cache, times):
-    st = _estimates[key]
+    st = estimates[key]
     for t in times:
         if _est_current[0] != key:
             break
@@ -167,16 +167,16 @@ def get_estimate(path: str, video: Video, audio: str = "copy", kbps: int = 128, 
         return {**ff.estimate([(info["video_bitrate"] / 8, 1)], info, settings["audio"]), "done": 0, "of": 0,
                 "error": None, **more}
     times = ff.sample_times(info)
-    key = _est_key(src, settings)
+    key = estimate_key(src, settings)
     with _est_lock:
-        st = _estimates.setdefault(key, {"samples": {}, "running": False, "error": None})
+        st = estimates.setdefault(key, {"samples": {}, "running": False, "error": None})
         _est_current[0] = key
         if not st["running"] and len(st["samples"]) < len(times) and not st["error"]:
             st["running"] = True
             threading.Thread(target=_run_estimate, args=(key, src, info, settings, cache, times),
                              daemon=True).start()
         if st["error"]:
-            _estimates.pop(key)  # reported once below; the next request tries again (done samples are on disk)
+            estimates.pop(key)  # reported once below; the next request tries again (done samples are on disk)
     return {**ff.estimate(list(st["samples"].values()), info, settings["audio"]),
             "done": len(st["samples"]), "of": len(times), "error": st["error"], **more}
 
@@ -222,10 +222,10 @@ def _with_estimate(st, info, ok, target, rule, gap):
 def get_tune(path: str, video: Video, target: float | None = None, rule: Rule = "both", gap: float | None = None):
     """Smallest-file quality for this file that meets the VMAF target, with this encoder, preset and size."""
     src, info, cache, base = _open(path, video)
-    _measurable(video.encoder)
-    t, g = _target(target), _gap(rule, gap)
+    check_measurable(video.encoder)
+    t, g = vmaf_target(target), clip_gap(rule, gap)
     # one search per encoder at a time: the recommendation and Auto quality may use different encoders
-    st = _background(f"tune:{video.encoder}", (*_est_key(src, {**base, "quality": None}), t, rule, g),
+    st = _background(f"tune:{video.encoder}", (*estimate_key(src, {**base, "quality": None}), t, rule, g),
                      lambda keep, step: ff.tune(src, info, base, cache, t, keep, step, rule, g))
     return _with_estimate(st, info, lambda r: r["quality"] is not None, t, rule, g)
 
@@ -234,8 +234,8 @@ def get_tune(path: str, video: Video, target: float | None = None, rule: Rule = 
 def get_score(path: str, video: Video, target: float | None = None, rule: Rule = "both", gap: float | None = None):
     """VMAF of the user's current video settings on this file; target and rule only set the pass/fail it reports."""
     src, info, cache, settings = _open(path, video)
-    _measurable(video.encoder)
-    t, g = _target(target), _gap(rule, gap)
-    st = _background("score", _est_key(src, settings),
+    check_measurable(video.encoder)
+    t, g = vmaf_target(target), clip_gap(rule, gap)
+    st = _background("score", estimate_key(src, settings),
                      lambda keep, step: ff.score(src, info, settings, cache, keep, step))
     return _with_estimate(st, info, lambda r: True, t, rule, g)

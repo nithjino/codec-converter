@@ -20,26 +20,26 @@ from .library import (
     CACHE_ROOT,
     MEDIA_ROOT,
     TRASH_DIR,
-    _walk,
     config,
     detect_anime,
     libraries,
     media,
     rel,
+    walk,
     with_crop,
 )
 from .queue import (
     Toggle,
-    _count,
-    _jobs_cv,
     _links_back,
-    _procs,
-    _save_jobs,
-    _set_estimate,
+    count_saved,
     in_window,
     jobs,
+    jobs_cv,
     pause_job,
+    procs,
     queue_state,
+    save_jobs,
+    set_estimate,
     trash,
 )
 
@@ -53,7 +53,7 @@ def _auto_quality(job, src, info):
     s, t = job["settings"], job["settings"]["auto_target"]
     job["phase"] = "measuring"
     folder = os.path.dirname(job["src"])
-    with _jobs_cv:  # files in one folder mostly end up near the same quality: start from the last one measured
+    with jobs_cv:  # files in one folder mostly end up near the same quality: start from the last one measured
         near = next((j["settings"]["quality"] for j in reversed(jobs)
                      if j["settings"].get("auto_target") == t and j["settings"]["encoder"] == s["encoder"]
                      and j["settings"]["quality"] is not None and os.path.dirname(j["src"]) == folder), None)
@@ -78,7 +78,7 @@ def _auto_quality(job, src, info):
             with suppress(RuntimeError):  # a damaged spot: the others still count
                 samples.append(ff.sample_size(src, info, at, {**s, "quality": r["quality"]}, CACHE_ROOT / ff.file_key(src)))
         est = ff.estimate(samples, info, s["audio"])
-    _set_estimate(job, est)
+    set_estimate(job, est)
     job["phase"] = "encoding"
     saving = 1 - job["estimate"] / job["size_in"]
     if fussy and saving < AUTO_MIN_SAVING:
@@ -86,7 +86,7 @@ def _auto_quality(job, src, info):
         job["error"] = f"would only save {saving:.0%} at VMAF {t:g}: already efficient"
         return
     job["settings"] = {**s, "quality": r["quality"]}
-    _save_jobs()
+    save_jobs()
 
 
 def _check_size(job, src, info):
@@ -105,7 +105,7 @@ def _check_size(job, src, info):
                 bad = e
         if len(samples) < len(times) / 2:  # most of it won't decode, or the encoder itself fails: not the file's spots
             raise bad
-        _set_estimate(job, ff.estimate(samples, info, s["audio"]))
+        set_estimate(job, ff.estimate(samples, info, s["audio"]))
     job["phase"] = "encoding"
     if job["estimate"] >= job["size_in"]:
         job["state"] = "skipped"
@@ -141,16 +141,16 @@ def _to_trash(job, src: Path, links: list[Path] | None = None):
     to = root / TRASH_DIR / f"{int(time.time())}-{job['id']}" / src.relative_to(root)
     entry = {"job_id": job["id"], "src": job["src"], "path": rel(to), "until": time.time() + config["trash_days"] * 86400,
              "links": [rel(p) for p in links or []]}
-    with _jobs_cv:
+    with jobs_cv:
         trash.insert(0, entry)  # first: _trash_entry must find it before one left by a crash just before the move
         job["trashed_until"] = entry["until"]
     try:
-        if not _save_jobs():  # before the move: a crash right after it must not lose track of the file
+        if not save_jobs():  # before the move: a crash right after it must not lose track of the file
             raise OSError("the list of trashed files couldn't be saved")
         to.parent.mkdir(parents=True, exist_ok=True)
         src.rename(to)
     except OSError as e:
-        with _jobs_cv:
+        with jobs_cv:
             trash.remove(entry)
             job["trashed_until"] = None
         raise RuntimeError(f"couldn't move it to the trash: {e}") from e
@@ -189,7 +189,7 @@ def _library_links() -> list[Path]:
     with _links_lock:
         now = time.monotonic()
         if _links is None or now - _links[0] > LINKS_SECONDS:
-            _links = now, [Path(e.path) for n in libraries() for e in _walk(MEDIA_ROOT / n) if e.is_symlink()]
+            _links = now, [Path(e.path) for n in libraries() for e in walk(MEDIA_ROOT / n) if e.is_symlink()]
         return _links[1]
 
 
@@ -234,7 +234,7 @@ def _leave_linked(job, src: Path) -> bool:
     until release_unlinked finds them gone. Before the encode, which would only take up more space."""
     if not job.get("delete_original") or job.get("linked", "follow") == "follow" or src.stat().st_nlink == 1:
         return False
-    with _jobs_cv:
+    with jobs_cv:
         if job["state"] == "running":  # not cancelled meanwhile
             if job["linked"] == "skip":
                 job.update(state="skipped", error=f"{OTHER_LINKS}; left as it is")
@@ -335,7 +335,7 @@ def _progress(job, duration, clock=time.monotonic):
     return on_progress
 
 
-def _notify_request(url: str, title: str, text: str) -> urllib.request.Request:
+def notify_request(url: str, title: str, text: str) -> urllib.request.Request:
     """The POST for config's notify_url, shaped for the service its URL points at: Discord webhook, Gotify or ntfy."""
     headers = {"User-Agent": "codec-converter"}  # Discord refuses urllib's default agent
     if re.search(r"//(www\.)?discord(app)?\.com/api/webhooks/", url):
@@ -355,7 +355,7 @@ def _notify(title: str, text: str):
 
     def send():
         try:
-            urllib.request.urlopen(_notify_request(url, title, text), timeout=10).close()
+            urllib.request.urlopen(notify_request(url, title, text), timeout=10).close()
         except Exception as e:  # noqa: BLE001 - only logged: a notification is never worth stopping for
             print(f"notification failed: {e}", flush=True)
     threading.Thread(target=send, daemon=True).start()
@@ -378,7 +378,7 @@ def _after_job(job):
     elif state == "failed":
         # the end, not the start: ffmpeg prints the actual cause last
         _notify("Encode failed", f"{job['src']}\n{(job['error'] or '')[-300:]}")
-    with _jobs_cv:
+    with jobs_cv:
         if any(j["state"] in ("queued", "running") for j in jobs) or not any(_batch[k] for k in ("done", "skipped", "failed")):
             return
         b = dict(_batch)
@@ -404,7 +404,7 @@ _stream_paused: set[int] = set()  # jobs paused for this stream: one the user re
 def _stream_pass():
     """Pause the queue and its running encodes while someone is watching, and carry on afterwards. Not quick converts."""
     on = servers.watching() if queue_state["stream_pause"] else None  # asked without the lock: a server can be slow
-    with _jobs_cv:
+    with jobs_cv:
         was, queue_state["watching"] = queue_state["watching"], on
         for i in [j["id"] for j in jobs if j["state"] == "running" and not j.get("quick")
                   and bool(j["paused"]) != bool(on) and (j["id"] in _stream_paused) != bool(on)]:
@@ -413,10 +413,10 @@ def _stream_pass():
                 _stream_paused.add(i)
         if was and not on:
             _stream_paused.clear()
-            _jobs_cv.notify_all()
+            jobs_cv.notify_all()
 
 
-def _stream_loop():
+def stream_loop():
     while True:
         try:
             _stream_pass()
@@ -440,7 +440,7 @@ def _next_job():
 
 def _run_job(job):
     """One job from start to finish. Whatever goes wrong ends up on the job, never in the worker's loop."""
-    _save_jobs()
+    save_jobs()
     dst = media(job["dst"])
     resume = job.pop("check_only", False)
     try:
@@ -485,8 +485,8 @@ def _run_job(job):
             _check_space(job, dst.parent, info)
 
         def set_proc(p):
-            with _jobs_cv:
-                _procs[job["id"]] = p
+            with jobs_cv:
+                procs[job["id"]] = p
                 if job["state"] == "cancelled":  # cancelled before ffmpeg started
                     p.kill()
                 elif job.get("paused"):  # paused while measuring or estimating: freeze it from the start
@@ -507,7 +507,7 @@ def _run_job(job):
             if fussy and job["size_out"] >= job["size_in"]:
                 return Bigger(f"the encode came out {job['size_out'] / job['size_in'] - 1:.0%} bigger than the original")
             job["phase"] = "verifying"
-            _save_jobs()  # with the settings this encode used: a restart from here checks it instead of encoding again
+            save_jobs()  # with the settings this encode used: a restart from here checks it instead of encoding again
             try:
                 keys = ff.check_output(src, info, dst, job["settings"])
                 started = time.monotonic()
@@ -536,7 +536,7 @@ def _run_job(job):
             dst.unlink(missing_ok=True)
             job["settings"] = ff.audio_retry_settings(job["settings"], info, retry)  # a retry encodes the same
             bad = encode_and_check(gpu_decode=gpu_decode)
-        with _jobs_cv:
+        with jobs_cv:
             if job["state"] == "cancelled":  # cancelled while checking: keep the output and the original
                 return
             if not bad and job.get("delete_original"):
@@ -557,11 +557,11 @@ def _run_job(job):
             _delete_original(job, src, dst, info)
             if job["original_deleted"]:
                 servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in job["relinked"])])
-        with _jobs_cv:
-            _count(job)
+        with jobs_cv:
+            count_saved(job)
             job["state"] = "done"
     except ff.ToolBroken as e:  # every job would fail the same way: stop the queue, keep this job in line
-        with _jobs_cv:
+        with jobs_cv:
             if job.get("quick") and job["state"] != "cancelled":  # a pause doesn't hold these: it would rerun forever
                 job.update(state="failed", error=str(e))
             elif job["state"] != "cancelled":
@@ -576,16 +576,16 @@ def _run_job(job):
     finally:
         job["paused"] = False
         job["speed"] = job["eta"] = None
-        _procs.pop(job["id"], None)
-        _save_jobs()
+        procs.pop(job["id"], None)
+        save_jobs()
         _after_job(job)
 
 
-def _worker():
+def job_loop():
     while True:
-        with _jobs_cv:
+        with jobs_cv:
             # outside the encode hours nothing wakes the worker when the window opens: check again each minute
             while not (job := _next_job()):
-                _jobs_cv.wait(timeout=60 if config["encode_hours"] else None)
+                jobs_cv.wait(timeout=60 if config["encode_hours"] else None)
             job.update(state="running", error=None)
         _run_job(job)

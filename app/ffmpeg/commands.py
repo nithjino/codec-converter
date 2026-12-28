@@ -2,7 +2,7 @@
 import re
 
 from . import options
-from .encoders import ENCODERS, SOURCE_IN, _hw_input_args
+from .encoders import ENCODERS, SOURCE_IN, hw_input_args
 from .hdr import (
     SDR_TAGS,
     dv_to_hdr10,
@@ -17,11 +17,11 @@ from .probing import (
     MP4_AUDIO,
     MP4_VIDEO,
     TAG,
-    _seek,
-    _ss,
+    find_seek,
     is_mp4,
     kept_streams,
     output_streams,
+    ss_args,
     stereo_source,
 )
 from .sizes import FIT_HEIGHTS, crop_of, out_size, padded_size, scaled_size
@@ -294,7 +294,7 @@ def length(info):
     return info["clip"][1] if info.get("clip") else info["duration"]
 
 
-def _input_args(src, settings, info, gpu_decode):
+def input_args(src, settings, info, gpu_decode):
     """Everything up to the video's -map: devices, decoding, the source, and the part of it a trim keeps."""
     copy = settings["encoder"] == "copy"
     seek, cut = [], []
@@ -302,9 +302,9 @@ def _input_args(src, settings, info, gpu_decode):
         start, secs = info["clip"]
         # always a second early, then cut on the way out: copied audio starts wherever the seek lands, so cut only on
         # the way in, it would play up to a keyframe's length of sound before the first picture
-        pre = _seek(src, info, max(0.0, start - 1))[0]
-        seek, cut = _ss(pre), ["-ss", str(start - pre), "-t", str(secs), "-map_chapters", "-1"]
-    return [*_hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)),
+        pre = find_seek(src, info, max(0.0, start - 1))[0]
+        seek, cut = ss_args(pre), ["-ss", str(start - pre), "-t", str(secs), "-map_chapters", "-1"]
+    return [*hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)),
             *tonemap_args(settings, info)[0], *(["-fflags", "+genpts"] if copy else SOURCE_IN), *seek, "-i", str(src), *cut,
             "-map", f"0:{info['video_index']}"]
 
@@ -338,7 +338,7 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
            "-movflags", "+faststart+use_metadata_tags", "-f", "mp4"] if mp4 else ["-f", "matroska"]
     # an encode of ours that's only copied stays marked as an encode
     tag = [] if copy and info.get("tagged") else ["-metadata", f"{TAG}={settings['encoder']} q{settings.get('quality')}"]
-    return ["ffmpeg", "-hide_banner", "-nostdin", "-y", *_input_args(src, settings, info, gpu_decode),
+    return ["ffmpeg", "-hide_banner", "-nostdin", "-y", *input_args(src, settings, info, gpu_decode),
             *maps, *([] if mp4 else ["-map", "0:t?"]),
             # passthrough: some DVD rips open with frames timed before the file's start, which ffmpeg otherwise drops
             *video_args(settings, info), *([] if copy else ["-fps_mode", "passthrough"]),

@@ -37,7 +37,7 @@ def test_safe_path_blocks_escapes(tmp_path, monkeypatch):
 
 
 def test_encoded_name_next_to_original(tmp_path):
-    from app.library import _videos_under, encoded_path
+    from app.library import encoded_path, videos_under
     d = tmp_path / "Blade (1998)"
     (d / "Blade (1998).trickplay").mkdir(parents=True)
     for n in ("Blade (1998).mkv", "Blade (1998)-encoded.mkv", "Extra.mp4", ".Blade (1998)-encoded.mkv.partial",
@@ -45,11 +45,11 @@ def test_encoded_name_next_to_original(tmp_path):
         (d / n).write_bytes(b"x")
     assert encoded_path(d / "Blade (1998).mkv") == d / "Blade (1998)-encoded.mkv"
     assert encoded_path(d / "Extra.mp4") == d / "Extra-encoded.mkv"
-    assert [f.name for f in _videos_under(d)] == ["Blade (1998).mkv", "Extra.mp4"]
-    assert _videos_under(d / "Blade (1998)-encoded.mkv") == []  # never re-encode our own output
+    assert [f.name for f in videos_under(d)] == ["Blade (1998).mkv", "Extra.mp4"]
+    assert videos_under(d / "Blade (1998)-encoded.mkv") == []  # never re-encode our own output
     (d / os.fsdecode(b"No M\xe1s.mkv")).write_bytes(b"x")  # Latin-1 name: can't be hashed or sent as JSON
     bad = []
-    assert [f.name for f in _videos_under(d, bad)] == ["Blade (1998).mkv", "Extra.mp4"]
+    assert [f.name for f in videos_under(d, bad)] == ["Blade (1998).mkv", "Extra.mp4"]
     assert [os.path.basename(b) for b in bad] == ["No M\ufffds.mkv"]
 
 
@@ -65,7 +65,7 @@ def test_videos_under_skips_hidden_and_follows_file_links(tmp_path, monkeypatch)
     (d / "loop.mkv").symlink_to(d / "loop.mkv")
     (d / "gone.mkv").symlink_to(d / "nothing.mkv")
     (d / "dir").symlink_to(d / "b")
-    assert main.library._videos_under(d) == [d / "b c" / "1.mp4", d / "b" / "2.MKV"]
+    assert main.library.videos_under(d) == [d / "b c" / "1.mp4", d / "b" / "2.MKV"]
     assert main.worker._symlinks_to({d / "b c" / "1.mp4"}) == [(d / "a-link", d / "b c" / "1.mp4")]
 
 
@@ -95,12 +95,12 @@ def test_goal_settings(tmp_path, monkeypatch):
 
 
 def test_every_film_container_is_listed_but_no_disc_or_game_parts(tmp_path):
-    from app.library import _videos_under
+    from app.library import videos_under
     films = ["a.FLV", "b.mpeg", "c.mpg", "d.vob", "e.ogm", "f.rmvb", "g.3gp", "h.mts", "i.wtv", "j.mkv"]
     for n in (*films, "VIDEO_TS.VOB", "VTS_01_1.VOB", "cutscene.m2v", "game.iso", "data.dat", "TROPHY.TRP"):
         (tmp_path / n).write_bytes(b"x")
-    assert [f.name for f in _videos_under(tmp_path)] == films
-    assert _videos_under(tmp_path / "VTS_01_1.VOB") == []  # nor when it's picked itself
+    assert [f.name for f in videos_under(tmp_path)] == films
+    assert videos_under(tmp_path / "VTS_01_1.VOB") == []  # nor when it's picked itself
 
 
 def test_a_damaged_state_file_is_kept(tmp_path, monkeypatch, capsys):

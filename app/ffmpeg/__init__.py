@@ -30,23 +30,23 @@ from .encoding import (
     verify,
 )
 from .hdr import (
-    _tonemap,
     detect_tonemapper,
     dv_to_hdr10,
     hdr_losses,
     hdr_report,
+    tonemap_filter,
     tonemapper_for,
 )
 from .probing import (
     MP4_VIDEO,
-    _seek,
-    _ss,
     file_key,
+    find_seek,
     likely_saving,
     mp4_losses,
     output_streams,
     probe,
     quick_info,
+    ss_args,
 )
 from .quality import (
     MAX_GAP,

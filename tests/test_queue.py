@@ -48,7 +48,7 @@ def test_queue_pause_and_move_to_top(clip, tmp_path, monkeypatch):
         assert c.post("/api/jobs/91/top").status_code == 200
         assert [j["id"] for j in c.get("/api/jobs").json()][:2] == [90, 91]
         main.queue.jobs[:] = [j for j in main.queue.jobs if j["id"] not in (90, 91)]
-        main.queue._save_jobs()
+        main.queue.save_jobs()
     main = fresh_main()
     with signed_in(main) as c:  # the pause and the limit survive a restart
         assert c.get("/api/queue").json()["paused"] and c.get("/api/queue").json()["parallel"] == 3
@@ -62,7 +62,7 @@ def test_queue_pause_and_move_to_top(clip, tmp_path, monkeypatch):
 def test_api_langs(clip, tmp_path, monkeypatch):
     media_folder(clip, tmp_path, monkeypatch)
     main = fresh_main()
-    monkeypatch.setattr(main.worker, "_worker", lambda: None)
+    monkeypatch.setattr(main.worker, "job_loop", lambda: None)
     with signed_in(main) as c:
         job = {"paths": ["Show"], "encoder": "libx264", "quality": 30}
         assert c.post("/api/jobs", json={**job, "langs": "english"}).status_code == 400
@@ -94,7 +94,7 @@ def test_hold_and_pause_jobs(clip, tmp_path, monkeypatch):
         assert c.post(f"/api/jobs/{ep2}/pause", json={"on": True}).status_code == 200
         time.sleep(1)
         frozen = by_id()[ep2]["progress"]
-        with open(f"/proc/{main.queue._procs[ep2].pid}/stat") as f:
+        with open(f"/proc/{main.queue.procs[ep2].pid}/stat") as f:
             assert f.read().split(") ")[1][0] == "T"  # stopped by SIGSTOP, not killed
         time.sleep(1.5)
         assert by_id()[ep2]["progress"] == frozen and by_id()[ep2]["paused"]
@@ -183,7 +183,7 @@ def test_restart_deletes_the_interrupted_partial(clip, tmp_path, monkeypatch):
 def test_clear_queue(clip, tmp_path, monkeypatch):
     media_folder(clip, tmp_path, monkeypatch)
     main = fresh_main()
-    monkeypatch.setattr(main.worker, "_worker", lambda: None)  # states stay as set below
+    monkeypatch.setattr(main.worker, "job_loop", lambda: None)  # states stay as set below
     with signed_in(main) as c:
         states = ["done", "skipped", "failed", "cancelled", "queued", "running"]
         main.queue.jobs[:] = [{"id": i, "src": f"{i}.mkv", "state": st} for i, st in enumerate(states)]
@@ -209,7 +209,7 @@ def test_clear_queue(clip, tmp_path, monkeypatch):
 def test_retry_failed_job(clip, tmp_path, monkeypatch):
     media_folder(clip, tmp_path, monkeypatch)
     main = fresh_main()
-    monkeypatch.setattr(main.worker, "_worker", lambda: None)  # states stay as set below
+    monkeypatch.setattr(main.worker, "job_loop", lambda: None)  # states stay as set below
     with signed_in(main) as c:
         main.queue.jobs[:] = [{"id": 0, "src": "a.mkv", "state": "failed", "progress": 0.6, "error": "No space left",
                          "size_out": None, "phase": "encoding", "step": 3, "original_deleted": False,
@@ -390,9 +390,9 @@ def test_history_by_day_and_library(tmp_path, monkeypatch):
     queue.load_queue()
     assert queue.get_history() == {"earlier": {"Show": [1, 100, 40], "": [0, 300, 100]}}
     day = queue.time.strftime("%Y-%m-%d")
-    queue._count(job(4, "Movies/Film/d.mkv", 70, 30))
-    queue._count(job(5, "Movies/e.mkv", 30, 10))
-    queue._count(job(6, "@quick/f.mkv", 30, 10, quick=True))
+    queue.count_saved(job(4, "Movies/Film/d.mkv", 70, 30))
+    queue.count_saved(job(5, "Movies/e.mkv", 30, 10))
+    queue.count_saved(job(6, "@quick/f.mkv", 30, 10, quick=True))
     queue.reset_totals()  # saves
     want = {"earlier": {"Show": [1, 100, 40], "": [0, 300, 100]}, day: {"Movies": [2, 100, 40]}}
     assert queue.get_history() == want
@@ -409,10 +409,10 @@ def test_a_damaged_trash_list_is_kept(tmp_path, monkeypatch):
     main.library.CACHE_ROOT.mkdir(parents=True)
     main.library.TRASH_FILE.write_text('[{"job_id": 1, "src": "Show/a.mkv"')
     main.queue.load_queue()
-    assert main.queue._save_jobs()
+    assert main.queue.save_jobs()
     assert "Show/a.mkv" in (main.library.CACHE_ROOT / "trash.corrupt").read_text() and main.queue.trash == []
     main.library.JOBS_FILE.with_suffix(".tmp").mkdir()  # nothing can be written there
-    assert not main.queue._save_jobs()
+    assert not main.queue.save_jobs()
 
 
 def test_only_a_finished_estimate_is_reused(clip, tmp_path, monkeypatch):
@@ -421,11 +421,11 @@ def test_only_a_finished_estimate_is_reused(clip, tmp_path, monkeypatch):
     main.library.available[:] = ["libx264"]
     src, info, _ = main.library.load("Show/S01/ep1.mkv")
     req = main.queue.JobRequest(paths=["Show"], encoder="libx264", quality=30)
-    settings = main.queue._job_settings(req)
+    settings = main.queue.job_settings(req)
     times = ff.sample_times(info)
     samples = {times[0]: (10**9, 4.0)}  # the page is still sampling
-    main.preview._estimates[main.preview._est_key(src, settings)] = {"samples": samples}
-    new = lambda: main.queue._new_job(src, root / "Show" / "out.mkv", settings, req)
+    main.preview.estimates[main.preview.estimate_key(src, settings)] = {"samples": samples}
+    new = lambda: main.queue.new_job(src, root / "Show" / "out.mkv", settings, req)
     assert new()["estimate"] is None  # the job takes its own samples
     samples.update({t: (1000, 4.0) for t in times})
     assert new()["estimate"]

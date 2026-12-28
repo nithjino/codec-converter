@@ -10,19 +10,19 @@ from pathlib import Path
 
 from . import options
 from .commands import DEINT, gpu_decodes, video_args
-from .encoders import SAMPLE_SECONDS, SOURCE_IN, ToolBroken, _hw_input_args, run
+from .encoders import SAMPLE_SECONDS, SOURCE_IN, ToolBroken, hw_input_args, run
 from .hdr import (
     SDR_TAGS,
-    _tonemap,
-    _tonemapper,
     dv_to_hdr10,
     keeps_dv,
     label,
     tonemap_args,
+    tonemap_filter,
+    tonemapper_args,
     tonemapper_for,
     tonemaps,
 )
-from .probing import _seek, _ss
+from .probing import find_seek, ss_args
 from .sizes import crop_of
 
 
@@ -51,7 +51,7 @@ def display_filter(info, thumb=False, upscale_to=None, crop=None, hdr_out=False,
     HDR still for a screen that shows HDR) or sdr_in (an encode that was tonemapped already)."""
     f = [] if sdr_in else label(info)
     if info["hdr"] and not hdr_out and not sdr_in:
-        f.append(_tonemap(info))
+        f.append(tonemap_filter(info))
     if thumb:
         f.append("scale=320:-2")
     elif crop and upscale_to:  # a cropped sample goes back in its place in the full frame, so it lines up with the original
@@ -88,12 +88,12 @@ _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
-def _lock_for(path):
+def lock_for(path):
     with _locks_guard:
         return _locks.setdefault(str(path), threading.Lock())
 
 
-def _intact(path, parse=json.loads):
+def clip_intact(path, parse=json.loads):
     """True when a cached result is there and readable. A crash or power cut can leave one empty or cut off;
     then it's measured again instead of failing every preview and job of that file."""
     try:
@@ -103,7 +103,7 @@ def _intact(path, parse=json.loads):
         return False
 
 
-def _check(r, what):
+def check_ran(r, what):
     if r.returncode != 0:
         raise RuntimeError(f"{what} failed: {r.stderr.strip()[-500:]}")
 
@@ -114,7 +114,7 @@ def _atomic_ffmpeg(out: Path, args, what):
     r = run([*args[:-1], str(tmp)], timeout=600)
     if r.returncode != 0:
         tmp.unlink(missing_ok=True)
-    _check(r, what)
+    check_ran(r, what)
     tmp.replace(out)
 
 
@@ -139,16 +139,16 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
     if tm:
         if not (tool := tonemapper_for(info)):
             raise ValueError("this machine can't tonemap this video's HDR to SDR")
-        dev, chain = _tonemapper(tool["name"], info)
+        dev, chain = tonemapper_args(tool["name"], info)
         vf, name = f"{chain},format=rgb24", f"_tm-{tool['name']}.png"
     elif fix := dv_to_hdr10(info):
         vf, name = ",".join([*fix, vf]), f"_dv{name}"  # its own name: stills made before this had green and purple colours
     out = cache / f"orig_{t:.3f}{name}"
-    with _lock_for(out):
+    with lock_for(out):
         if not out.exists():
             cache.mkdir(parents=True, exist_ok=True)
-            pre, off = _seek(src, info, t)
-            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *SOURCE_IN, *_ss(pre), "-i", str(src),
+            pre, off = find_seek(src, info, t)
+            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *SOURCE_IN, *ss_args(pre), "-i", str(src),
                                  *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}", "-frames:v", "1",
                                  "-vf", vf, *_still_out(hdr_out), str(out)], "still")
     return out
@@ -156,15 +156,15 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
 
 def _clip_cmd(src, info, start, secs, settings, out, gpu_decode=True):
     """Video-only encode of [start, start+secs) with the real settings."""
-    pre, off = _seek(src, info, start)
+    pre, off = find_seek(src, info, start)
     return ["ffmpeg", "-hide_banner", "-v", "error", "-y",
-            *_hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)), *tonemap_args(settings, info)[0],
-            *SOURCE_IN, *_ss(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
+            *hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)), *tonemap_args(settings, info)[0],
+            *SOURCE_IN, *ss_args(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
             "-map", f"0:{info['video_index']}", *video_args(settings, info),
             "-an", "-sn", "-dn", "-f", "matroska", str(out)]
 
 
-def _check_video_goes_on(src, info, start, secs):
+def check_video_goes_on(src, info, start, secs):
     """Raises when the video stops before start: a clip there has no frames, and encoders don't say why they fail."""
     at = info["start"] + start
     last = at
@@ -179,9 +179,9 @@ def _check_video_goes_on(src, info, start, secs):
                        "so it needs a better copy")
 
 
-def _encode_clip(src, info, start, secs, settings, out, what):
+def encode_clip(src, info, start, secs, settings, out, what):
     """Runs _clip_cmd, and once more decoding on the CPU if it fails with the GPU decoding, as encode does."""
-    _check_video_goes_on(src, info, start, secs)
+    check_video_goes_on(src, info, start, secs)
     try:
         _atomic_ffmpeg(out, _clip_cmd(src, info, start, secs, settings, out), what)
     except RuntimeError:
@@ -201,12 +201,12 @@ def _sample(src, info, t, settings, cache: Path, want_png: bool, hdr=False):
     png = d / (f"s_{t:.3f}_hdr.avif" if hdr_out else f"s_{t:.3f}.png")
     start = max(0.0, t - SAMPLE_SECONDS / 2)
     secs = min(SAMPLE_SECONDS, info["duration"] - start)
-    with _lock_for(mkv):
-        if _intact(size_f, int) and (png.exists() or not want_png):
+    with lock_for(mkv):
+        if clip_intact(size_f, int) and (png.exists() or not want_png):
             return png, int(size_f.read_text()), secs
         d.mkdir(parents=True, exist_ok=True)
         try:
-            _encode_clip(src, info, start, secs, settings, mkv, "sample encode")
+            encode_clip(src, info, start, secs, settings, mkv, "sample encode")
             if want_png:
                 _atomic_ffmpeg(png, ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-ss", str(t - start),
                                      "-i", str(mkv), "-frames:v", "1",
@@ -244,7 +244,7 @@ def motion(src, info, t, settings, cache: Path, tonemap=False, hdr=False):
     fix = [] if settings or tm else dv_to_hdr10(info)
     hdr_out = hdr and options.HDR_CLIPS and info["hdr"] and not sdr_in and not tm
     out = d / f"motion_{t:.3f}{'_tm-' + tm['name'] if tm else '_dv' if fix else ''}{'_hdr.webm' if hdr_out else '.mp4'}"
-    with _lock_for(out):
+    with lock_for(out):
         if out.exists():
             return out
         d.mkdir(parents=True, exist_ok=True)
@@ -254,14 +254,14 @@ def motion(src, info, t, settings, cache: Path, tonemap=False, hdr=False):
         clip = d / f"motion_{t:.3f}.mkv"
         try:
             if settings:
-                _encode_clip(src, info, start, secs, settings, clip, "preview encode")
+                encode_clip(src, info, start, secs, settings, clip, "preview encode")
                 source = ["-i", str(clip)]
             else:
-                pre, off = _seek(src, info, start)
-                source = [*SOURCE_IN, *_ss(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
+                pre, off = find_seek(src, info, start)
+                source = [*SOURCE_IN, *ss_args(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
                           "-map", f"0:{info['video_index']}"]
                 if tm:
-                    dev, chain = _tonemapper(tm["name"], info)
+                    dev, chain = tonemapper_args(tm["name"], info)
                     vf = f"{chain},"
             color = SDR_TAGS if info["hdr"] else [x for flag, k in (
                 ("-color_primaries", "color_primaries"), ("-color_trc", "color_transfer"), ("-colorspace", "color_space"))
@@ -297,12 +297,12 @@ def detect_crop(src, info, cache: Path):
     if "crop" in info:
         return info["crop"]
     out = cache / "crop.json"
-    if not _intact(out):
+    if not clip_intact(out):
         W, H = info["width"], info["height"]
 
         def box(t):
-            pre, off = _seek(src, info, t)
-            r = run(["ffmpeg", "-hide_banner", "-nostdin", *SOURCE_IN, *_ss(pre), "-i", str(src),
+            pre, off = find_seek(src, info, t)
+            r = run(["ffmpeg", "-hide_banner", "-nostdin", *SOURCE_IN, *ss_args(pre), "-i", str(src),
                      *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}",
                      "-frames:v", str(CROP_FRAMES), "-vf", "cropdetect=round=2:reset=0:skip=0", "-f", "null", "-"],
                     timeout=120)
