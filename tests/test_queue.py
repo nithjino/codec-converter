@@ -1,4 +1,4 @@
-"""Adding, holding, retrying and clearing jobs, and the trash: app/queue.py."""
+"""Adding, holding, retrying and clearing jobs: app/queue.py, and the trash: app/replacing.py."""
 import json
 import os
 import shutil
@@ -261,8 +261,8 @@ def test_a_restored_file_never_stops_the_trash_cleanup(tmp_path, monkeypatch):
     kept = tmp_path / main.library.TRASH_DIR / "1-1" / "x.mkv"
     kept.parent.mkdir(parents=True)
     main.queue.trash[:] = [{"job_id": 1, "src": "x.mkv", "path": main.library.rel(kept), "until": 0}]
-    monkeypatch.setattr(main.queue, "_tidy", lambda _d: main.queue.trash.clear())  # Restore takes the entry out mid-purge
-    main.queue.purge_trash()
+    monkeypatch.setattr(main.replacing, "_tidy", lambda _d: main.queue.trash.clear())  # Restore takes the entry out mid-purge
+    main.replacing.purge_trash()
     # and a failed prune still lets the trash be purged
     ran = []
     def stop(_s):
@@ -270,7 +270,7 @@ def test_a_restored_file_never_stops_the_trash_cleanup(tmp_path, monkeypatch):
     def prune_cache():
         raise FileNotFoundError("vanished")
     monkeypatch.setattr(main, "prune_cache", prune_cache)
-    monkeypatch.setattr(main.queue, "purge_trash", lambda: ran.append(1))
+    monkeypatch.setattr(main.replacing, "purge_trash", lambda: ran.append(1))
     monkeypatch.setattr(main.time, "sleep", stop)
     with pytest.raises(KeyboardInterrupt):
         main._prune_loop()
@@ -286,10 +286,10 @@ def test_restore_after_the_folder_was_renamed(tmp_path, monkeypatch):
     job = {"id": 1, "src": main.library.rel(src), "dst": main.library.rel(src), "renamed": True, "state": "done",
            "original_deleted": True, "trashed_until": None, "settings": {}}
     main.queue.jobs[:] = [job]
-    main.worker._to_trash(job, src)
+    main.replacing._to_trash(job, src)
     src.write_bytes(b"encode")
     season.rename(season.with_name("Season 01"))
-    main.queue.restore_original(1)
+    main.replacing.restore_original(1)
     assert src.read_bytes() == b"original" and not main.queue.trash and not job["renamed"]
     assert (season.with_name("Season 01") / "a.mkv").read_bytes() == b"encode"
 
@@ -351,11 +351,11 @@ def test_restore_never_overwrites_a_file(tmp_path, monkeypatch):
         job = {"id": 1, "src": "Show/a.mkv", "dst": "Show/a-encoded.mkv", "renamed": False, "state": "done",
                "original_deleted": True, "trashed_until": None, "settings": {}, **more}
         main.queue.jobs[:] = [job]
-        main.worker._to_trash(job, src)
+        main.replacing._to_trash(job, src)
         return main.library.MEDIA_ROOT / main.queue.trash[0]["path"]
     def refused(match):
         with pytest.raises(HTTPException) as e:
-            main.queue.restore_original(1)
+            main.replacing.restore_original(1)
         assert e.value.status_code == 409 and match in e.value.detail
 
     kept = trashed()
@@ -363,7 +363,7 @@ def test_restore_never_overwrites_a_file(tmp_path, monkeypatch):
     refused("exists again")
     assert src.read_bytes() == b"new" and kept.read_bytes() == b"original"
     src.unlink()
-    main.queue.restore_original(1)
+    main.replacing.restore_original(1)
     assert src.read_bytes() == b"original" and not main.queue.trash
 
     kept = trashed(dst="Show/a.mkv", renamed=True)

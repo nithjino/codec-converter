@@ -35,8 +35,9 @@ The server is Python, in `app/`. Each feature has its own file, which starts by 
 | `config.py` | The `.env` settings that the Settings window can change: hours, trash days, notifications, media servers |
 | `login.py` | Sign-in and `API_TOKEN` |
 | `preview.py` | Browsing, stills, clips, size estimate, VMAF |
-| `queue.py` | Adding, holding, retrying and clearing jobs, totals, the trash |
-| `worker.py` | Runs a job from start to finish, replaces the original, sends notifications |
+| `queue.py` | Adding, holding, retrying and clearing jobs, and the totals |
+| `worker.py` | Runs a job from start to finish, sends notifications |
+| `replacing.py` | Replaces the original with its encode: the trash, Restore, hardlinks and symlinks |
 | `quick.py` | Quick convert |
 | `scans.py` | Savings finder, and the check for damaged videos |
 | `watch.py` | Watched folders, and the Sonarr and Radarr webhook |
@@ -77,7 +78,7 @@ The page is `app/static/`: `index.html`, `style.css` and these scripts, with no 
 
 The scripts share their names, and `index.html` loads them in order. Code that runs as a file loads can only use names from the files above it. To find the code behind a button, search `app/static` for its `id`. To follow it to the server, search `app/` for the `/api/...` address it calls.
 
-The tests are in `tests/`, one file for each app file. For example, `tests/test_queue.py` tests `app/queue.py`. `test_commands.py` also covers `sizes.py` and `hdr.py`. `test_replacing.py` covers the part of `worker.py` that deletes or keeps originals. Shared helpers are in `helpers.py`, and the shared videos in `conftest.py`. To test one file:
+The tests are in `tests/`, one file for each app file. For example, `tests/test_queue.py` tests `app/queue.py`. `test_commands.py` also covers `sizes.py` and `hdr.py`. Shared helpers are in `helpers.py`, and the shared videos in `conftest.py`. To test one file:
 
 ```bash
 .venv/bin/python -m pytest -q tests/test_queue.py

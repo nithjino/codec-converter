@@ -14,7 +14,18 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import config, library, login, preview, queue, quick, scans, watch, worker
+from . import (
+    config,
+    library,
+    login,
+    preview,
+    queue,
+    quick,
+    replacing,
+    scans,
+    watch,
+    worker,
+)
 from . import ffmpeg as ff
 
 
@@ -48,7 +59,7 @@ async def lifespan(_app):
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)  # the queue list polled every 2 s: 1.5 MB -> ~20 KB
 app.middleware("http")(login.require_login)
-for feature in (login, preview, scans, queue, quick, config, watch):
+for feature in (login, preview, scans, queue, replacing, quick, config, watch):
     app.include_router(feature.router)
 
 
@@ -96,7 +107,7 @@ def prune_cache(now: float | None = None):
 def _prune_loop():
     while True:
         # apart, so a preview file vanishing mid-scan never holds up the trash
-        for task in (prune_cache, queue.purge_trash, queue.release_unlinked, quick.purge_quick):
+        for task in (prune_cache, replacing.purge_trash, replacing.release_unlinked, quick.purge_quick):
             try:
                 task()
             except Exception as e:  # noqa: BLE001 - logged; the loop must keep running, so it's tried again next hour

@@ -66,7 +66,7 @@ def test_videos_under_skips_hidden_and_follows_file_links(tmp_path, monkeypatch)
     (d / "gone.mkv").symlink_to(d / "nothing.mkv")
     (d / "dir").symlink_to(d / "b")
     assert main.library.videos_under(d) == [d / "b c" / "1.mp4", d / "b" / "2.MKV"]
-    assert main.worker._symlinks_to({d / "b c" / "1.mp4"}) == [(d / "a-link", d / "b c" / "1.mp4")]
+    assert main.replacing._symlinks_to({d / "b c" / "1.mp4"}) == [(d / "a-link", d / "b c" / "1.mp4")]
 
 
 def test_parse_langs():

@@ -1,4 +1,4 @@
-"""When an original is deleted, trashed or kept, and the links to it: the second half of app/worker.py."""
+"""When an original is deleted, trashed or kept, and the links to it: app/replacing.py."""
 import functools
 import json
 import os
@@ -143,12 +143,12 @@ def test_hardlinks_stay_when_the_original_does(clip, tmp_path, monkeypatch):
         assert src.stat().st_nlink == 3 and all(p.samefile(src) for p in links) and not (root / "Movies" / "a.mkv").exists()
     (root / main.library.TRASH_DIR).write_bytes(b"")  # a file in the way: the trash folder can't be made
     j = job()
-    main.worker._delete_original(j, src, dst, ff.probe(src))
+    main.replacing.delete_original(j, src, dst, ff.probe(src))
     kept(j, "couldn't move it to the trash")
     (root / main.library.TRASH_DIR).unlink()
-    monkeypatch.setattr(main.worker, "save_jobs", lambda: False)  # a full disk: Restore couldn't find it after a restart
+    monkeypatch.setattr(main.replacing, "save_jobs", lambda: False)  # a full disk: Restore couldn't find it after a restart
     j = job()
-    main.worker._delete_original(j, src, dst, ff.probe(src))
+    main.replacing.delete_original(j, src, dst, ff.probe(src))
     kept(j, "couldn't be saved")
 
 
@@ -162,17 +162,17 @@ def test_linked_originals_can_be_skipped_or_wait(replacing, monkeypatch):
     assert j["state"] == "skipped" and "still be seeding" in j["error"] and not r.out.exists(), j
     j = r.run(linked="wait")  # returns once no job is queued or running
     assert j["state"] == "held" and j["waits_for_links"] and not r.out.exists() and torrent.samefile(r.src), j
-    queue.release_unlinked()
-    assert queue._job(j["id"])["state"] == "held"  # still linked
+    r.main.replacing.release_unlinked()
+    assert queue.find_job(j["id"])["state"] == "held"  # still linked
     torrent.unlink()
     r.c.post("/api/queue", json={"paused": True})
     for on in (False, True):  # released, then held by hand: only the user releases it now
         r.c.post(f"/api/jobs/{j['id']}/hold", json={"on": on})
-    queue.release_unlinked()
-    assert queue._job(j["id"])["state"] == "held"
-    queue._job(j["id"])["waits_for_links"] = True
-    queue.release_unlinked()
-    assert queue._job(j["id"])["state"] == "queued" and queue._job(j["id"])["error"] is None
+    r.main.replacing.release_unlinked()
+    assert queue.find_job(j["id"])["state"] == "held"
+    queue.find_job(j["id"])["waits_for_links"] = True
+    r.main.replacing.release_unlinked()
+    assert queue.find_job(j["id"])["state"] == "queued" and queue.find_job(j["id"])["error"] is None
 
 
 def test_a_link_made_during_the_encode_keeps_the_original(clip, tmp_path, monkeypatch):
@@ -182,7 +182,7 @@ def test_a_link_made_during_the_encode_keeps_the_original(clip, tmp_path, monkey
     shutil.copy(src, dst)
     os.link(src, root / "Movies" / "torrent.mkv")
     job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}, "linked": "skip"}
-    main.worker._delete_original(job, src, dst, ff.probe(src))
+    main.replacing.delete_original(job, src, dst, ff.probe(src))
     assert "seeding" in job["error"] and src.exists() and (root / "Movies" / "torrent.mkv").samefile(src)
 
 
@@ -200,11 +200,11 @@ def test_restore_brings_hardlinks_back(clip, tmp_path, monkeypatch, rename):
     job = {"id": 1, "src": "Show/S01/ep1.mp4", "dst": main.library.rel(dst), "settings": {}, "state": "done", "error": None,
            "relinked": [], "original_deleted": False, "trash": True, "rename": rename, "renamed": False, "trashed_until": None}
     main.queue.jobs[:] = [job]
-    main.worker._delete_original(job, src, dst, ff.probe(src))
+    main.replacing.delete_original(job, src, dst, ff.probe(src))
     assert job["error"] is None and sorted(job["relinked"]) == ["Movies/a.mkv", "Movies/b.mkv"]
     (movies / "b.mkv").unlink()
     (movies / "b.mkv").write_bytes(b"something else")  # replaced since: not ours to touch
-    main.queue.restore_original(1)
+    main.replacing.restore_original(1)
     assert src.stat().st_ino == data and (movies / "a.mp4").stat().st_ino == data and not (movies / "a.mkv").exists()
     assert (movies / "b.mkv").read_bytes() == b"something else" and not (movies / "b.mp4").exists()
     assert dst.exists() and job["relinked"] == ["Movies/b.mkv"]
@@ -224,7 +224,7 @@ def test_symlinks_follow_the_encode(clip, tmp_path, monkeypatch):
     # a queued folder's links become the files they point to; one outside the libraries is left out
     assert main.library.videos_under(movies) == [src]
     job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}}
-    main.worker._delete_original(job, src, dst, ff.probe(src))
+    main.replacing.delete_original(job, src, dst, ff.probe(src))
     assert job["original_deleted"] and job["error"] is None and not src.exists()
     for name in ("abs", "rel", "chain"):
         assert not (movies / f"{name}.mp4").is_symlink()
@@ -232,7 +232,7 @@ def test_symlinks_follow_the_encode(clip, tmp_path, monkeypatch):
     assert os.path.isabs(os.readlink(movies / "abs.mkv")) and not os.path.isabs(os.readlink(movies / "rel.mkv"))
     # a job queued under a link's own name keeps it: deleting the link would free nothing
     job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}}
-    main.worker._delete_original(job, movies / "abs.mkv", dst, ff.probe(dst))
+    main.replacing.delete_original(job, movies / "abs.mkv", dst, ff.probe(dst))
     assert not job["original_deleted"] and "symlink" in job["error"] and (movies / "abs.mkv").is_symlink()
 
 
@@ -244,13 +244,13 @@ def test_symlink_search_is_shared_and_rechecks_each_link(tmp_path, monkeypatch):
         (show / f"{n}.mkv").write_bytes(b"x")
         (show / f"{n}-link.mkv").symlink_to(show / f"{n}.mkv")
     walks, walk = [], main.library.walk
-    monkeypatch.setattr(main.worker, "walk", lambda d: walks.append(d) or walk(d))
-    assert main.worker._symlinks_to({show / "a.mkv"}) == [(show / "a-link.mkv", show / "a.mkv")]
+    monkeypatch.setattr(main.replacing, "walk", lambda d: walks.append(d) or walk(d))
+    assert main.replacing._symlinks_to({show / "a.mkv"}) == [(show / "a-link.mkv", show / "a.mkv")]
     (show / "b-link.mkv").unlink()  # gone since the search
-    assert main.worker._symlinks_to({show / "b.mkv"}) == []
+    assert main.replacing._symlinks_to({show / "b.mkv"}) == []
     once = len(walks)
-    monkeypatch.setattr(main.worker, "_links", (time.monotonic() - main.worker.LINKS_SECONDS - 1, []))  # an hour later
-    assert main.worker._symlinks_to({show / "a.mkv"}) and len(walks) == 2 * once
+    monkeypatch.setattr(main.replacing, "_links", (time.monotonic() - main.replacing.LINKS_SECONDS - 1, []))  # an hour later
+    assert main.replacing._symlinks_to({show / "a.mkv"}) and len(walks) == 2 * once
 
 
 def test_replace_in_place_and_trash(clip, tmp_path, monkeypatch):
@@ -300,9 +300,9 @@ def test_replace_in_place_and_trash(clip, tmp_path, monkeypatch):
         assert j["original_deleted"] and not j["renamed"] and j["dst"] == "Movies/m-encoded.mkv", j
         assert j["error"] == "kept the -encoded name: Movies/m.mkv already exists"
         assert (root / "Movies" / "m.mkv").read_bytes() == b"other" and not mp4.exists()
-        main.queue.purge_trash(time.time() + 6 * 86400)  # not due yet
+        main.replacing.purge_trash(time.time() + 6 * 86400)  # not due yet
         assert len(main.queue.trash) == 1
-        main.queue.purge_trash(time.time() + 8 * 86400)
+        main.replacing.purge_trash(time.time() + 8 * 86400)
         assert not main.queue.trash and not any((root / main.library.TRASH_DIR).iterdir())
         assert next(x for x in c.get("/api/jobs").json() if x["id"] == j["id"])["trashed_until"] is None
 
@@ -317,12 +317,12 @@ def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):
     job = {"id": 1, "src": "Movies/a.mkv", "trashed_until": None}
     (main.library.MEDIA_ROOT / main.library.TRASH_DIR).write_bytes(b"")  # a file in the way: the move fails and nothing is recorded
     with pytest.raises(RuntimeError, match="couldn't move it"):
-        main.worker._to_trash(job, src)
+        main.replacing._to_trash(job, src)
     assert src.exists() and not main.queue.trash and job["trashed_until"] is None
     (main.library.MEDIA_ROOT / main.library.TRASH_DIR).unlink()
     monkeypatch.setattr(ff, "sync", lambda _p: (_ for _ in ()).throw(KeyboardInterrupt))  # killed right after the move
     with pytest.raises(KeyboardInterrupt):
-        main.worker._to_trash(job, src)
+        main.replacing._to_trash(job, src)
     saved = json.loads(main.library.TRASH_FILE.read_text())
     assert not src.exists() and (main.library.MEDIA_ROOT / saved[0]["path"]).read_bytes() == b"x"
 
@@ -402,8 +402,8 @@ def test_a_check_cut_short_runs_again_without_encoding_again(clip, tmp_path, mon
         raise ff.ToolBroken("ffmpeg can't start: symbol lookup error")
     monkeypatch.setattr(ff, "check_output", broken)
     replacing, go = threading.Event(), threading.Event()
-    links = main.worker._symlinks_to
-    monkeypatch.setattr(main.worker, "_symlinks_to", lambda t: (replacing.set(), go.wait(30), links(t))[2])
+    links = main.replacing._symlinks_to
+    monkeypatch.setattr(main.replacing, "_symlinks_to", lambda t: (replacing.set(), go.wait(30), links(t))[2])
     with signed_in(main) as c:
         c.post("/api/queue", json={"paused": False})
         q = poll(lambda: c.get("/api/queue").json(), lambda q: q["paused"] and q["reason"])

@@ -1,4 +1,4 @@
-"""The encode queue as the page sees it: adding, holding, retrying and clearing jobs, totals, and the trash.
+"""The encode queue as the page sees it: adding, holding, retrying and clearing jobs, and the totals.
 
 Jobs are saved to JOBS_FILE on every state change (not on progress ticks) and reloaded at startup. worker.py runs them."""
 import itertools
@@ -17,12 +17,10 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from . import ffmpeg as ff
-from . import servers
 from .library import (
     HISTORY_FILE,
     JOBS_FILE,
     MAX_PARALLEL,
-    MEDIA_ROOT,
     PARALLEL_JOBS,
     QUEUE_FILE,
     TOTALS_FILE,
@@ -411,13 +409,13 @@ def list_jobs(show: str = "all", q: str = "", limit: int | None = None):
 
 @router.get("/api/jobs/{job_id}")
 def get_job(job_id: int):
-    return _job(job_id)
+    return find_job(job_id)
 
 
 @router.get("/api/jobs/{job_id}/download")
 def download(job_id: int, inline: bool = False):
     """A finished job's file; inline: to play on the page."""
-    job = _job(job_id)
+    job = find_job(job_id)
     if job["state"] != "done":
         raise HTTPException(409, "this job has no finished file")
     p = media(job["dst"])
@@ -484,7 +482,7 @@ def retry_failed():
 @router.post("/api/jobs/{job_id}/retry")
 def retry_job(job_id: int):
     with jobs_cv:
-        job = _job(job_id)
+        job = find_job(job_id)
         if job["state"] != "failed":
             raise HTTPException(409, "only a failed job can be retried")
         if any(j["src"] == job["src"] and j["state"] in WAITING for j in jobs):
@@ -500,11 +498,15 @@ class Toggle(BaseModel):
     on: bool
 
 
-def _job(job_id: int) -> dict:
+def find_job(job_id: int) -> dict:
     job = next((j for j in jobs if j["id"] == job_id), None)
     if job is None:
         raise HTTPException(404, "no such job")
     return job
+
+
+def trash_entry(job):
+    return next((t for t in trash if t["job_id"] == job["id"] and t["src"] == job["src"]), None)
 
 
 class HoldMany(BaseModel):
@@ -531,7 +533,7 @@ def hold_jobs(req: HoldMany):
 def hold_job(job_id: int, req: Toggle):
     """Hold a waiting job (the queue skips it and starts the next one) or release it back to its place in line."""
     with jobs_cv:
-        job = _job(job_id)
+        job = find_job(job_id)
         if job["state"] != ("queued" if req.on else "held"):
             raise HTTPException(409, "only a waiting job can be held" if req.on else "this job isn't held")
         job.update(state="held" if req.on else "queued", waits_for_links=False)
@@ -540,33 +542,12 @@ def hold_job(job_id: int, req: Toggle):
     return {"ok": True}
 
 
-def release_unlinked():
-    """Put the jobs that waited for their original's other hardlinks to go back in line, once they are gone."""
-    with jobs_cv:
-        held = [j for j in jobs if j["state"] == "held" and j["waits_for_links"]]
-    free = set()
-    for j in held:  # not under the lock: a sleeping drive takes a while to answer
-        try:
-            if media(j["src"]).stat().st_nlink == 1:
-                free.add(j["id"])
-        except OSError:  # gone, or its drive isn't mounted: looked at again next hour
-            pass
-    if not free:
-        return
-    with jobs_cv:
-        for j in jobs:
-            if j["id"] in free and j["state"] == "held" and j["waits_for_links"]:
-                j.update(state="queued", waits_for_links=False, error=None)
-        jobs_cv.notify_all()
-    save_jobs()
-
-
 @router.post("/api/jobs/{job_id}/pause")
 def pause_job(job_id: int, req: Toggle):
     """Freeze the running job's ffmpeg in place, or let it carry on from the same frame. Asked for while Auto
     measures or the size is estimated, the encode is frozen as soon as it starts."""
     with jobs_cv:
-        job = _job(job_id)
+        job = find_job(job_id)
         if job["state"] != "running" or job.get("phase") in ("verifying", "replacing"):
             raise HTTPException(409, "only a running encode can be paused")
         job["paused"] = req.on
@@ -580,7 +561,7 @@ def pause_job(job_id: int, req: Toggle):
 def job_to_top(job_id: int):
     """Move a queued job to the front of the waiting ones, so it starts next: after any quick converts."""
     with jobs_cv:
-        job = _job(job_id)
+        job = find_job(job_id)
         if job["state"] != "queued":
             raise HTTPException(409, "only a waiting job can be moved")
         jobs.remove(job)
@@ -593,7 +574,7 @@ def job_to_top(job_id: int):
 @router.delete("/api/jobs/{job_id}")
 def cancel_job(job_id: int):
     with jobs_cv:
-        job = _job(job_id)
+        job = find_job(job_id)
         if job["state"] in ("queued", "held"):
             job["state"] = "cancelled"
         elif job["state"] == "running":
@@ -603,108 +584,9 @@ def cancel_job(job_id: int):
             if p := procs.get(job_id):
                 p.kill()
             jobs_cv.notify_all()  # its check may still run for a while: another worker takes the next job now
-        elif _trash_entry(job):
+        elif trash_entry(job):
             raise HTTPException(409, "its original is in the trash, and only this job can restore it")
         else:  # finished jobs: remove from the list
             jobs.remove(job)
     save_jobs()
     return {"ok": True}
-
-
-@router.post("/api/jobs/{job_id}/restore")
-def restore_original(job_id: int):
-    """Put a trashed original back, in its old folder even if that was renamed or removed since. An encode that took its
-    name goes back to its -encoded name first, unless it's no longer there. Hardlinks moved to the encode come back too.
-    shortcut: symlinks moved to the encode stay on it; restoring them would need their old names and targets recorded."""
-    with jobs_cv:
-        job = _job(job_id)
-        entry = _trash_entry(job)
-        if entry is None:
-            raise HTTPException(409, "the original isn't in the trash")
-        src, kept = media(job["src"]), MEDIA_ROOT / entry["path"]
-        back = encoded_path(src, Path(job["dst"]).suffix)
-        if job["renamed"] and back.exists():
-            raise HTTPException(409, f"{rel(back)} already exists")
-        if src.exists() and not (job["renamed"] and job["dst"] == job["src"]):
-            raise HTTPException(409, f"{job['src']} exists again")
-        if not kept.exists():
-            raise HTTPException(409, "the trashed original is missing (is its drive mounted?)")
-        try:
-            if job["renamed"]:
-                if (dst := media(job["dst"])).exists():
-                    dst.rename(back)
-                job.update(dst=rel(back), renamed=False)
-            src.parent.mkdir(parents=True, exist_ok=True)
-            kept.rename(src)
-            _links_back(job, entry.get("links", []), src)  # entries from before links were recorded have none
-        except OSError as e:
-            raise RuntimeError(f"couldn't restore the original: {e}") from e
-        trash.remove(entry)
-        job.update(original_deleted=False, trashed_until=None)
-    servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in entry.get("links", []))])
-    _tidy(kept.parent)
-    save_jobs()
-    return {"ok": True}
-
-
-# ---------- trash ----------
-# worker.py moves originals in; restore_original above and the hourly purge take them out.
-
-def _trash_entry(job):
-    return next((t for t in trash if t["job_id"] == job["id"] and t["src"] == job["src"]), None)
-
-
-def _links_back(job, links: list[str], src: Path):
-    """Make the names that were hardlinks of the restored original links to it again, unless something else has
-    taken their place."""
-    encode = media(job["dst"])
-    for name in links:
-        p = MEDIA_ROOT / name
-        now = p.with_suffix(encode.suffix)  # the name it got when it was moved to the encode
-        try:
-            if not now.samefile(encode) or (now != p and p.exists()):
-                continue
-            tmp = p.with_name(f".{p.name}.relink")
-            tmp.unlink(missing_ok=True)
-            os.link(src, tmp)
-            tmp.replace(p)  # atomic: the name never goes missing
-            if now != p:
-                now.unlink()
-            job["relinked"] = [x for x in job["relinked"] if x != rel(now)]
-        except OSError as e:  # the original itself is back; this link stays on the encode
-            print(f"couldn't link {name} to the restored original: {e}", flush=True)
-
-
-def _tidy(d: Path):
-    """Remove the empty folders a trashed file leaves, up to the trash folder itself."""
-    while d.name != TRASH_DIR and d != MEDIA_ROOT:
-        try:
-            d.rmdir()
-        except OSError:  # not empty, or already gone
-            break
-        d = d.parent
-
-
-def purge_trash(now: float | None = None):
-    """Delete trashed originals whose time is up. One on a drive that isn't mounted waits for the next run."""
-    now = now or time.time()
-    with jobs_cv:
-        due = [t for t in trash if t["until"] <= now]
-    for t in due:
-        p = MEDIA_ROOT / t["path"]
-        if not (MEDIA_ROOT / t["path"].split(TRASH_DIR)[0] / TRASH_DIR).is_dir():
-            continue  # its drive isn't mounted: unlinking "nothing" would forget a file that's still there
-        try:
-            p.unlink(missing_ok=True)
-        except OSError as e:
-            print(f"couldn't purge {t['path']}: {e}", flush=True)
-            continue
-        _tidy(p.parent)
-        with jobs_cv:
-            if t not in trash:  # restored meanwhile
-                continue
-            trash.remove(t)
-            if job := next((j for j in jobs if j["id"] == t["job_id"] and j["src"] == t["src"]), None):
-                job["trashed_until"] = None
-    if due:
-        save_jobs()

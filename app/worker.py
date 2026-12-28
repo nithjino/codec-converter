@@ -1,4 +1,4 @@
-"""Runs the queue's jobs: measure, encode, check, then replace or trash the original, and send notifications."""
+"""Runs the queue's jobs: measure, encode, check, then have the original replaced (replacing.py), and send notifications."""
 import collections
 import json
 import os
@@ -19,18 +19,13 @@ from . import servers
 from .library import (
     CACHE_ROOT,
     MEDIA_ROOT,
-    TRASH_DIR,
     config,
     detect_anime,
-    libraries,
     media,
-    rel,
-    walk,
     with_crop,
 )
 from .queue import (
     Toggle,
-    _links_back,
     count_saved,
     in_window,
     jobs,
@@ -40,8 +35,8 @@ from .queue import (
     queue_state,
     save_jobs,
     set_estimate,
-    trash,
 )
+from .replacing import delete_original, leave_linked
 
 MORE_SAMPLES = 12  # at most, for an Auto job whose estimate is too close to call
 AUTO_MIN_SAVING = 0.10  # Auto jobs that would save less than this are skipped: the file is already efficient
@@ -123,195 +118,8 @@ def _check_space(job, folder: Path, info):
                            f"and its drive has {disk.free / 1024**3:.1f} GB")
 
 
-# ---------- replacing the original: trash, hardlinks, symlinks ----------
-
-def _drive_root(p: Path) -> Path:
-    """The highest folder above p that's still on p's drive, stopping at MEDIA_ROOT."""
-    dev = p.stat().st_dev
-    root = p.parent
-    while root != MEDIA_ROOT and root.parent.stat().st_dev == dev:
-        root = root.parent
-    return root
-
-
-def _to_trash(job, src: Path, links: list[Path] | None = None):
-    """Move src into the trash folder at the top of its own drive: a rename, never a copy.
-    links: the names that were hardlinks of src and now belong to the encode, for Restore."""
-    root = _drive_root(src)
-    to = root / TRASH_DIR / f"{int(time.time())}-{job['id']}" / src.relative_to(root)
-    entry = {"job_id": job["id"], "src": job["src"], "path": rel(to), "until": time.time() + config["trash_days"] * 86400,
-             "links": [rel(p) for p in links or []]}
-    with jobs_cv:
-        trash.insert(0, entry)  # first: _trash_entry must find it before one left by a crash just before the move
-        job["trashed_until"] = entry["until"]
-    try:
-        if not save_jobs():  # before the move: a crash right after it must not lose track of the file
-            raise OSError("the list of trashed files couldn't be saved")
-        to.parent.mkdir(parents=True, exist_ok=True)
-        src.rename(to)
-    except OSError as e:
-        with jobs_cv:
-            trash.remove(entry)
-            job["trashed_until"] = None
-        raise RuntimeError(f"couldn't move it to the trash: {e}") from e
-    ff.sync(to.parent)
-
-
-def _other_links(src: Path) -> list[Path]:
-    """Every other name of src's file, found by inode on src's drive under MEDIA_ROOT."""
-    st = src.stat()
-    found, dirs = [], [_drive_root(src)]
-    while dirs and len(found) < st.st_nlink - 1:  # stop once every link is found
-        try:
-            with os.scandir(dirs.pop()) as it:
-                for e in it:
-                    s = e.stat(follow_symlinks=False)
-                    if s.st_dev != st.st_dev:
-                        continue  # another drive: hardlinks can't cross it
-                    if e.is_dir(follow_symlinks=False):
-                        dirs.append(Path(e.path))
-                    elif s.st_ino == st.st_ino and Path(e.path) != src:
-                        found.append(Path(e.path))
-        except OSError:
-            continue  # unreadable folder: a link inside it stays unfound, which keeps the original
-    return found
-
-
-LINKS_SECONDS = 3600
-_links: tuple[float, list[Path]] | None = None  # when the libraries were last searched for symlinks, and those found
-_links_lock = threading.Lock()  # two jobs finishing together share one search
-
-
-def _library_links() -> list[Path]:
-    """Every symlink in the libraries. shortcut: remembered for LINKS_SECONDS, because a search can take minutes on a
-    big library, so a link made since then is missed and left pointing at nothing; watch the folders if that shows up."""
-    global _links
-    with _links_lock:
-        now = time.monotonic()
-        if _links is None or now - _links[0] > LINKS_SECONDS:
-            _links = now, [Path(e.path) for n in libraries() for e in walk(MEDIA_ROOT / n) if e.is_symlink()]
-        return _links[1]
-
-
-def _symlinks_to(targets: set[Path]) -> list[tuple[Path, Path]]:
-    """(link, target) for each symlink in the libraries that leads to one of targets, directly or through other links."""
-    found = []
-    for p in _library_links():
-        with suppress(OSError, RuntimeError):  # a broken or looping link
-            if p.is_symlink() and (t := p.resolve()) in targets:
-                found.append((p, t))
-    return found
-
-
-def _repoint(job, links: list[tuple[Path, Path]], moved: dict[Path, Path], final: Path):
-    """Point each symlink that led to the deleted original (or to a hardlink of it, now renamed per moved) at the
-    encode: same folder and name, the encode's extension, and an absolute or relative target like the link had."""
-    for p, was in links:
-        to = moved.get(was, final)
-        if to == was:  # the encode took that very name: the link already works
-            continue
-        new = p.with_suffix(final.suffix)
-        try:
-            if new != p and (new.exists() or new.is_symlink()):
-                raise RuntimeError(f"{rel(new)} already exists")
-            target = str(to) if os.path.isabs(os.readlink(p)) else os.path.relpath(to, p.parent)
-            tmp = new.with_name(f".{new.name}.relink")
-            tmp.unlink(missing_ok=True)
-            tmp.symlink_to(target)
-            tmp.replace(new)  # atomic: the name never goes missing
-            if new != p:
-                p.unlink()
-            job["relinked"].append(rel(new))
-        except (OSError, RuntimeError) as e:  # the encode is fine; this link still points at the deleted original
-            job["error"] = "; ".join(filter(None, [job["error"], f"symlink {rel(p)} not updated: {e}"]))
-
-
-OTHER_LINKS = "it has other hardlinks, such as a torrent that may still be seeding"
-
-
-def _leave_linked(job, src: Path) -> bool:
-    """Whether to leave this original alone because other hardlinks share its data; then the job is skipped, or held
-    until release_unlinked finds them gone. Before the encode, which would only take up more space."""
-    if not job.get("delete_original") or job.get("linked", "follow") == "follow" or src.stat().st_nlink == 1:
-        return False
-    with jobs_cv:
-        if job["state"] == "running":  # not cancelled meanwhile
-            if job["linked"] == "skip":
-                job.update(state="skipped", error=f"{OTHER_LINKS}; left as it is")
-            else:
-                job.update(state="held", waits_for_links=True, error=f"{OTHER_LINKS}; it starts within an hour of them going")
-    return True
-
-
 class Bigger(Exception):
     """An encode that came out no smaller than its original: never checked, never replaces it."""
-
-
-def _delete_original(job, src, dst, info):
-    """Delete the source only when the finished output plays as long as it does; otherwise keep it and say why.
-    Other hardlinks of the source (e.g. a sorted library) would keep its data on disk, so each is first
-    swapped for a hardlink to the output: same folder and name, the output's extension. Symlinks to the source are
-    pointed at the output once it has its final name. When the source is kept after all, so are its hardlinks."""
-    ext, hard = dst.suffix, []
-    try:
-        if info.get("clip"):  # refused when it's queued too
-            raise RuntimeError("the encode is only a part of it")
-        if lost := ff.mp4_losses(job["settings"], info):
-            raise RuntimeError(f"an MP4 can't hold its {', '.join(lost)}")
-        if lost := ff.hdr_losses(job["settings"], info):
-            raise RuntimeError(f"the encode doesn't have its {' and '.join(lost)}")
-        if src.is_symlink():  # queued before links were resolved: deleting it would free nothing
-            raise RuntimeError(f"it's a symlink to {src.resolve()}; queue that file to replace it")
-        if job.get("src_key") and ff.file_key(src) != job["src_key"]:  # replaced or edited (an upgrade, a tagger)
-            raise RuntimeError("it changed while it was being encoded, so the encode may be of the old file")
-        got = ff.probe(dst)["duration"]
-        # only shorter is a loss: a longer one means the source's header understated it, and its frames are matched
-        if info["duration"] - got > max(2.0, 0.01 * info["duration"]):
-            raise RuntimeError(f"output runs {got:.0f} s, source {info['duration']:.0f} s")
-        if (n := src.stat().st_nlink - 1) > 0:
-            if job.get("linked", "follow") != "follow":  # checked before the encode too: this one was made meanwhile
-                raise RuntimeError(OTHER_LINKS)
-            hard = _other_links(src)
-            if len(hard) != n:
-                raise RuntimeError(f"found {len(hard)} of its {n} other hardlink(s) under the media folder")
-            if dst.stat().st_dev != src.stat().st_dev:
-                raise RuntimeError("it has other hardlinks and the output is on another drive, so they can't point at it")
-            if taken := [p for p in hard if p.with_suffix(ext) != p and p.with_suffix(ext).exists()]:
-                raise RuntimeError(f"{rel(taken[0].with_suffix(ext))} already exists")
-            for p in hard:
-                new = p.with_suffix(ext)
-                tmp = new.with_name(f".{new.name}.relink")
-                tmp.unlink(missing_ok=True)
-                os.link(dst, tmp)
-                tmp.replace(new)  # atomic: the name never goes missing
-                job["relinked"].append(rel(new))
-                if new != p:
-                    p.unlink()
-                ff.sync(new.parent)
-            if src.stat().st_nlink > 1:
-                raise RuntimeError("a new hardlink to it appeared while relinking")
-        links = _symlinks_to({src.resolve(), *hard})  # a relinked hardlink's old name resolves to itself
-        if job.get("trash"):
-            _to_trash(job, src, hard)
-        else:
-            src.unlink()
-        ff.sync(src.parent)
-        job["original_deleted"] = True
-    except Exception as e:  # noqa: BLE001 - the encode itself succeeded; only the delete is abandoned
-        job["error"] = f"original kept: {e}"
-        _links_back(job, [rel(p) for p in hard if rel(p.with_suffix(ext)) in job["relinked"]], src)
-        return
-    if job.get("rename"):
-        final = src.with_suffix(ext)
-        try:
-            if final.exists():  # e.g. the source was X.mp4 and an X.mkv is there too
-                raise RuntimeError(f"{rel(final)} already exists")
-            dst.rename(final)  # same inode, so relinked hardlinks still point at the encode
-            ff.sync(final.parent)
-            job.update(dst=rel(final), renamed=True)
-        except Exception as e:  # noqa: BLE001 - the encode is fine under its -encoded name
-            job["error"] = f"kept the -encoded name: {e}"
-    _repoint(job, links, {p: p.with_suffix(ext) for p in hard}, media(job["dst"]))
 
 
 # ---------- progress and notifications ----------
@@ -459,7 +267,7 @@ def _run_job(job):
             job["state"] = "skipped"
             job["error"] = f"already {'converted' if copy else 'encoded'} by codec-converter"
             return
-        if not resume and _leave_linked(job, src):
+        if not resume and leave_linked(job, src):
             return
         info = ff.trimmed(info, job["settings"].get("trim"))
         if job["settings"].get("anime", False) is None:  # decided once and kept, so a retry encodes the same
@@ -554,7 +362,7 @@ def _run_job(job):
         elif bad:
             job["error"] = f"original kept: {bad}" if job.get("delete_original") else f"check failed: {bad}"
         elif job.get("delete_original"):
-            _delete_original(job, src, dst, info)
+            delete_original(job, src, dst, info)
             if job["original_deleted"]:
                 servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in job["relinked"])])
         with jobs_cv:
