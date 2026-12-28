@@ -1,4 +1,4 @@
-"""Turning settings into ffmpeg arguments, and what to recommend: app/ffmpeg/commands.py."""
+"""Turning settings into ffmpeg arguments, and what to recommend: app/ffmpeg/commands.py, sizes.py and hdr.py."""
 import itertools
 
 import pytest
@@ -38,10 +38,10 @@ def test_hdr_args_keep_10bit_and_colour():
 
 
 def test_downscale_args():
-    assert ff.commands.scaled_size(HDR_INFO, None) is None
-    assert ff.commands.scaled_size(HDR_INFO, 2160) is None  # never upscale
-    assert ff.commands.scaled_size(HDR_INFO, 1080) == (1920, 1080)
-    assert ff.commands.scaled_size({**HDR_INFO, "width": 1998, "height": 1080}, 720) == (1332, 720)  # even width
+    assert ff.sizes.scaled_size(HDR_INFO, None) is None
+    assert ff.sizes.scaled_size(HDR_INFO, 2160) is None  # never upscale
+    assert ff.sizes.scaled_size(HDR_INFO, 1080) == (1920, 1080)
+    assert ff.sizes.scaled_size({**HDR_INFO, "width": 1998, "height": 1080}, 720) == (1332, 720)  # even width
     v = ff.video_args({"encoder": "hevc_vaapi", "quality": 24, "max_height": 1080}, HDR_INFO)
     assert v[v.index("-vf") + 1] == LABEL + ",format=p010|vaapi,hwupload,scale_vaapi=w=1920:h=1080:format=p010"
     c = ff.video_args({"encoder": "libx265", "quality": 24, "max_height": 720}, HDR_INFO)
@@ -50,7 +50,7 @@ def test_downscale_args():
     assert plain[plain.index("-vf") + 1] == LABEL  # nothing else touches the picture
     assert ff.settings_key({"encoder": "libx265", "max_height": 720}) != ff.settings_key({"encoder": "libx265"})
     with pytest.raises(ValueError):
-        ff.commands.scaled_size(HDR_INFO, 999)
+        ff.sizes.scaled_size(HDR_INFO, 999)
 
 
 def test_recommend():
@@ -259,8 +259,8 @@ def test_film_grain_only_where_an_encoder_can():
 
 def test_label_names_only_what_the_file_says():
     def of(hdr=False, **color):
-        return ff.commands.label({"hdr": hdr, "color": {"color_primaries": None, "color_transfer": None, "color_space": None, **color}})
+        return ff.hdr.label({"hdr": hdr, "color": {"color_primaries": None, "color_transfer": None, "color_space": None, **color}})
     assert of() == of(color_primaries="reserved", color_space="unknown") == []  # setparams refuses "reserved"
     assert of(color_space="smpte170m", color_transfer="bt709") == ["setparams=color_trc=bt709:colorspace=smpte170m"]
     assert of(True, color_transfer="smpte2084") == ["setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"]
-    assert ff.commands.label({"hdr": True, "dv_only": True, "color": {"color_transfer": "smpte2084"}}) == []
+    assert ff.hdr.label({"hdr": True, "dv_only": True, "color": {"color_transfer": "smpte2084"}}) == []

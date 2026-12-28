@@ -18,13 +18,12 @@ from .commands import (
     encode_cmd,
     fit,
     gpu_decodes,
-    keeps_dv,
     length,
     ten_bit,
-    tonemaps,
     video_args,
 )
 from .encoders import SOURCE_IN, _stderr, run
+from .hdr import keeps_dv, tonemaps
 from .probing import _chapters, is_mp4, output_streams, probe, side_data, stereo_source
 from .quality import Cancelled
 from .stills import _check, _check_video_goes_on

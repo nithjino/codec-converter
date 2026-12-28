@@ -50,7 +50,9 @@ Everything that runs ffmpeg is in `app/ffmpeg/`, and the files above call it as 
 | `options.py` | The switches that change while the app runs, such as GPU decoding |
 | `encoders.py` | The encoder list, and which ones work on this machine |
 | `probing.py` | Reads a file's details, and picks the tracks to keep |
-| `commands.py` | Turns settings into ffmpeg arguments: size, audio, size limit, HDR to SDR |
+| `sizes.py` | The size of the encoded picture: cropped, scaled down |
+| `hdr.py` | What an encode keeps of a video's HDR, and turning HDR into SDR |
+| `commands.py` | Turns settings into ffmpeg arguments: video, audio, size limit |
 | `stills.py` | Stills, clips and samples for the previews, black bars |
 | `quality.py` | VMAF, the quality search, the size estimate |
 | `encoding.py` | The full encode, and the checks on its output |
@@ -75,7 +77,7 @@ The page is `app/static/`: `index.html`, `style.css` and these scripts, with no 
 
 The scripts share their names, and `index.html` loads them in order. Code that runs as a file loads can only use names from the files above it. To find the code behind a button, search `app/static` for its `id`. To follow it to the server, search `app/` for the `/api/...` address it calls.
 
-The tests are in `tests/`, one file for each app file. For example, `tests/test_queue.py` tests `app/queue.py`. `test_replacing.py` covers the part of `worker.py` that deletes or keeps originals. Shared helpers are in `helpers.py`, and the shared videos in `conftest.py`. To test one file:
+The tests are in `tests/`, one file for each app file. For example, `tests/test_queue.py` tests `app/queue.py`. `test_commands.py` also covers `sizes.py` and `hdr.py`. `test_replacing.py` covers the part of `worker.py` that deletes or keeps originals. Shared helpers are in `helpers.py`, and the shared videos in `conftest.py`. To test one file:
 
 ```bash
 .venv/bin/python -m pytest -q tests/test_queue.py

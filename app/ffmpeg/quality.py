@@ -5,19 +5,11 @@ import re
 import statistics
 from pathlib import Path
 
-from .commands import (
-    STEREO_KBPS,
-    _tonemap,
-    _tonemapper,
-    crop_of,
-    length,
-    out_size,
-    prepare,
-    tonemapper_for,
-    tonemaps,
-)
+from .commands import STEREO_KBPS, length, prepare
 from .encoders import ENCODERS, SAMPLE_SECONDS, SOURCE_IN, run
+from .hdr import _tonemap, _tonemapper, tonemapper_for, tonemaps
 from .probing import _seek, _ss, kept_streams, stereo_source
+from .sizes import crop_of, out_size
 from .stills import _encode_clip, _intact, _lock_for, settings_key
 
 

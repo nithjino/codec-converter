@@ -9,23 +9,21 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import options
-from .commands import (
-    DEINT,
+from .commands import DEINT, gpu_decodes, video_args
+from .encoders import SAMPLE_SECONDS, SOURCE_IN, ToolBroken, _hw_input_args, run
+from .hdr import (
     SDR_TAGS,
     _tonemap,
     _tonemapper,
-    crop_of,
     dv_to_hdr10,
-    gpu_decodes,
     keeps_dv,
     label,
     tonemap_args,
     tonemapper_for,
     tonemaps,
-    video_args,
 )
-from .encoders import SAMPLE_SECONDS, SOURCE_IN, ToolBroken, _hw_input_args, run
 from .probing import _seek, _ss
+from .sizes import crop_of
 
 
 def detect_avif():

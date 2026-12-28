@@ -386,8 +386,8 @@ def test_upright_phone_clips_encode_upright_and_copies_keep_the_tag(phone, tmp_p
     assert (out["width"], out["height"], out["rotation"], out["tagged"]) == (360, 640, 0, True)
     out = _made(phone, tmp_path / f"c.{container}", {"encoder": "copy", "quality": 0, "container": container})
     assert out["rotation"] == info["rotation"] and out["remuxed"] and not out["tagged"]  # so it can still be encoded
-    assert ff.commands.scaled_size({**info, "width": 1080, "height": 1920}, 1080) is None  # upright 1080p is 1080p
-    assert ff.commands.scaled_size({**info, "width": 1080, "height": 1920}, 720) == (720, 1280)
+    assert ff.sizes.scaled_size({**info, "width": 1080, "height": 1920}, 1080) is None  # upright 1080p is 1080p
+    assert ff.sizes.scaled_size({**info, "width": 1080, "height": 1920}, 720) == (720, 1280)
 
 
 def test_mp4_converts_what_it_cannot_hold_and_says_so(tmp_path):

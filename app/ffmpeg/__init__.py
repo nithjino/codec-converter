@@ -1,28 +1,19 @@
 """Everything that runs ffmpeg and ffprobe. The rest of the app uses it as ff.probe, ff.encode and so on.
 
 These are the names the rest of the app uses; to use another one there, add it here. Inside this folder, each file imports
-only from files before it in this order: options, encoders, probing, commands, stills, quality, encoding."""
+only from files before it in this order: options, encoders, probing, sizes, hdr, commands, stills, quality, encoding."""
 # ruff: noqa: F401 - imported for the rest of the app
 from . import options
 from .commands import (
     AUDIO_CODECS,
-    MAX_HEIGHTS,
-    _tonemap,
     audio_retry_settings,
-    detect_tonemapper,
-    dv_to_hdr10,
     fit,
     gpu_decodes,
-    hdr_losses,
-    hdr_report,
     length,
     looks_like_anime,
-    out_size,
-    padded_size,
     recommend,
     sample_times,
     screenshot_times,
-    tonemapper_for,
     track_kbps,
     trimmed,
     video_args,
@@ -37,6 +28,14 @@ from .encoding import (
     partial_path,
     sync,
     verify,
+)
+from .hdr import (
+    _tonemap,
+    detect_tonemapper,
+    dv_to_hdr10,
+    hdr_losses,
+    hdr_report,
+    tonemapper_for,
 )
 from .probing import (
     MP4_VIDEO,
@@ -61,6 +60,7 @@ from .quality import (
     score,
     tune,
 )
+from .sizes import MAX_HEIGHTS, out_size, padded_size
 from .stills import (
     detect_avif,
     detect_crop,
