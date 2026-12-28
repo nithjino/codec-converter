@@ -15,8 +15,10 @@ DESIGN.md
 PRODUCT.md
 PLAN*
 
-# images and design docs (mockups): kept local, never committed; only the README's screenshots are published
-docs/
+# images and design docs (mockups): kept local, never committed; only the README's screenshots and pages are published
+docs/*
+!docs/hdr.md
+!docs/code.md
 *.png
 *.jpg
 *.jpeg
