@@ -60,18 +60,16 @@ available: list[str] = []
 detector = detect.Detector(ANIME_MODEL_DIR)
 
 
-def libraries(root: Path = MEDIA_ROOT, names: list[str] | None = None) -> list[str]:
-    names = LIBRARIES if names is None else names
-    if not names:
-        names = sorted(c.name for c in root.iterdir() if c.is_dir() and not c.name.startswith("."))
-    return [n for n in names if "/" not in n and (root / n).is_dir()]
+def libraries() -> list[str]:
+    names = LIBRARIES or sorted(c.name for c in MEDIA_ROOT.iterdir() if c.is_dir() and not c.name.startswith("."))
+    return [n for n in names if "/" not in n and (MEDIA_ROOT / n).is_dir()]
 
 
-def _in_library(p: Path, root: Path = MEDIA_ROOT, names: list[str] | None = None) -> bool:
-    return p.is_relative_to(root) and any(p.is_relative_to((root / n).resolve()) for n in libraries(root, names))
+def _in_library(p: Path) -> bool:
+    return p.is_relative_to(MEDIA_ROOT) and any(p.is_relative_to((MEDIA_ROOT / n).resolve()) for n in libraries())
 
 
-def safe_path(rel: str, root: Path = MEDIA_ROOT, names: list[str] | None = None) -> Path:
+def safe_path(rel: str) -> Path:
     """Resolve a browser-supplied path; it must stay inside one library (blocks .., symlink escapes
     and the other drives that share the mount), or be a quick convert's own file."""
     if rel.startswith(QUICK):
@@ -81,8 +79,8 @@ def safe_path(rel: str, root: Path = MEDIA_ROOT, names: list[str] | None = None)
         if not p.is_file():
             raise HTTPException(404, "that upload is gone: they are kept for a day")
         return p
-    p = (root / rel.lstrip("/")).resolve()
-    if not _in_library(p, root, names):
+    p = (MEDIA_ROOT / rel.lstrip("/")).resolve()
+    if not _in_library(p):
         raise HTTPException(403, "path outside the media libraries")
     if not p.exists():
         raise HTTPException(404, "not found")

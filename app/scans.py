@@ -88,8 +88,9 @@ def _scan(d: Path, keep_going, on_step):
             continue
         found.append({"path": rel(f), "codec": q["codec"], "width": q["width"], "height": q["height"],
                       "size": q["size"], "bitrate": q["bitrate"], "saving": ff.likely_saving(q)})
-        top = d / f.relative_to(d).parts[0]  # the show's folder, or the file itself when it sits directly in d
-        g = groups.setdefault(top.name, {"name": top.name, "path": rel(top), "count": 0, "size": 0, "saving": 0})
+        # the show's folder, or the file itself when it sits directly in d, or elsewhere and d only has a link to it
+        top = d / f.relative_to(d).parts[0] if f.is_relative_to(d) else f
+        g = groups.setdefault(top, {"name": top.name, "path": rel(top), "count": 0, "size": 0, "saving": 0})
         g["count"] += 1
         g["size"] += q["size"]
         g["saving"] += found[-1]["saving"]

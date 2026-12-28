@@ -129,13 +129,13 @@ const ruleNote = (rule, gap) => rule === "worst" ? "every clip"
 const HARD = "a hard stretch (dark scenes, film grain, fast action)";
 function ruleInfo(rule, gap) {
   if (rule === "worst") return { hint: "Every measured clip must reach the target, so the hardest clip decides the quality of the whole file.",
-    warn: "Files come out bigger: one grainy or dark clip pushes the whole file to a higher quality than the rest needs. More files fail with no setting reaching the target, or are skipped as already efficient." };
+    warn: "Files come out bigger: one grainy or dark clip pushes the whole file to a higher quality than the rest needs. More files are skipped, because no setting reaches the target or because they're already efficient." };
   if (rule !== "average") return { hint: "Each file's measured clips must average the target, and no clip may score more than 2 below it, so one hard scene can't hide behind easy ones.", warn: "" };
   if (gap == null) return { hint: "Only the average of the measured clips must reach the target. Files come out smaller.",
     warn: `Easy scenes lift the average, so ${HARD} can score well below the target and look visibly worse than the rest.` };
   const hint = `The measured clips must average the target, and no clip may score more than ${gap} below it.`;
   if (gap === GAP_DEFAULT) return { hint: `${hint} The same as the recommended rule.`, warn: "" };
-  if (gap < GAP_DEFAULT) return { hint, warn: "Stricter than the recommended 2: files come out bigger, and more of them fail with no setting reaching the target." };
+  if (gap < GAP_DEFAULT) return { hint, warn: "Stricter than the recommended 2: files come out bigger, and more of them are skipped because no setting reaches the target." };
   return { hint: `${hint} Files come out smaller.`,
     warn: `A clip may score up to ${gap} below the target, so ${HARD} can look worse than the rest.${gap >= 6 ? " About 6 VMAF points is one just-noticeable difference, so most viewers could see it." : ""}` };
 }

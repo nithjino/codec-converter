@@ -8,27 +8,31 @@ from helpers import empty_app, fresh_main
 from app import ffmpeg as ff
 
 
-def test_safe_path_blocks_escapes(tmp_path):
-    from app.library import safe_path
+def test_safe_path_blocks_escapes(tmp_path, monkeypatch):
+    from app import library
+    safe_path = library.safe_path
     root = tmp_path / "media"
     (root / "show").mkdir(parents=True)
     (root / "show" / "ep.mkv").write_bytes(b"x")
     (tmp_path / "secret").write_text("s")
     (root / "link").symlink_to(tmp_path / "secret")
     root = root.resolve()
-    assert safe_path("show/ep.mkv", root, []) == root / "show" / "ep.mkv"
-    assert safe_path("/show/ep.mkv", root, []) == root / "show" / "ep.mkv"  # leading slash stays inside root
+    monkeypatch.setattr(library, "MEDIA_ROOT", root)
+    monkeypatch.setattr(library, "LIBRARIES", [])
+    assert safe_path("show/ep.mkv") == root / "show" / "ep.mkv"
+    assert safe_path("/show/ep.mkv") == root / "show" / "ep.mkv"  # leading slash stays inside root
     for bad in ("../secret", "show/../../secret", "link"):
         with pytest.raises(HTTPException) as e:
-            safe_path(bad, root, [])
+            safe_path(bad)
         assert e.value.status_code == 403
     # with a library list, other drives sharing the mount (and the root itself) are off limits
+    monkeypatch.setattr(library, "LIBRARIES", ["show"])
     (root / "OtherDrive").mkdir()
     (root / "OtherDrive" / "x.mkv").write_bytes(b"x")
-    assert safe_path("show/ep.mkv", root, ["show"]) == root / "show" / "ep.mkv"
+    assert safe_path("show/ep.mkv") == root / "show" / "ep.mkv"
     for bad in ("OtherDrive/x.mkv", "", "show/../OtherDrive"):
         with pytest.raises(HTTPException) as e:
-            safe_path(bad, root, ["show"])
+            safe_path(bad)
         assert e.value.status_code == 403
 
 

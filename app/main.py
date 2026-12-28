@@ -1,6 +1,6 @@
 """Starts the app: the web server, the background threads, the page's own settings and the preview cache's cleanup.
 
-Each feature has its own file here, and README.md says which. A feature's web addresses are on its router."""
+Each feature has its own file here, and docs/code.md says which. A feature's web addresses are on its router."""
 import json
 import os
 import shutil

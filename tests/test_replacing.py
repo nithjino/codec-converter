@@ -126,6 +126,32 @@ def test_hardlinks_follow_the_encode(replacing, tmp_path):
     assert [p.name for p in lib.iterdir()] == ["ep1.mkv"]  # no .relink temp left behind
 
 
+def test_hardlinks_stay_when_the_original_does(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src = (root / "Show" / "S01" / "ep1.mkv").rename(root / "Show" / "S01" / "ep1.mp4")
+    dst = src.with_name("ep1-encoded.mkv")
+    shutil.copy(src, dst)
+    links = [root / "Movies" / "a.mp4", root / "Movies" / "b.mkv"]  # one is renamed for the encode, one keeps its name
+    for p in links:
+        os.link(src, p)
+    def job():
+        return {"id": 1, "src": "Show/S01/ep1.mp4", "dst": main.library.rel(dst), "settings": {}, "error": None, "relinked": [],
+                "original_deleted": False, "trash": True, "trashed_until": None}
+    def kept(j, why):
+        assert why in j["error"] and not j["original_deleted"] and j["relinked"] == [] and not main.queue.trash, j
+        assert src.stat().st_nlink == 3 and all(p.samefile(src) for p in links) and not (root / "Movies" / "a.mkv").exists()
+    (root / main.library.TRASH_DIR).write_bytes(b"")  # a file in the way: the trash folder can't be made
+    j = job()
+    main.worker._delete_original(j, src, dst, ff.probe(src))
+    kept(j, "couldn't move it to the trash")
+    (root / main.library.TRASH_DIR).unlink()
+    monkeypatch.setattr(main.worker, "_save_jobs", lambda: False)  # a full disk: Restore couldn't find it after a restart
+    j = job()
+    main.worker._delete_original(j, src, dst, ff.probe(src))
+    kept(j, "couldn't be saved")
+
+
 def test_linked_originals_can_be_skipped_or_wait(replacing, monkeypatch):
     r, queue = replacing, replacing.main.queue
     fake_encode(r.main, monkeypatch, 100)

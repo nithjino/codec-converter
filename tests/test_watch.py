@@ -27,8 +27,14 @@ def test_watch_queues_only_new_files(clip, tmp_path, monkeypatch):
         assert c.post("/api/watches", json={**job, "paths": ["Show/S01/ep1.mkv"]}).status_code == 400
         assert c.post("/api/watches", json={**job, "encoder": "nope"}).status_code == 400
         assert not c.get("/api/watches").json()
-        r = c.post("/api/watches", json=job).json()  # queues what's there now
-        assert len(r["added"]) == 1 and r["watch"]["path"] == "Show" and "seen" not in r["watch"]
+        arrive("half.mkv", settled=False)  # still downloading when the folder is watched
+        os.utime(s01 / "ep1.mkv", (old, old))
+        (s01 / os.fsdecode(b"M\xe1s.mkv")).write_bytes(b"x")
+        r = c.post("/api/watches", json=job).json()  # queues what's there now, in the background
+        assert r["added"] == [] and r["watch"]["path"] == "Show" and "seen" not in r["watch"] and r["bad_names"] == ["Show/S01/M\ufffds.mkv"]
+        poll(lambda: main.queue.jobs, bool)
+        assert [j["src"] for j in main.queue.jobs] == ["Show/S01/ep1.mkv"]
+        (s01 / "half.mkv").unlink()
         assert c.post("/api/watches", json=job).status_code == 409
         main.watch._watch_pass()
         assert len(main.queue.jobs) == 1
@@ -43,7 +49,7 @@ def test_watch_queues_only_new_files(clip, tmp_path, monkeypatch):
         main.watch._watch_pass()
         assert len(main.queue.jobs) == 2
         w = c.get("/api/watches").json()[0]
-        assert w["added"] == 1 and w["error"] is None and w["last_check"], w
+        assert w["added"] == 2 and w["error"] is None and w["last_check"], w
 
     main = fresh_main()  # a restart keeps the watch and what it has seen
     with signed_in(main) as c:

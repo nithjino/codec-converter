@@ -3,6 +3,7 @@ import collections
 import json
 import os
 import re
+import shutil
 import signal
 import threading
 import time
@@ -31,6 +32,7 @@ from .queue import (
     Toggle,
     _count,
     _jobs_cv,
+    _links_back,
     _procs,
     _save_jobs,
     _set_estimate,
@@ -65,7 +67,8 @@ def _auto_quality(job, src, info):
     job["vmaf"] = {"vmaf": r["vmaf"], "worst": r["worst"]}
     samples = list(zip(r["bytes"], r["secs"]))
     est = ff.estimate(samples, info, s["audio"])
-    if est["low"] is not None and est["low"] < job["size_in"] * (1 - AUTO_MIN_SAVING) < est["high"]:
+    fussy = not job.get("allow_bigger")  # else it's converted however little that saves
+    if fussy and est["low"] is not None and est["low"] < job["size_in"] * (1 - AUTO_MIN_SAVING) < est["high"]:
         # too close to call: sample more spots, which costs seconds, before encoding or skipping the whole file
         job["phase"] = "estimating"
         times = ff.sample_times(info)
@@ -78,7 +81,7 @@ def _auto_quality(job, src, info):
     _set_estimate(job, est)
     job["phase"] = "encoding"
     saving = 1 - job["estimate"] / job["size_in"]
-    if saving < AUTO_MIN_SAVING:
+    if fussy and saving < AUTO_MIN_SAVING:
         job["state"] = "skipped"
         job["error"] = f"would only save {saving:.0%} at VMAF {t:g}: already efficient"
         return
@@ -109,6 +112,17 @@ def _check_size(job, src, info):
         job["error"] = f"estimated output is {job['estimate'] / job['size_in'] - 1:.0%} bigger than the original"
 
 
+def _check_space(job, folder: Path, info):
+    """Raises when the encode won't fit on its drive: ffmpeg would only find out hours later.
+    shortcut: doesn't count what encodes running beside it still have to write; add theirs up if drives still fill."""
+    need = job["estimate"] or job["size_in"] * ff.length(info) / info["duration"]
+    need = min(need, job["settings"].get("fit_bytes", need))
+    disk = shutil.disk_usage(folder)
+    if disk.total and disk.free < need:  # total 0: a network mount that doesn't say
+        raise RuntimeError(f"not enough free space for the encode: it needs about {need / 1024**3:.1f} GB, "
+                           f"and its drive has {disk.free / 1024**3:.1f} GB")
+
+
 # ---------- replacing the original: trash, hardlinks, symlinks ----------
 
 def _drive_root(p: Path) -> Path:
@@ -130,8 +144,9 @@ def _to_trash(job, src: Path, links: list[Path] | None = None):
     with _jobs_cv:
         trash.insert(0, entry)  # first: _trash_entry must find it before one left by a crash just before the move
         job["trashed_until"] = entry["until"]
-    _save_jobs()  # before the move: a crash right after it must not lose track of the file
     try:
+        if not _save_jobs():  # before the move: a crash right after it must not lose track of the file
+            raise OSError("the list of trashed files couldn't be saved")
         to.parent.mkdir(parents=True, exist_ok=True)
         src.rename(to)
     except OSError as e:
@@ -236,8 +251,8 @@ def _delete_original(job, src, dst, info):
     """Delete the source only when the finished output plays as long as it does; otherwise keep it and say why.
     Other hardlinks of the source (e.g. a sorted library) would keep its data on disk, so each is first
     swapped for a hardlink to the output: same folder and name, the output's extension. Symlinks to the source are
-    pointed at the output once it has its final name."""
-    ext = dst.suffix
+    pointed at the output once it has its final name. When the source is kept after all, so are its hardlinks."""
+    ext, hard = dst.suffix, []
     try:
         if info.get("clip"):  # refused when it's queued too
             raise RuntimeError("the encode is only a part of it")
@@ -250,7 +265,6 @@ def _delete_original(job, src, dst, info):
         if job.get("src_key") and ff.file_key(src) != job["src_key"]:  # replaced or edited (an upgrade, a tagger)
             raise RuntimeError("it changed while it was being encoded, so the encode may be of the old file")
         got = ff.probe(dst)["duration"]
-        hard = []
         # only shorter is a loss: a longer one means the source's header understated it, and its frames are matched
         if info["duration"] - got > max(2.0, 0.01 * info["duration"]):
             raise RuntimeError(f"output runs {got:.0f} s, source {info['duration']:.0f} s")
@@ -270,10 +284,10 @@ def _delete_original(job, src, dst, info):
                 tmp.unlink(missing_ok=True)
                 os.link(dst, tmp)
                 tmp.replace(new)  # atomic: the name never goes missing
+                job["relinked"].append(rel(new))
                 if new != p:
                     p.unlink()
                 ff.sync(new.parent)
-                job["relinked"].append(rel(new))
             if src.stat().st_nlink > 1:
                 raise RuntimeError("a new hardlink to it appeared while relinking")
         links = _symlinks_to({src.resolve(), *hard})  # a relinked hardlink's old name resolves to itself
@@ -285,6 +299,7 @@ def _delete_original(job, src, dst, info):
         job["original_deleted"] = True
     except Exception as e:  # noqa: BLE001 - the encode itself succeeded; only the delete is abandoned
         job["error"] = f"original kept: {e}"
+        _links_back(job, [rel(p) for p in hard if rel(p.with_suffix(ext)) in job["relinked"]], src)
         return
     if job.get("rename"):
         final = src.with_suffix(ext)
@@ -375,7 +390,7 @@ def _after_job(job):
     _notify("Queue finished", ", ".join(parts))
 
 
-# ---------- the loop each worker thread runs ----------
+# ---------- running jobs ----------
 
 def _may_start() -> bool:
     return (not queue_state["paused"] and not queue_state["watching"]
@@ -423,6 +438,149 @@ def _next_job():
     return next((j for j in waiting if j.get("quick")), waiting[0] if waiting and _may_start() else None)
 
 
+def _run_job(job):
+    """One job from start to finish. Whatever goes wrong ends up on the job, never in the worker's loop."""
+    _save_jobs()
+    dst = media(job["dst"])
+    resume = job.pop("check_only", False)
+    try:
+        if dst.exists() and not resume:
+            job["state"] = "skipped"
+            job["error"] = "output already exists"
+            return
+        src = media(job["src"])
+        if not resume:  # a resumed check keeps the key of the file it encoded
+            job["src_key"] = ff.file_key(src)  # before the probe: a change after this keeps the original
+        info = ff.probe(src)
+        job["size_in"] = info["size"]  # it may have been replaced while the job waited
+        copy = job["settings"]["encoder"] == "copy"
+        # our own encode under the original's name, or a copy already made; a dropped file is converted regardless
+        if not job.get("quick") and (info["remuxed"] if copy else info["tagged"]):
+            job["state"] = "skipped"
+            job["error"] = f"already {'converted' if copy else 'encoded'} by codec-converter"
+            return
+        if not resume and _leave_linked(job, src):
+            return
+        info = ff.trimmed(info, job["settings"].get("trim"))
+        if job["settings"].get("anime", False) is None:  # decided once and kept, so a retry encodes the same
+            job["settings"] = {**job["settings"],
+                               "anime": detect_anime(src, info, CACHE_ROOT / ff.file_key(src))}
+        if job["settings"].get("crop") is True:  # measured once; the box is kept, so a retry encodes the same
+            job["settings"] = with_crop(job["settings"], src, info, CACHE_ROOT / ff.file_key(src))
+        job["hdr"] = ff.hdr_report(job["settings"], info)
+        # both read once, so turning them off in Settings can't fail this job midway; not saved with the job: a retry
+        # goes by the setting again
+        info = {**info, "deinterlace": ff.options.DEINTERLACE}
+        gpu_decode = ff.gpu_decodes(job["settings"], info)
+        if resume:
+            pass
+        elif job["settings"].get("auto_target") is not None and job["settings"]["quality"] is None:
+            _auto_quality(job, src, info)
+        elif not job.get("allow_bigger"):
+            _check_size(job, src, info)
+        if job["state"] != "running":
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)  # an output folder mirrors the source tree
+        if not resume:
+            _check_space(job, dst.parent, info)
+
+        def set_proc(p):
+            with _jobs_cv:
+                _procs[job["id"]] = p
+                if job["state"] == "cancelled":  # cancelled before ffmpeg started
+                    p.kill()
+                elif job.get("paused"):  # paused while measuring or estimating: freeze it from the start
+                    p.send_signal(signal.SIGSTOP)
+
+        def encode_and_check(encode=True, gpu_decode=True):
+            """The encode, then its checks: the error it failed with, or None. A bigger encode isn't checked."""
+            job["phase"] = "encoding"
+            fussy = not job.get("allow_bigger")
+            try:
+                job["size_out"] = (ff.encode(src, dst, job["settings"], info, on_progress=_progress(job, ff.length(info)),
+                                             set_proc=set_proc, gpu_decode=gpu_decode,
+                                             stop_over=job["size_in"] if fussy and job.get("delete_bigger", True) else None)
+                                   if encode else dst.stat().st_size)
+            except ff.Outgrown as e:
+                return Bigger(str(e))
+            job["progress"] = 1.0
+            if fussy and job["size_out"] >= job["size_in"]:
+                return Bigger(f"the encode came out {job['size_out'] / job['size_in'] - 1:.0%} bigger than the original")
+            job["phase"] = "verifying"
+            _save_jobs()  # with the settings this encode used: a restart from here checks it instead of encoding again
+            try:
+                keys = ff.check_output(src, info, dst, job["settings"])
+                started = time.monotonic()
+                # the output's own length: an AVI's header can state less than the file holds
+                ff.verify(dst, ff.quick_info(dst)["duration"], job.get("thorough_check", False), keys)
+                # this machine's real speed, for the page's time estimate; a short clip mostly times start-ups
+                if job.get("thorough_check") and ff.length(info) >= 300:
+                    w, h = ff.out_size(job["settings"], info)
+                    queue_state["thorough_speed"] = round(
+                        ff.length(info) * (info["fps"] or 24) * w * h / max(1.0, time.monotonic() - started))
+            except ff.ToolBroken:  # says nothing about the encode: the queue pauses and this check runs again
+                raise
+            except Exception as e:  # noqa: BLE001 - a timeout counts as failing the check too
+                return e
+            return None
+
+        bad = encode_and_check(encode=not resume, gpu_decode=gpu_decode)
+        if (isinstance(bad, RuntimeError) and not isinstance(bad, ff.AudioBroken) and job["state"] != "cancelled"
+                and gpu_decode):
+            gpu_decode = False  # the checks decode on the CPU, and the GPU may have decoded a frame differently
+            dst.unlink(missing_ok=True)
+            bad = encode_and_check(gpu_decode=False)
+        retry = queue_state["audio_retry"]
+        if (isinstance(bad, ff.AudioBroken) and retry and job["state"] != "cancelled"
+                and (job["settings"].get("audio") or {}).get("mode", "copy") == "copy"):
+            dst.unlink(missing_ok=True)
+            job["settings"] = ff.audio_retry_settings(job["settings"], info, retry)  # a retry encodes the same
+            bad = encode_and_check(gpu_decode=gpu_decode)
+        with _jobs_cv:
+            if job["state"] == "cancelled":  # cancelled while checking: keep the output and the original
+                return
+            if not bad and job.get("delete_original"):
+                job["phase"] = "replacing"  # from here Cancel is refused: it could no longer keep the original
+        if isinstance(bad, Bigger):  # never replaces its original, whatever the job asked
+            if job.get("delete_bigger", True):
+                dst.unlink(missing_ok=True)
+                job["state"] = "skipped"
+                job["error"] = f"{bad}, so it was deleted; original kept"
+                return
+            job["error"] = f"{bad}; original kept"
+        elif bad and job.get("delete_bad_output"):
+            dst.unlink(missing_ok=True)
+            raise RuntimeError(f"encoded file deleted: {bad}")  # failed, so it can be retried
+        elif bad:
+            job["error"] = f"original kept: {bad}" if job.get("delete_original") else f"check failed: {bad}"
+        elif job.get("delete_original"):
+            _delete_original(job, src, dst, info)
+            if job["original_deleted"]:
+                servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in job["relinked"])])
+        with _jobs_cv:
+            _count(job)
+            job["state"] = "done"
+    except ff.ToolBroken as e:  # every job would fail the same way: stop the queue, keep this job in line
+        with _jobs_cv:
+            if job.get("quick") and job["state"] != "cancelled":  # a pause doesn't hold these: it would rerun forever
+                job.update(state="failed", error=str(e))
+            elif job["state"] != "cancelled":
+                # finished encode, unfinished check: check it again instead of skipping it as "already exists"
+                job.update(state="queued", check_only=job.get("phase") == "verifying")
+            queue_state.update(paused=True, reason=str(e))
+        _notify("Queue paused", f"{e}\nRebuild or restart the container, then click Resume all.")
+    except Exception as e:  # noqa: BLE001 - one bad file must not stop the queue; the error is on the job
+        if job["state"] != "cancelled":
+            job["state"] = "failed"
+            job["error"] = str(e)
+    finally:
+        job["paused"] = False
+        job["speed"] = job["eta"] = None
+        _procs.pop(job["id"], None)
+        _save_jobs()
+        _after_job(job)
+
+
 def _worker():
     while True:
         with _jobs_cv:
@@ -430,139 +588,4 @@ def _worker():
             while not (job := _next_job()):
                 _jobs_cv.wait(timeout=60 if config["encode_hours"] else None)
             job.update(state="running", error=None)
-        _save_jobs()
-        dst = media(job["dst"])
-        resume = job.pop("check_only", False)
-        try:
-            if dst.exists() and not resume:
-                job["state"] = "skipped"
-                job["error"] = "output already exists"
-                continue
-            src = media(job["src"])
-            if not resume:  # a resumed check keeps the key of the file it encoded
-                job["src_key"] = ff.file_key(src)  # before the probe: a change after this keeps the original
-            info = ff.probe(src)
-            job["size_in"] = info["size"]  # it may have been replaced while the job waited
-            copy = job["settings"]["encoder"] == "copy"
-            # our own encode under the original's name, or a copy already made; a dropped file is converted regardless
-            if not job.get("quick") and (info["remuxed"] if copy else info["tagged"]):
-                job["state"] = "skipped"
-                job["error"] = f"already {'converted' if copy else 'encoded'} by codec-converter"
-                continue
-            if not resume and _leave_linked(job, src):
-                continue
-            info = ff.trimmed(info, job["settings"].get("trim"))
-            if job["settings"].get("anime", False) is None:  # decided once and kept, so a retry encodes the same
-                job["settings"] = {**job["settings"],
-                                   "anime": detect_anime(src, info, CACHE_ROOT / ff.file_key(src))}
-            if job["settings"].get("crop") is True:  # measured once; the box is kept, so a retry encodes the same
-                job["settings"] = with_crop(job["settings"], src, info, CACHE_ROOT / ff.file_key(src))
-            job["hdr"] = ff.hdr_report(job["settings"], info)
-            # both read once, so turning them off in Settings can't fail this job midway; not saved with the job: a retry
-            # goes by the setting again
-            info = {**info, "deinterlace": ff.options.DEINTERLACE}
-            gpu_decode = ff.gpu_decodes(job["settings"], info)
-            if resume:
-                pass
-            elif job["settings"].get("auto_target") is not None and job["settings"]["quality"] is None:
-                _auto_quality(job, src, info)
-            elif not job.get("allow_bigger"):
-                _check_size(job, src, info)
-            if job["state"] != "running":
-                continue
-            dst.parent.mkdir(parents=True, exist_ok=True)  # an output folder mirrors the source tree
-            def set_proc(p, job=job):  # job bound now: the loop rebinds it later
-                with _jobs_cv:
-                    _procs[job["id"]] = p
-                    if job["state"] == "cancelled":  # cancelled before ffmpeg started
-                        p.kill()
-                    elif job.get("paused"):  # paused while measuring or estimating: freeze it from the start
-                        p.send_signal(signal.SIGSTOP)
-
-            def encode_and_check(job=job, src=src, dst=dst, info=info, set_proc=set_proc, encode=True, gpu_decode=True):
-                """The encode, then its checks: the error it failed with, or None. A bigger encode isn't checked."""
-                job["phase"] = "encoding"
-                fussy = not job.get("allow_bigger")
-                try:
-                    job["size_out"] = (ff.encode(src, dst, job["settings"], info, on_progress=_progress(job, ff.length(info)),
-                                                 set_proc=set_proc, gpu_decode=gpu_decode,
-                                                 stop_over=job["size_in"] if fussy and job.get("delete_bigger", True) else None)
-                                       if encode else dst.stat().st_size)
-                except ff.Outgrown as e:
-                    return Bigger(str(e))
-                job["progress"] = 1.0
-                if fussy and job["size_out"] >= job["size_in"]:
-                    return Bigger(f"the encode came out {job['size_out'] / job['size_in'] - 1:.0%} bigger than the original")
-                job["phase"] = "verifying"
-                _save_jobs()  # with the settings this encode used: a restart from here checks it instead of encoding again
-                try:
-                    keys = ff.check_output(src, info, dst, job["settings"])
-                    started = time.monotonic()
-                    # the output's own length: an AVI's header can state less than the file holds
-                    ff.verify(dst, ff.quick_info(dst)["duration"], job.get("thorough_check", False), keys)
-                    # this machine's real speed, for the page's time estimate; a short clip mostly times start-ups
-                    if job.get("thorough_check") and ff.length(info) >= 300:
-                        w, h = ff.out_size(job["settings"], info)
-                        queue_state["thorough_speed"] = round(
-                            ff.length(info) * (info["fps"] or 24) * w * h / max(1.0, time.monotonic() - started))
-                except ff.ToolBroken:  # says nothing about the encode: the queue pauses and this check runs again
-                    raise
-                except Exception as e:  # noqa: BLE001 - a timeout counts as failing the check too
-                    return e
-                return None
-
-            bad = encode_and_check(encode=not resume, gpu_decode=gpu_decode)
-            if (isinstance(bad, RuntimeError) and not isinstance(bad, ff.AudioBroken) and job["state"] != "cancelled"
-                    and gpu_decode):
-                gpu_decode = False  # the checks decode on the CPU, and the GPU may have decoded a frame differently
-                dst.unlink(missing_ok=True)
-                bad = encode_and_check(gpu_decode=False)
-            retry = queue_state["audio_retry"]
-            if (isinstance(bad, ff.AudioBroken) and retry and job["state"] != "cancelled"
-                    and (job["settings"].get("audio") or {}).get("mode", "copy") == "copy"):
-                dst.unlink(missing_ok=True)
-                job["settings"] = ff.audio_retry_settings(job["settings"], info, retry)  # a retry encodes the same
-                bad = encode_and_check(gpu_decode=gpu_decode)
-            with _jobs_cv:
-                if job["state"] == "cancelled":  # cancelled while checking: keep the output and the original
-                    continue
-                if not bad and job.get("delete_original"):
-                    job["phase"] = "replacing"  # from here Cancel is refused: it could no longer keep the original
-            if isinstance(bad, Bigger):  # never replaces its original, whatever the job asked
-                if job.get("delete_bigger", True):
-                    dst.unlink(missing_ok=True)
-                    job["state"] = "skipped"
-                    job["error"] = f"{bad}, so it was deleted; original kept"
-                    continue
-                job["error"] = f"{bad}; original kept"
-            elif bad and job.get("delete_bad_output"):
-                dst.unlink(missing_ok=True)
-                raise RuntimeError(f"encoded file deleted: {bad}")  # failed, so it can be retried
-            elif bad:
-                job["error"] = f"original kept: {bad}" if job.get("delete_original") else f"check failed: {bad}"
-            elif job.get("delete_original"):
-                _delete_original(job, src, dst, info)
-                if job["original_deleted"]:
-                    servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in job["relinked"])])
-            with _jobs_cv:
-                _count(job)
-                job["state"] = "done"
-        except ff.ToolBroken as e:  # every job would fail the same way: stop the queue, keep this job in line
-            with _jobs_cv:
-                if job.get("quick") and job["state"] != "cancelled":  # a pause doesn't hold these: it would rerun forever
-                    job.update(state="failed", error=str(e))
-                elif job["state"] != "cancelled":
-                    # finished encode, unfinished check: check it again instead of skipping it as "already exists"
-                    job.update(state="queued", check_only=job.get("phase") == "verifying")
-                queue_state.update(paused=True, reason=str(e))
-            _notify("Queue paused", f"{e}\nRebuild or restart the container, then click Resume all.")
-        except Exception as e:  # noqa: BLE001 - one bad file must not stop the queue; the error is on the job
-            if job["state"] != "cancelled":
-                job["state"] = "failed"
-                job["error"] = str(e)
-        finally:
-            job["paused"] = False
-            job["speed"] = job["eta"] = None
-            _procs.pop(job["id"], None)
-            _save_jobs()
-            _after_job(job)
+        _run_job(job)

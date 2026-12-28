@@ -51,7 +51,8 @@ _jobs_cv = threading.Condition()
 _procs: dict[int, subprocess.Popen] = {}
 
 
-def _save_jobs():
+def _save_jobs() -> bool:
+    """Whether everything was saved."""
     with _jobs_cv:  # held for the write too: two threads must not share the tmp file
         try:
             CACHE_ROOT.mkdir(parents=True, exist_ok=True)
@@ -62,6 +63,8 @@ def _save_jobs():
                 tmp.replace(path)  # atomic: a crash mid-write never leaves a corrupt file
         except OSError as e:  # disk full etc.: the queue carries on in memory instead of killing the worker
             print(f"saving the queue failed: {e}", flush=True)
+            return False
+    return True
 
 
 totals = {"before": 0, "after": 0}
@@ -148,7 +151,8 @@ def _load_totals():
     except FileNotFoundError:
         pass
     except ValueError:  # corrupt: trashed originals stay on disk, but are no longer purged or restorable
-        print(f"{TRASH_FILE} is corrupt; files under {TRASH_DIR} folders must be removed by hand", flush=True)
+        TRASH_FILE.rename(TRASH_FILE.with_suffix(".corrupt"))  # it still says where each one came from
+        print(f"{TRASH_FILE} is corrupt, kept as .corrupt; files under {TRASH_DIR} folders must be removed by hand", flush=True)
 
 
 @router.get("/api/totals")
@@ -345,8 +349,10 @@ def _new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
            "linked": req.linked, "waits_for_links": False,  # the second: held by the worker, not by the user
            "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
            "paused": False, "speed": None, "eta": None}
-    if est and est["samples"]:
-        _set_estimate(job, ff.estimate(list(est["samples"].values()), _probe_cache[ff.file_key(src)], settings["audio"]))
+    if est:
+        info, samples = _probe_cache[ff.file_key(src)], list(est["samples"].values())
+        if len(samples) >= len(ff.sample_times(info)):  # still sampling: a few spots could skip the file, so the job takes its own
+            _set_estimate(job, ff.estimate(samples, info, settings["audio"]))
     return job
 
 

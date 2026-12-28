@@ -75,6 +75,16 @@ def test_api_scan(clip, tmp_path, monkeypatch):
         gate.set()
 
 
+def test_scan_of_links_to_videos_elsewhere(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    (root / "Movies" / "Best").mkdir()
+    (root / "Movies" / "Best" / "ep1.mkv").symlink_to(root / "Show" / "S01" / "ep1.mkv")
+    r = main.scans._scan(root / "Movies" / "Best", lambda: True, lambda *a: None)
+    # a group of its own, never the folder it's really in: queueing the group would queue that whole folder
+    assert [g["path"] for g in r["groups"]] == ["Show/S01/ep1.mkv"] and r["total"] == 1
+
+
 def test_scans_survive_restart(clip, tmp_path, monkeypatch):
     media_folder(clip, tmp_path, monkeypatch)
     main = fresh_main()

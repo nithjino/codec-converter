@@ -3,9 +3,10 @@ import itertools
 import os
 import threading
 from contextlib import suppress
-from typing import Literal
+from dataclasses import dataclass
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
 from . import ffmpeg as ff
@@ -70,6 +71,28 @@ def probe(path: str, crop: bool = False):
             "recommended": {goal: ff.recommend(info, available, anime, goal, box) for goal in ("speed", "quality")}}
 
 
+@dataclass
+class VideoOptions:
+    """The encode settings that change the picture: what every preview and measurement below asks for."""
+    encoder: str
+    quality: int | None = None
+    preset: str | None = None
+    max_height: int | None = None
+    anime: bool = False
+    crop: bool = False
+    tonemap: bool = False
+    grain: int = 0
+
+
+Video = Annotated[VideoOptions, Depends()]
+
+
+def _open(path, video: VideoOptions, **audio):
+    """(file, its details, its cache folder, the encode settings for it)."""
+    src, info, cache = load(path)
+    return src, info, cache, with_crop(settings_from(**vars(video), **audio), src, info, cache)
+
+
 # hdr: the screen and browser show HDR, so HDR stills come as HDR10 AVIF and clips as 10-bit VP9; tonemap: the encode is tonemapped to SDR
 @router.get("/api/still/original")
 def still_original(path: str, t: float, thumb: bool = False, hdr: bool = False, tonemap: bool = False):
@@ -78,13 +101,8 @@ def still_original(path: str, t: float, thumb: bool = False, hdr: bool = False, 
 
 
 @router.get("/api/still/encoded")
-def still_encoded(path: str, t: float, encoder: str, quality: int | None = None, preset: str | None = None,
-                  max_height: int | None = None, anime: bool = False, crop: bool = False, hdr: bool = False,
-                  tonemap: bool = False,
-                  grain: int = 0):
-    src, info, cache = load(path)
-    settings = with_crop(settings_from(encoder, quality, preset, max_height=max_height, anime=anime, crop=crop,
-                                       tonemap=tonemap, grain=grain), src, info, cache)
+def still_encoded(path: str, t: float, video: Video, hdr: bool = False):
+    src, info, cache, settings = _open(path, video)
     png, nbytes, secs = ff.sample(src, info, t, settings, cache, hdr)
     return FileResponse(png, headers={"X-Sample-Bytes": str(nbytes), "X-Sample-Seconds": str(secs)})
 
@@ -96,12 +114,8 @@ def clip_original(path: str, t: float, tonemap: bool = False, hdr: bool = False)
 
 
 @router.get("/api/clip/encoded")
-def clip_encoded(path: str, t: float, encoder: str, quality: int | None = None, preset: str | None = None,
-                 max_height: int | None = None, anime: bool = False, crop: bool = False, tonemap: bool = False,
-                 grain: int = 0, hdr: bool = False):
-    src, info, cache = load(path)
-    settings = with_crop(settings_from(encoder, quality, preset, max_height=max_height, anime=anime, crop=crop,
-                                       tonemap=tonemap, grain=grain), src, info, cache)
+def clip_encoded(path: str, t: float, video: Video, hdr: bool = False):
+    src, info, cache, settings = _open(path, video)
     return FileResponse(ff.motion(src, info, t, settings, cache, hdr=hdr))
 
 
@@ -137,20 +151,17 @@ def _run_estimate(key, src, info, settings, cache, times):
 
 
 @router.get("/api/estimate")
-def get_estimate(path: str, encoder: str, quality: int | None = None, preset: str | None = None,
-                 audio: str = "copy", kbps: int = 128, max_height: int | None = None, anime: bool = False,
-                 langs: str = "", crop: bool = False, tonemap: bool = False, container: Container = "mkv",
-                 add_stereo: bool = False, grain: int = 0):
-    src, info, cache = load(path)
-    settings = with_crop(settings_from(encoder, quality, preset, audio, kbps, max_height, anime, langs, crop, tonemap,
-                                       container, add_stereo, grain), src, info, cache)
+def get_estimate(path: str, video: Video, audio: str = "copy", kbps: int = 128, langs: str = "",
+                 container: Container = "mkv", add_stereo: bool = False):
+    src, info, cache, settings = _open(path, video, audio=audio, kbps=kbps, langs=langs, container=container,
+                                       add_stereo=add_stereo)
     more = {"losses": ff.mp4_losses(settings, info), "hdr_losses": ff.hdr_losses(settings, info),
             "hdr": ff.hdr_report(settings, info),
             "padded": ff.padded_size(settings, info),
             # stream indexes the output leaves in, so the page can mark the rest as dropped
             "kept": [t["index"] for t in itertools.chain(*ff.output_streams(settings, info))]}
     ff.video_args(settings, info)  # says why when it can't be encoded or copied like this, before any work
-    if encoder == "copy":  # nothing to sample: the video's bytes are the source's
+    if video.encoder == "copy":  # nothing to sample: the video's bytes are the source's
         return {**ff.estimate([(info["video_bitrate"] / 8, 1)], info, settings["audio"]), "done": 0, "of": 0,
                 "error": None, **more}
     times = ff.sample_times(info)
@@ -230,34 +241,22 @@ def _with_estimate(st, info, ok, target, rule, gap):
 
 
 @router.get("/api/tune")
-def get_tune(path: str, encoder: str, target: float | None = None, preset: str | None = None,
-             max_height: int | None = None, anime: bool = False, crop: bool = False, rule: Rule = "both",
-             gap: float | None = None, tonemap: bool = False,
-             grain: int = 0):
+def get_tune(path: str, video: Video, target: float | None = None, rule: Rule = "both", gap: float | None = None):
     """Smallest-file quality for this file that meets the VMAF target, with this encoder, preset and size."""
-    src, info, cache = load(path)
-    base = with_crop(settings_from(encoder, None, preset, max_height=max_height, anime=anime, crop=crop,
-                                   tonemap=tonemap, grain=grain),
-                     src, info, cache)
-    _measurable(encoder)
+    src, info, cache, base = _open(path, video)
+    _measurable(video.encoder)
     t, g = _target(target), _gap(rule, gap)
     # one search per encoder at a time: the recommendation and Auto quality may use different encoders
-    st = _background(f"tune:{encoder}", (*_est_key(src, {**base, "quality": None}), t, rule, g),
+    st = _background(f"tune:{video.encoder}", (*_est_key(src, {**base, "quality": None}), t, rule, g),
                      lambda keep, step: ff.tune(src, info, base, cache, t, keep, step, rule, g))
     return _with_estimate(st, info, lambda r: r["quality"] is not None, t, rule, g)
 
 
 @router.get("/api/score")
-def get_score(path: str, encoder: str, quality: int | None = None, preset: str | None = None,
-              max_height: int | None = None, target: float | None = None, anime: bool = False,
-              crop: bool = False, rule: Rule = "both", gap: float | None = None, tonemap: bool = False,
-              grain: int = 0):
+def get_score(path: str, video: Video, target: float | None = None, rule: Rule = "both", gap: float | None = None):
     """VMAF of the user's current video settings on this file; target and rule only set the pass/fail it reports."""
-    src, info, cache = load(path)
-    settings = with_crop(settings_from(encoder, quality, preset, max_height=max_height, anime=anime, crop=crop,
-                                       tonemap=tonemap, grain=grain),
-                         src, info, cache)
-    _measurable(encoder)
+    src, info, cache, settings = _open(path, video)
+    _measurable(video.encoder)
     t, g = _target(target), _gap(rule, gap)
     st = _background("score", _est_key(src, settings),
                      lambda keep, step: ff.score(src, info, settings, cache, keep, step))

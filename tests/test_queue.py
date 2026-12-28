@@ -402,3 +402,30 @@ def test_history_by_day_and_library(tmp_path, monkeypatch):
     main.library.HISTORY_FILE.write_text("{not json")
     queue._load_totals()  # totals were reset, so only the listed job is known
     assert queue.get_history() == {"earlier": {"Show": [1, 100, 40]}} and list(cache.glob("history.corrupt"))
+
+
+def test_a_damaged_trash_list_is_kept(tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch)
+    main.library.CACHE_ROOT.mkdir(parents=True)
+    main.library.TRASH_FILE.write_text('[{"job_id": 1, "src": "Show/a.mkv"')
+    main.queue._load_totals()
+    assert main.queue._save_jobs()
+    assert "Show/a.mkv" in (main.library.CACHE_ROOT / "trash.corrupt").read_text() and main.queue.trash == []
+    main.library.JOBS_FILE.with_suffix(".tmp").mkdir()  # nothing can be written there
+    assert not main.queue._save_jobs()
+
+
+def test_only_a_finished_estimate_is_reused(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    main.library.available[:] = ["libx264"]
+    src, info, _ = main.library.load("Show/S01/ep1.mkv")
+    req = main.queue.JobRequest(paths=["Show"], encoder="libx264", quality=30)
+    settings = main.queue._job_settings(req)
+    times = ff.sample_times(info)
+    samples = {times[0]: (10**9, 4.0)}  # the page is still sampling
+    main.preview._estimates[main.preview._est_key(src, settings)] = {"samples": samples}
+    new = lambda: main.queue._new_job(src, root / "Show" / "out.mkv", settings, req)
+    assert new()["estimate"] is None  # the job takes its own samples
+    samples.update({t: (1000, 4.0) for t in times})
+    assert new()["estimate"]

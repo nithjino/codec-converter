@@ -1,8 +1,9 @@
 """Watched folders, and the address Sonarr and Radarr call about new files.
 
 A watch queues new videos that appear in a folder, with the queue settings in force when it was made.
-Files there at the start are queued right away (like the + button), unless it's watch-only, and remembered as seen;
-later passes queue only files not seen before, by ff.file_key, so a replaced file counts as new.
+A first pass right away queues the files already there, unless it's watch-only: then they are only remembered as seen.
+Each pass queues only files not seen before, by ff.file_key, so a replaced file counts as new, and leaves files that may
+still be arriving for a later one.
 With rules, only files that match them are queued. The others aren't remembered: one can match later, once it's old
 enough or the rules change."""
 import json
@@ -11,6 +12,7 @@ import subprocess
 import threading
 import time
 from contextlib import suppress
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -50,29 +52,28 @@ def _watch_summary(w):
 
 @router.post("/api/watches")
 def add_watch(req: WatchRequest):
-    """Queue a folder now, unless watch_only, and watch it for new videos. With rules, a pass in the background picks
-    what to queue now: it has to probe the files first."""
+    """Watch a folder for new videos. Unless watch_only, a pass in the background queues what's there now: it probes the
+    files first."""
     if len(req.paths) != 1 or not (d := safe_path(req.paths[0])).is_dir():
         raise HTTPException(400, "a watch needs exactly one folder")
     p = rel(d)
     if any(w["path"] == p for w in watches):
         raise HTTPException(409, f"{p} is already watched")
-    pick = not req.watch_only and req.rules != Rules()
-    seen = []
-    for f in [] if pick else _videos_under(d):
-        with suppress(OSError):  # vanished: nothing to remember
-            seen.append(ff.file_key(f))
-    # validates the settings too, even with no paths: a bad request saves no watch
-    r = add_jobs(req.model_copy(update={"paths": []}) if req.watch_only or pick else req)
+    r = add_jobs(req.model_copy(update={"paths": []}))  # only checks the settings: a bad request saves no watch
+    seen, bad_names = [], []
+    for f in _videos_under(d, bad_names):
+        if req.watch_only:
+            with suppress(OSError):  # vanished: nothing to remember
+                seen.append(ff.file_key(f))
     with _jobs_cv:
         w = {"id": next(queue._watch_ids), "path": p, "request": req.model_dump(exclude={"paths", "watch_only", "rules"}),
              "rules": req.rules.model_dump(), "seen": seen,
              "created": time.time(), "last_check": None, "added": 0, "error": None, "paused": False}
         watches.append(w)
     _save_jobs()
-    if pick:
+    if not req.watch_only:
         threading.Thread(target=_watch_pass, daemon=True).start()
-    return {**r, "watch": _watch_summary(w)}
+    return {**r, "bad_names": [rel(Path(n)) for n in bad_names], "watch": _watch_summary(w)}
 
 
 @router.get("/api/watches")

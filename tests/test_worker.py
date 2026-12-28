@@ -364,3 +364,28 @@ def test_damaged_audio_retries_with_chosen_codec(clip, tmp_path, monkeypatch):
         assert js[-1]["state"] == "done" and audio == ["copy", "copy", "opus"], js
         assert js[-1]["settings"]["audio"]["mode"] == "opus"
         assert c.post("/api/queue", json={"audio_retry": "off"}).json()["audio_retry"] is None
+
+
+def test_a_file_converted_to_play_anywhere_may_grow(tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(ff, "tune", lambda *a, **k: {"quality": 20, "vmaf": 95, "worst": 94, "bytes": [1000] * 3, "secs": [1.0] * 3})
+    info = {**HDR_INFO, "size": 100}
+    for allow, state in ((True, "running"), (False, "skipped")):
+        job = {"state": "running", "src": "Show/a.mkv", "size_in": 100, "allow_bigger": allow, "error": None,
+               "settings": {"encoder": "libx264", "quality": None, "auto_target": 95, "audio": {"mode": "copy"}}}
+        main.worker._auto_quality(job, __file__, info)
+        assert job["state"] == state and (job["settings"]["quality"] == 20) == allow, job
+
+
+def test_a_full_drive_fails_the_job_before_the_encode(tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch)
+    disk = lambda free, total=10**12: monkeypatch.setattr(main.worker.shutil, "disk_usage", lambda _p: shutil._ntuple_diskusage(total, 0, free))
+    check = lambda info={}, **job: main.worker._check_space({"estimate": None, "size_in": 1000, "settings": {}, **job}, tmp_path, {"duration": 100, **info})
+    disk(500)
+    with pytest.raises(RuntimeError, match="not enough free space"):
+        check()
+    check(estimate=400)
+    check({"clip": (0, 40)})  # only a part of the file
+    check(settings={"fit_bytes": 300})
+    disk(0, total=0)  # a network mount that doesn't say
+    check()

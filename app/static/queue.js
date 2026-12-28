@@ -80,8 +80,8 @@ async function queue(paths, label, folder = false) {
     if (bad.length) await ask({ title: `Skipped ${plural(bad.length, "file")}`, cancel: false,
       text: `${bad.length > 1 ? "These names aren't" : "This name isn't"} UTF-8, so the queue can't take ${bad.length > 1 ? "them" : "it"}. Rename ${bad.length > 1 ? "them" : "it"}, then queue again: ${bad.slice(0, 10).join(", ")}${bad.length > 10 ? ", …" : ""}` });
     const encoded = r.already_encoded ? `${plural(r.already_encoded, "file")} already encoded` : "";
-    if (watch) { toast(`Watching ${label} for new videos${rulesNote(rules) && choice === "watch" ? "; videos here that match are queued in a moment" : ""}${r.added.length ? `; queued ${plural(r.added.length, "file")}` : ""}`); refreshWatches(); }
-    if (watch && r.added.length) setQueueOpen(true);
+    if (watch) { toast(`Watching ${label} for new videos${r.added.length ? `; queued ${plural(r.added.length, "file")}` : choice === "watch" ? `; videos here${rulesNote(rules) ? " that match" : ""} are queued in a moment` : ""}`); refreshWatches(); }
+    if (choice === "watch") setQueueOpen(true);
     else if (watch) { /* nothing to queue yet is normal for a watch */ }
     else if (!r.added.length) ask({ title: "Nothing new to queue", text: encoded ? `All of them are already encoded or in the queue (${encoded}).` : "No videos here, or they're already in the queue.", cancel: false });
     else {

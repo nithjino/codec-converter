@@ -114,6 +114,9 @@ async function updateScanDialog() {
   }
 }
 
+// a video's path inside the scanned folder; whole when the folder only has a link to it
+const scanName = (path, folder) => (path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : path);
+
 function renderScanList() {
   const { path: folder, result: { files, groups, total, unreadable } } = state.scanResult;
   if (isHealth(state.scanResult)) {
@@ -121,7 +124,7 @@ function renderScanList() {
     $("scan-status").textContent = `${plural(total, "video")} checked${state.scanResult.every_frame ? ", every frame" : " quickly"}${unreadable ? `; ${unreadable} moved or couldn't be read` : ""}. ${files.length
       ? "These have errors, listed as ffmpeg reports them. Some still play with a glitch. For a clean one, get a new copy." : "No damage found."}`;
     $("scan-list").replaceChildren(...files.map((f) => el("li", {},
-      el("span", { className: "name", textContent: f.path.slice(folder.length).replace(/^\//, "") || f.path, title: f.path }),
+      el("span", { className: "name", textContent: scanName(f.path, folder), title: f.path }),
       el("small", { className: "bad", textContent: f.error }))));
     return;
   }
@@ -140,7 +143,7 @@ function renderScanList() {
       saving(g),
       el("button", { type: "button", textContent: "Queue", onclick: () => queue([g.path], `"${g.name}"`, !isVideo(g.path)) })))
     : files.map((f) => el("li", {},
-      el("span", { className: "name", textContent: f.path.slice(folder.length).replace(/^\//, "") || f.path, title: f.path }),
+      el("span", { className: "name", textContent: scanName(f.path, folder), title: f.path }),
       el("small", { textContent: `${codecName(f.codec)} · ${f.width}×${f.height} · ${fmtRate(f.bitrate)} · ${fmtSize(f.size)}` }),
       saving(f),
       el("button", { type: "button", textContent: "Queue", onclick: () => queue([f.path], `"${f.path.split("/").pop()}"`) })))));

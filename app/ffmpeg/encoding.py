@@ -441,7 +441,7 @@ def _encode(src, dst, settings, info, on_progress, set_proc, gpu_decode, covers,
         if rc == 0:
             break
         part.unlink(missing_ok=True)
-        if not on_gpu:
+        if not on_gpu or "No space left on device" in msg:  # a full drive is as full for the CPU
             raise _failed(rc, msg)
     return _finish(part, dst)
 

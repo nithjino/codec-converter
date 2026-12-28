@@ -188,6 +188,16 @@ def test_encode_retries_any_failure_on_cpu_decode(tmp_path, monkeypatch):
     assert calls == [False]
 
 
+def test_a_full_drive_is_not_tried_again(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ff.encoding, "_run_encode", lambda *a: calls.append(1) or (228, "av_interleaved_write_frame(): No space left on device"))
+    monkeypatch.setattr(ff.encoding, "encode_cmd", lambda *a: [])
+    monkeypatch.setattr(ff.options, "GPU_DECODE", True)
+    with pytest.raises(RuntimeError, match="No space left"):
+        ff.encode("in.mp4", tmp_path / "out.mkv", {}, {"duration": 1}, lambda f: None, lambda p: None)
+    assert len(calls) == 1
+
+
 def test_size_limit_retries_on_cpu_decode_once(phone, tmp_path, monkeypatch):
     calls = []
     def fake_run(args, *_a, **_k):
