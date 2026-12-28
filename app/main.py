@@ -6,7 +6,7 @@ import os
 import shutil
 import threading
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -34,8 +34,7 @@ async def lifespan(_app):
     queue._load_jobs()
     queue._load_totals()
     scans._load_scans()
-    with suppress(FileNotFoundError, ValueError):  # none yet, or corrupt: the page's defaults
-        prefs.update(json.loads(library.PREFS_FILE.read_text()))
+    prefs.update(library.load_json(library.PREFS_FILE, "the page starts with its defaults") or {})
     threading.Thread(target=_prune_loop, daemon=True).start()  # after the loads: it saves the queue, trash and watches
     for _ in range(library.MAX_PARALLEL):  # idle ones wait; queue_state["parallel"] says how many may run
         threading.Thread(target=worker._worker, daemon=True).start()
@@ -143,10 +142,7 @@ def put_prefs(new: dict[str, str]):
     with _prefs_lock:  # held for the write too: two saves must not share the tmp file
         prefs.update(new)  # the page sends only what changed, so a page left open can't undo another device's changes
         try:
-            library.CACHE_ROOT.mkdir(parents=True, exist_ok=True)
-            tmp = library.PREFS_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(prefs))
-            tmp.replace(library.PREFS_FILE)
+            library.save_json(library.PREFS_FILE, prefs)
         except OSError as e:  # disk full etc.: kept in memory until the next save
             raise HTTPException(500, f"saving settings failed: {e}") from e
     return {"ok": True}

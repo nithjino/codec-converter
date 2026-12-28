@@ -4,7 +4,6 @@ Scans wait their turn and run one at a time, oldest first, in their own worker b
 worker of its own: checking a library can take days.
 The scan list and the probe cache are saved to SCANS_FILE, so a restart keeps results and skips re-probing."""
 import itertools
-import json
 import subprocess
 import threading
 import time
@@ -16,13 +15,14 @@ from pydantic import BaseModel
 
 from . import ffmpeg as ff
 from .library import (
-    CACHE_ROOT,
     MEDIA_ROOT,
     SCANS_FILE,
     _videos_under,
     encoded_path,
+    load_json,
     rel,
     safe_path,
+    save_json,
 )
 
 router = APIRouter()
@@ -39,19 +39,14 @@ SAVE_EVERY = 200  # files; a restart mid-scan loses at most this many probes
 def _save_scans():
     with _scans_cv:  # held for the dump too: the worker adds to the cache under it
         try:
-            CACHE_ROOT.mkdir(parents=True, exist_ok=True)
-            tmp = SCANS_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"scans": scans, "cache": _scan_cache}))
-            tmp.replace(SCANS_FILE)
+            save_json(SCANS_FILE, {"scans": scans, "cache": _scan_cache})
         except OSError as e:  # disk full etc.: scans carry on in memory
             print(f"saving the scans failed: {e}", flush=True)
 
 
 def _load_scans():
     global _scan_ids
-    try:
-        data = json.loads(SCANS_FILE.read_text())
-    except (FileNotFoundError, ValueError):  # none yet, or corrupt: start empty, files get probed again
+    if (data := load_json(SCANS_FILE, "files get probed again")) is None:
         return
     for s in data["scans"]:
         s.setdefault("kind", "savings")  # saved before the health check existed

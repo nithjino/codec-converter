@@ -19,7 +19,6 @@ from pydantic import BaseModel, Field
 from . import ffmpeg as ff
 from . import servers
 from .library import (
-    CACHE_ROOT,
     HISTORY_FILE,
     JOBS_FILE,
     MAX_PARALLEL,
@@ -36,9 +35,11 @@ from .library import (
     config,
     detector,
     encoded_path,
+    load_json,
     media,
     rel,
     safe_path,
+    save_json,
     settings_from,
 )
 from .preview import Container, Rule, _est_key, _estimates, _gap, _measurable, _target
@@ -55,12 +56,9 @@ def _save_jobs() -> bool:
     """Whether everything was saved."""
     with _jobs_cv:  # held for the write too: two threads must not share the tmp file
         try:
-            CACHE_ROOT.mkdir(parents=True, exist_ok=True)
             for path, data in ((JOBS_FILE, jobs), (TOTALS_FILE, totals), (QUEUE_FILE, queue_state), (TRASH_FILE, trash),
                                (WATCHES_FILE, watches), (HISTORY_FILE, history)):
-                tmp = path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(data))
-                tmp.replace(path)  # atomic: a crash mid-write never leaves a corrupt file
+                save_json(path, data)
         except OSError as e:  # disk full etc.: the queue carries on in memory instead of killing the worker
             print(f"saving the queue failed: {e}", flush=True)
             return False
@@ -98,13 +96,9 @@ def _record(day, library, files, before, after):
 def _load_history():
     """After the totals, which say how much was saved before the history began."""
     history.clear()
-    try:
-        history.update(json.loads(HISTORY_FILE.read_text()))
+    if (saved := load_json(HISTORY_FILE, "starting from what is known without it")) is not None:
+        history.update(saved)
         return
-    except FileNotFoundError:
-        pass
-    except ValueError:  # corrupt: keep it for inspection, and start from what is known without it
-        HISTORY_FILE.rename(HISTORY_FILE.with_suffix(".corrupt"))
     for j in jobs:
         if j["state"] == "done" and j["size_out"] is not None and not j.get("quick"):
             _record("earlier", j["src"].split("/")[0], 1, j["size_in"], j["size_out"])
@@ -122,37 +116,21 @@ def _count(job):
 
 
 def _load_totals():
-    try:
-        queue_state.update(json.loads(QUEUE_FILE.read_text()))
-    except (FileNotFoundError, ValueError):  # none yet, or corrupt: not paused
-        pass
+    queue_state.update(load_json(QUEUE_FILE, "the queue isn't paused") or {})
     queue_state["watching"] = None  # asked again; without the server in .env, nothing would ever clear it
     ff.options.GPU_DECODE = queue_state["gpu_decode"]
     ff.options.DEINTERLACE = queue_state["deinterlace"]
-    try:
-        totals.update(json.loads(TOTALS_FILE.read_text()))
-    except FileNotFoundError:  # first start with totals: count what's already finished in the list
+    if (saved := load_json(TOTALS_FILE, "counting what's finished in the list")) is not None:
+        totals.update(saved)
+    else:
         for j in jobs:
             if j["state"] == "done" and j["size_out"] is not None:
                 _count(j)
-    except ValueError:  # corrupt: start again from zero rather than fail to start
-        pass
     _load_history()
     global _watch_ids
-    try:
-        watches[:] = json.loads(WATCHES_FILE.read_text())
-        _watch_ids = itertools.count(max((w["id"] for w in watches), default=0) + 1)
-    except FileNotFoundError:
-        pass
-    except ValueError:  # corrupt: keep it for inspection; the folders can be watched again from the page
-        WATCHES_FILE.rename(WATCHES_FILE.with_suffix(".corrupt"))
-    try:
-        trash[:] = json.loads(TRASH_FILE.read_text())
-    except FileNotFoundError:
-        pass
-    except ValueError:  # corrupt: trashed originals stay on disk, but are no longer purged or restorable
-        TRASH_FILE.rename(TRASH_FILE.with_suffix(".corrupt"))  # it still says where each one came from
-        print(f"{TRASH_FILE} is corrupt, kept as .corrupt; files under {TRASH_DIR} folders must be removed by hand", flush=True)
+    watches[:] = load_json(WATCHES_FILE, "watch the folders again from the page") or []
+    _watch_ids = itertools.count(max((w["id"] for w in watches), default=0) + 1)
+    trash[:] = load_json(TRASH_FILE, f"files under {TRASH_DIR} folders must be removed by hand") or []
 
 
 @router.get("/api/totals")
@@ -240,12 +218,7 @@ def set_queue(req: QueueState):
 
 def _load_jobs():
     global _ids
-    try:
-        loaded = json.loads(JOBS_FILE.read_text())
-    except FileNotFoundError:
-        return
-    except ValueError:
-        JOBS_FILE.rename(JOBS_FILE.with_suffix(".corrupt"))  # keep it for inspection, start empty
+    if (loaded := load_json(JOBS_FILE, "the queue starts empty")) is None:
         return
     for j in loaded:
         for k, v in (("relinked", []), ("rename", False), ("trash", False), ("renamed", False), ("trashed_until", None),

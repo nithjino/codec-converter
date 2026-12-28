@@ -101,3 +101,13 @@ def test_every_film_container_is_listed_but_no_disc_or_game_parts(tmp_path):
         (tmp_path / n).write_bytes(b"x")
     assert [f.name for f in _videos_under(tmp_path)] == films
     assert _videos_under(tmp_path / "VTS_01_1.VOB") == []  # nor when it's picked itself
+
+
+def test_a_damaged_state_file_is_kept(tmp_path, monkeypatch, capsys):
+    library = empty_app(tmp_path, monkeypatch).library
+    assert library.load_json(library.PREFS_FILE) is None and not capsys.readouterr().out  # none yet
+    library.save_json(library.SETTINGS_FILE, {"a": 1}, private=True)
+    assert library.load_json(library.SETTINGS_FILE) == {"a": 1} and library.SETTINGS_FILE.stat().st_mode & 0o777 == 0o600
+    library.SETTINGS_FILE.write_text('{"a"')
+    assert library.load_json(library.SETTINGS_FILE, "using .env") is None and "using .env" in capsys.readouterr().out
+    assert not library.SETTINGS_FILE.exists() and library.SETTINGS_FILE.with_suffix(".corrupt").read_text() == '{"a"'

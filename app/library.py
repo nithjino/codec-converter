@@ -1,4 +1,5 @@
 """What the other files share: settings from the environment, the media libraries' paths, and encode settings and goals."""
+import json
 import os
 import re
 from pathlib import Path
@@ -24,6 +25,34 @@ PREFS_FILE = CACHE_ROOT / "prefs.json"  # the page's settings, so they survive r
 WATCHES_FILE = CACHE_ROOT / "watches.json"  # watched folders, their queue settings and the files already seen
 TRASH_FILE = CACHE_ROOT / "trash.json"  # originals moved to a trash folder, and when each is purged
 TRASH_DIR = ".codec-converter-trash"
+
+
+def save_json(path: Path, data, private=False):
+    """Write one of the files above. In one step, so a crash midway never leaves a damaged one. Raises OSError when the
+    disk is full. Hold a lock: two threads must not share the tmp file. private: only its owner can read it."""
+    CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    if private:
+        tmp.unlink(missing_ok=True)
+        tmp.touch(mode=0o600)
+    tmp.write_text(json.dumps(data))
+    tmp.replace(path)
+
+
+def load_json(path: Path, lost: str = "starting without it"):
+    """What save_json wrote, or None when there is none yet. A damaged file is kept as .corrupt, to look into, and counts
+    as none; lost: what that means, for the log."""
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        kept = path.with_suffix(".corrupt")
+        path.replace(kept)
+        print(f"{path} is corrupt, kept as {kept.name}; {lost}", flush=True)
+        return None
+
+
 # Jobs that run at once until it's changed in Settings. AMD RX 7000 cards have two encode engines: 2 there gives
 # ~1.8x the throughput; a third gains nothing, and CPU encoders gain nothing from more than 1
 PARALLEL_JOBS = int(os.environ.get("PARALLEL_JOBS") or 1)

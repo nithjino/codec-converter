@@ -2,7 +2,6 @@
 
 The values are library.config, which the other files read when they need one. Only what was changed on the page is saved,
 so the rest still follows .env. Keys and the notification address, which often holds one, are never sent to the page."""
-import json
 import os
 import time
 import urllib.request
@@ -14,7 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from . import servers
-from .library import CACHE_ROOT, SETTINGS_FILE, config
+from .library import SETTINGS_FILE, config, load_json, save_json
 from .queue import _jobs_cv, in_window
 from .worker import _notify_request
 
@@ -51,13 +50,7 @@ def load():
     for name, (url, key) in _env["servers"].items():
         if not _web(url) or not key:
             raise RuntimeError(f"{name.upper()}_URL must start with http:// or https://, and {name.upper()}_KEY must be set")
-    try:
-        _saved.update(json.loads(SETTINGS_FILE.read_text()))
-    except FileNotFoundError:
-        pass
-    except ValueError:  # corrupt: keep it for inspection, and go by .env
-        SETTINGS_FILE.rename(SETTINGS_FILE.with_suffix(".corrupt"))
-        print(f"{SETTINGS_FILE} is corrupt; using the settings from .env", flush=True)
+    _saved.update(load_json(SETTINGS_FILE, "using the settings from .env") or {})
     _apply()
 
 
@@ -66,12 +59,7 @@ def _change(new: dict):
     with _jobs_cv:
         after = {**_saved, **new}
         try:
-            CACHE_ROOT.mkdir(parents=True, exist_ok=True)
-            tmp = SETTINGS_FILE.with_suffix(".tmp")
-            tmp.unlink(missing_ok=True)
-            tmp.touch(mode=0o600)
-            tmp.write_text(json.dumps(after))
-            tmp.replace(SETTINGS_FILE)
+            save_json(SETTINGS_FILE, after, private=True)
         except OSError as e:
             raise HTTPException(500, f"couldn't save: {e.strerror}") from e
         _saved.update(new)
