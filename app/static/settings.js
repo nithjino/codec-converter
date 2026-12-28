@@ -2,6 +2,16 @@
 
 closeOnBackdrop($("prefs")); // settings save as they change, so closing loses nothing
 
+// A checkbox saved with the page's settings, unticked until chosen (startsOn: ticked until turned off). changed: what else to do
+function remember(id, key, changed, startsOn = false) {
+  const box = $(id);
+  box.checked = startsOn ? store[key] !== "0" : store[key] === "1";
+  box.addEventListener("change", () => {
+    store[key] = box.checked ? "1" : startsOn ? "0" : "";
+    changed?.();
+  });
+}
+
 $("encoder").addEventListener("change", onEncoderChange);
 for (const id of ["quality", "preset", "audio", "kbps", "max-height", "content", "grain"]) $(id).addEventListener("input", onSettingsChange);
 $("settings").addEventListener("submit", (e) => e.preventDefault()); // Enter in the target box would reload the page
@@ -18,11 +28,10 @@ $("container").addEventListener("input", () => { store.container = $("container"
 
 $("vmaf-rule").value = ["both", "average", "worst"].includes(store.vmafRule) ? store.vmafRule : "both";
 $("vmaf-gap").value = store.vmafGap || GAP_DEFAULT;
-$("vmaf-gap-none").checked = store.vmafGapNone === "1";
-showRule();
 const onRuleChange = () => { showRule(); if (state.info) { autoPick(); showRecommendation(); pollScore(); } };
 $("vmaf-rule").addEventListener("change", () => { store.vmafRule = $("vmaf-rule").value; onRuleChange(); });
-$("vmaf-gap-none").addEventListener("change", () => { store.vmafGapNone = $("vmaf-gap-none").checked ? "1" : ""; onRuleChange(); });
+remember("vmaf-gap-none", "vmafGapNone", onRuleChange);
+showRule();
 let gapDebounce;
 $("vmaf-gap").addEventListener("input", () => {
   if ($("vmaf-gap").valueAsNumber !== vmafGap()) return; // ignore half-typed or out-of-range values
@@ -31,24 +40,17 @@ $("vmaf-gap").addEventListener("input", () => {
   clearTimeout(gapDebounce);
   gapDebounce = setTimeout(onRuleChange, 500);
 });
-$("auto-quality").checked = store.autoQuality === "1";
-$("auto-quality").addEventListener("change", () => {
-  store.autoQuality = $("auto-quality").checked ? "1" : "";
-  autoPick();
-});
+remember("auto-quality", "autoQuality", autoPick);
 $("sav-reset").addEventListener("click", async () => {
   if (!(await ask({ title: "Reset totals?", text: "Before, After and Saved start again from zero. Your files, the queue and the history aren't touched.", ok: "Reset" }))) return;
   act("Couldn't reset", refreshJobs, "/api/totals", { method: "DELETE" });
 });
 $("output").value = store.output || "";
 $("output").addEventListener("input", () => { store.output = $("output").value.trim(); syncFileOptions(); });
-$("delete-original").checked = store.deleteOriginal === "1";
-$("delete-original").addEventListener("change", () => { store.deleteOriginal = $("delete-original").checked ? "1" : ""; syncFileOptions(); showHdrMode(); });
-// off unless chosen, and only with Delete original: without it there's nothing to trash or rename
-$("trash-original").checked = store.trashOriginal === "1";
-$("trash-original").addEventListener("change", () => { store.trashOriginal = $("trash-original").checked ? "1" : ""; syncFileOptions(); });
-$("rename-output").checked = store.renameOutput === "1";
-$("rename-output").addEventListener("change", () => { store.renameOutput = $("rename-output").checked ? "1" : ""; });
+remember("delete-original", "deleteOriginal", () => { syncFileOptions(); showHdrMode(); });
+// only with Delete original: without it there's nothing to trash or rename
+remember("trash-original", "trashOriginal", syncFileOptions);
+remember("rename-output", "renameOutput");
 $("linked").value = ["follow", "skip", "wait"].includes(store.linked) ? store.linked : "follow";
 $("linked").addEventListener("change", () => { store.linked = $("linked").value; });
 function syncFileOptions() {
@@ -58,12 +60,9 @@ function syncFileOptions() {
   $("rename-output").disabled = !$("delete-original").checked || !!$("output").value.trim();
 }
 syncFileOptions();
-$("delete-bad-output").checked = store.deleteBadOutput === "1"; // off unless chosen: keep the encode
-$("delete-bad-output").addEventListener("change", () => { store.deleteBadOutput = $("delete-bad-output").checked ? "1" : ""; });
-$("thorough-check").checked = store.thoroughCheck === "1"; // off unless chosen: quick check
-$("thorough-check").addEventListener("change", () => { store.thoroughCheck = $("thorough-check").checked ? "1" : ""; showThorough(); });
-$("delete-bigger").checked = store.deleteBigger !== "0"; // on unless turned off
-$("delete-bigger").addEventListener("change", () => { store.deleteBigger = $("delete-bigger").checked ? "1" : "0"; });
+remember("delete-bad-output", "deleteBadOutput");
+remember("thorough-check", "thoroughCheck", showThorough);
+remember("delete-bigger", "deleteBigger", null, true);
 $("hdr-mode").value = ["keep", "ask", "sdr"].includes(store.hdrMode) ? store.hdrMode : "keep";
 // a new answer changes the stills, the estimate, the score and what Auto picks, for the open video at once
 const onHdrChange = () => {
@@ -72,14 +71,11 @@ const onHdrChange = () => {
 };
 $("hdr-mode").addEventListener("change", () => { store.hdrMode = $("hdr-mode").value; onHdrChange(); });
 $("hdr-choice").addEventListener("change", onHdrChange);
-$("crop").checked = store.crop === "1"; // off unless chosen: it changes the picture
-$("crop").addEventListener("change", () => {
-  store.crop = $("crop").checked ? "1" : "";
+remember("crop", "crop", () => {
   if (state.file) openFile(state.file, $("entries").querySelector("[aria-current]")); // new box, recommendation and stills
 });
 $("langs").value = store.langs ?? "eng, jpn, kor"; // cleared on purpose ("") means every track
-$("add-stereo").checked = store.addStereo === "1";
-$("add-stereo").addEventListener("change", () => { store.addStereo = $("add-stereo").checked ? "1" : ""; pollEstimate(); });
+remember("add-stereo", "addStereo", pollEstimate);
 $("langs").addEventListener("change", () => { store.langs = $("langs").value.trim(); pollEstimate(); });
 
 const prefsTabs = $("prefs").querySelector("[role=tablist]");
