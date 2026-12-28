@@ -1,7 +1,5 @@
 // Adding to the queue, and the Queue panel.
 
-
-
 async function queue(paths, label, folder = false) {
   if (!$("encoder").value) return toast("There's no working encoder to queue with. Reload the page to check again.");
   const s = settings();
@@ -81,11 +79,11 @@ async function queue(paths, label, folder = false) {
       text: `${bad.length > 1 ? "These names aren't" : "This name isn't"} UTF-8, so the queue can't take ${bad.length > 1 ? "them" : "it"}. Rename ${bad.length > 1 ? "them" : "it"}, then queue again: ${bad.slice(0, 10).join(", ")}${bad.length > 10 ? ", …" : ""}` });
     const encoded = r.already_encoded ? `${plural(r.already_encoded, "file")} already encoded` : "";
     if (watch) { toast(`Watching ${label} for new videos${r.added.length ? `; queued ${plural(r.added.length, "file")}` : choice === "watch" ? `; videos here${rulesNote(rules) ? " that match" : ""} are queued in a moment` : ""}`); refreshWatches(); }
-    if (choice === "watch") setQueueOpen(true);
+    if (choice === "watch") setDrawerOpen("queue", true);
     else if (watch) { /* nothing to queue yet is normal for a watch */ }
     else if (!r.added.length) ask({ title: "Nothing new to queue", text: encoded ? `All of them are already encoded or in the queue (${encoded}).` : "No videos here, or they're already in the queue.", cancel: false });
     else {
-      setQueueOpen(true);
+      setDrawerOpen("queue", true);
       toast(`Queued ${plural(r.added.length, "file")}${encoded ? `; ${encoded}` : ""}`);
     }
   } catch (e) {
@@ -209,19 +207,10 @@ async function refreshJobs() {
   } catch { /* server restarting; try again next tick */ }
 }
 
-// The Queue, Scans and Watched side panels: [toggle button, close button, refresh] each; opening one closes the others
-const DRAWERS = { queue: ["queue-toggle", "queue-close", refreshJobs], scans: ["scans-toggle", "scans-close", refreshScans],
-  watched: ["watched-toggle", "watched-close", refreshWatches] };
-function setDrawerOpen(id, open) {
-  const [toggle, close, refresh] = DRAWERS[id];
-  if (open) for (const other in DRAWERS) if (other !== id && $(other).classList.contains("open")) setDrawerOpen(other, false);
-  $(id).classList.toggle("open", open);
-  $(id).inert = !open;
-  $(toggle).setAttribute("aria-expanded", open);
-  if (open) { $(close).focus(); refresh(); }
-}
-const setQueueOpen = (open) => setDrawerOpen("queue", open);
-$("queue-toggle").addEventListener("click", () => setQueueOpen(!$("queue").classList.contains("open")));
+$("sav-reset").addEventListener("click", async () => {
+  if (!(await ask({ title: "Reset totals?", text: "Before, After and Saved start again from zero. Your files, the queue and the history aren't touched.", ok: "Reset" }))) return;
+  act("Couldn't reset", refreshJobs, "/api/totals", { method: "DELETE" });
+});
 $("queue-clear").addEventListener("click", async () => {
   const which = await ask({
     title: "Clear the queue?",
@@ -277,19 +266,4 @@ $("queue-copy").addEventListener("click", async () => {
 });
 $("queue-pause").addEventListener("click", () => {
   act("Couldn't change it", refreshJobs, "/api/queue", post({ paused: !state.paused }));
-});
-$("queue-close").addEventListener("click", () => { setQueueOpen(false); $("queue-toggle").focus(); });
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
-  const drawer = Object.keys(DRAWERS).find((d) => $(d).classList.contains("open"));
-  if (drawer) { setDrawerOpen(drawer, false); $(DRAWERS[drawer][0]).focus(); }
-  else if (document.body.classList.contains("expanded")) $("expand").click();
-});
-// A click outside the open panel closes it. composedPath, not contains: the click may have re-rendered the row it hit.
-// Clicks in a dialog (it sits above the panel) or on the toast (it may open a panel) don't count.
-document.addEventListener("click", (e) => {
-  const drawer = Object.keys(DRAWERS).find((d) => $(d).classList.contains("open"));
-  const path = e.composedPath();
-  const inside = (n) => n === $(drawer) || n === $(DRAWERS[drawer][0]) || n.id === "toast" || n.tagName === "DIALOG";
-  if (drawer && !document.querySelector("dialog[open]") && !path.some(inside)) setDrawerOpen(drawer, false);
 });

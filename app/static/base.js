@@ -100,6 +100,13 @@ function syncRows(list, items, build) {
   }
 }
 
+// Pressing Enter in a field does what its button does; in a dialog it would press the first one, or close it
+const onEnter = (input, button) => input.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  button.click();
+});
+
 const qs = (o) => new URLSearchParams(o).toString();
 
 function icon(name) {

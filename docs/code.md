@@ -71,6 +71,7 @@ The page is `app/static/`: `index.html`, `style.css` and these scripts, with no 
 | `measure.js` | Estimated size, VMAF, Auto quality |
 | `watched.js` | The Watched panel |
 | `queue.js` | Adding to the queue, and the Queue panel |
+| `drawers.js` | Opening and closing the side panels: Queue, Scans, Watched |
 | `history.js` | Space saved over time |
 | `quick.js` | Quick convert |
 | `settings.js` | What each control does when it changes, and the Settings window |

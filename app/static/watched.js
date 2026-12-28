@@ -1,8 +1,5 @@
 // The Watched panel.
 
-$("watched-toggle").addEventListener("click", () => setDrawerOpen("watched", !$("watched").classList.contains("open")));
-$("watched-close").addEventListener("click", () => { setDrawerOpen("watched", false); $("watched-toggle").focus(); });
-
 // Enter in a field would press the dialog's first button, Cancel
 $("confirm-rules").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.tagName === "INPUT") e.preventDefault(); });
 const rulesNow = () => ({ codec: $("rule-codec").value, min_gb: Number($("rule-gb").value), min_days: Number($("rule-days").value) });

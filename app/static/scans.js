@@ -177,15 +177,13 @@ $("scan-queue").addEventListener("click", () => {
 });
 
 closeOnBackdrop($("scan"));
+onEnter($("scan-n"), $("scan-queue"));
 
 $("scan").addEventListener("close", () => {
   const s = state.scans.find((x) => x.id === state.scanShown);
   state.scanShown = null;
   if (s?.state === "running" || s?.state === "queued") toast("Still scanning. Follow it in Scans.", () => setDrawerOpen("scans", true));
 });
-$("scans-toggle").addEventListener("click", () => setDrawerOpen("scans", !$("scans").classList.contains("open")));
-$("scans-close").addEventListener("click", () => { setDrawerOpen("scans", false); $("scans-toggle").focus(); });
-
 $("scans-clear").addEventListener("click", async () => {
   const which = await ask({
     title: "Clear scans?",

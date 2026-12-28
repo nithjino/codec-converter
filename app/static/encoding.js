@@ -304,7 +304,7 @@ function savePreset() {
   toast(`Saved “${name}”`);
 }
 $("preset-save-ok").onclick = savePreset;
-$("preset-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); savePreset(); } });
+onEnter($("preset-name"), $("preset-save-ok"));
 $("preset-delete").onclick = async () => {
   const key = $("goal").value;
   if (!(await ask({ title: `Delete the preset “${key.slice(SAVED.length)}”?`, text: "Your settings stay as they are now.", ok: "Delete" }))) return;

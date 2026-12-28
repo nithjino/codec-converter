@@ -41,10 +41,6 @@ $("vmaf-gap").addEventListener("input", () => {
   gapDebounce = setTimeout(onRuleChange, 500);
 });
 remember("auto-quality", "autoQuality", autoPick);
-$("sav-reset").addEventListener("click", async () => {
-  if (!(await ask({ title: "Reset totals?", text: "Before, After and Saved start again from zero. Your files, the queue and the history aren't touched.", ok: "Reset" }))) return;
-  act("Couldn't reset", refreshJobs, "/api/totals", { method: "DELETE" });
-});
 $("output").value = store.output || "";
 $("output").addEventListener("input", () => { store.output = $("output").value.trim(); syncFileOptions(); });
 remember("delete-original", "deleteOriginal", () => { syncFileOptions(); showHdrMode(); });
@@ -207,14 +203,7 @@ $("notify-off").addEventListener("click", async () => {
   notifyStatus("");
 });
 
-// Pressing Enter in a field does what its button does; it would close Settings otherwise
-const onEnter = (input, button) => input.addEventListener("keydown", (e) => {
-  if (e.key !== "Enter" || e.isComposing) return;
-  e.preventDefault();
-  button.click();
-});
 onEnter($("notify-url"), $("notify-save"));
-onEnter($("scan-n"), $("scan-queue"));
 
 const serverRows = {};
 for (const [name, port, where] of [
