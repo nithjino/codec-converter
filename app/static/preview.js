@@ -280,7 +280,6 @@ function showEncoded() {
   ].filter(Boolean).join(" ");
   $("warning").hidden = !warn;
   $("warning").textContent = warn;
-  const { audio, kbps, ...video } = s;
-  loadImg($("enc"), `/api/still/encoded?${qs({ path: state.file, t: state.t, ...video, ...stillHdr() })}`);
+  loadImg($("enc"), `/api/still/encoded?${qs({ path: state.file, t: state.t, ...videoSettings(), ...stillHdr() })}`);
   if (state.motion) playMotion(); // the same moment again, with the new settings or at the new frame
 }

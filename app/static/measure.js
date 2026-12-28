@@ -52,12 +52,11 @@ async function pollEstimate() {
 async function pollScore() {
   clearTimeout(state.scoreTimer);
   if (!state.file || !state.info || !$("encoder").value || state.autoBusy || copying()) return;
-  const videoOnly = () => { const { audio, kbps, add_stereo, ...v } = settings(); return v; };
-  const file = state.file, key = qs(videoOnly()), target = vmafTarget(), rule = qs(ruleParams());
-  const current = () => file === state.file && key === qs(videoOnly()) && target === vmafTarget() && rule === qs(ruleParams());
+  const file = state.file, key = qs(videoSettings()), target = vmafTarget(), rule = qs(ruleParams());
+  const current = () => file === state.file && key === qs(videoSettings()) && target === vmafTarget() && rule === qs(ruleParams());
   let t;
   try {
-    t = await (await api(`/api/score?${qs({ path: file, ...videoOnly(), target, ...ruleParams() })}`)).json();
+    t = await (await api(`/api/score?${qs({ path: file, ...videoSettings(), target, ...ruleParams() })}`)).json();
   } catch (e) {
     if (current())
       $("score").textContent = `Quality score failed: ${e.message}`;

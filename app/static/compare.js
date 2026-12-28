@@ -11,9 +11,8 @@ async function playMotion() {
   state.motion = true;
   $("motion").setAttribute("aria-pressed", "true");
   $("motion").lastElementChild.textContent = "Stop";
-  const { audio, kbps, langs, container, add_stereo, ...video } = settings();
   const at = { path: state.file, t: state.t, ...(hdrPlay() ? { hdr: true } : {}) };
-  const urls = [`/api/clip/original?${qs({ ...at, ...tonemapParam() })}`, `/api/clip/encoded?${qs({ ...at, ...video })}`];
+  const urls = [`/api/clip/original?${qs({ ...at, ...tonemapParam() })}`, `/api/clip/encoded?${qs({ ...at, ...videoSettings() })}`];
   hideClips();
   const statuses = clips().map((c) => c.nextElementSibling);
   for (const s of statuses) s.textContent = "Making the clip…";

@@ -103,6 +103,12 @@ function settings() {
   return s;
 }
 
+// only what changes the picture: a change to anything else needn't redraw the preview or measure it again
+function videoSettings() {
+  const { audio, kbps, langs, container, add_stereo, ...video } = settings();
+  return video;
+}
+
 // not an encode setting: it only decides which quality the recommendation picks and what counts as passing
 const vmafTarget = () => {
   const t = $("vmaf-target").valueAsNumber;
