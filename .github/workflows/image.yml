@@ -2,7 +2,7 @@ name: Image
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "screenshots/**", "tests/**"]
+    paths-ignore: ["**.md", "screenshots/**"]
   workflow_dispatch:
 concurrency: image
 permissions:
