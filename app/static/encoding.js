@@ -182,6 +182,15 @@ function onSettingsChange() {
   debounce = setTimeout(() => { if (state.t != null) showEncoded(); pollEstimate(); pollScore(); }, 400);
 }
 
+// what the page shows only when the server has a feature
+const SHOWN_WITH = {
+  mp4: ["container-row"], quick: ["quick-open"], goals: ["goal-row"], motion: ["motion"], trash: ["trash-row"], history: ["history-open"],
+  add_stereo: ["add-stereo-row"], linked: ["linked-row"], health: ["health-open"], rename: ["rename-row"], crop: ["crop-row"],
+  tonemap: ["hdr-mode-row"], delete_bigger: ["delete-bigger-row"], parallel: ["parallel-row"], gpu_decode: ["gpu-decode-row"],
+  deinterlace: ["deinterlace-row"], audio_retry: ["audio-retry-row"], vmaf_rule: ["vmaf-rule-row"], anime_model: ["anime-model-row"],
+  config: ["prefs-tab-schedule", "prefs-tab-servers", "trash-days-row"],
+};
+
 async function loadCaps() {
   const caps = await (await api("/api/capabilities")).json();
   const kind = { vaapi: "GPU", hw: "GPU", cpu: "CPU" };
@@ -193,38 +202,21 @@ async function loadCaps() {
   $("library").replaceChildren(...caps.libraries.map((n) => el("option", { value: n, textContent: n })));
   if (caps.libraries.includes(store.library)) $("library").value = store.library;
   state.features = caps.features || []; // the page is served live, so the API behind it may be older
-  for (const [id, feature] of [["container-row", "mp4"], ["quick-open", "quick"], ["goal-row", "goals"], ["motion", "motion"]])
-    $(id).hidden = !has(feature);
+  for (const [feature, ids] of Object.entries(SHOWN_WITH)) for (const id of ids) $(id).hidden = !has(feature);
   $("quick-hours").textContent = caps.quick_hours ?? 24;
   $("logout").hidden = caps.login === false;
   state.watchMinutes = caps.watch_minutes ?? 30;
   showPresets();
-  $("trash-row").hidden = !state.features.includes("trash");
-  $("history-open").hidden = !has("history");
-  $("add-stereo-row").hidden = !has("add_stereo");
-  $("linked-row").hidden = !has("linked");
-  $("health-open").hidden = !has("health");
-  $("rename-row").hidden = !state.features.includes("rename");
-  $("crop-row").hidden = !state.features.includes("crop");
   $("trash-days").textContent = caps.trash_days;
   state.tonemap = caps.tonemap;
   state.thoroughSpeed = caps.thorough_speed;
-  $("hdr-mode-row").hidden = !has("tonemap");
-  $("delete-bigger-row").hidden = !has("delete_bigger");
   showHdrMode();
   showThorough();
   state.defaultTarget = caps.vmaf_target;
   state.clips = caps.tune_clips;
-  $("parallel-row").hidden = !state.features.includes("parallel");
-  $("gpu-decode-row").hidden = !state.features.includes("gpu_decode");
-  $("deinterlace-row").hidden = !has("deinterlace");
   refreshWatches();
-  $("audio-retry-row").hidden = !state.features.includes("audio_retry");
   $("parallel").replaceChildren(...Array.from({ length: caps.max_parallel || 1 }, (_, i) => el("option", { value: i + 1, textContent: i + 1 })));
   $("vmaf-target").value = store.vmafTarget || caps.vmaf_target;
-  $("vmaf-rule-row").hidden = !has("vmaf_rule");
-  $("anime-model-row").hidden = !has("anime_model");
-  for (const id of ["prefs-tab-schedule", "prefs-tab-servers", "trash-days-row"]) $(id).hidden = !has("config");
   $("prefs-tab-video").hidden = !["vmaf_rule", "tonemap", "crop", "deinterlace", "anime_model"].some(has);
   $("prefs-tab-performance").hidden = !["parallel", "gpu_decode"].some(has);
   if ($("prefs").open) refreshAnimeModel();
