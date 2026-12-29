@@ -1,7 +1,7 @@
 # For AMD and Intel GPUs. ./setup.sh writes the .env, and adds compose.nvidia.yaml or compose.cpu.yaml where needed.
 services:
   codec:
-    image: ghcr.io/nithjino/codec-converter:latest
+    image: ghcr.io/nithjino/codec-converter:1.0
     ports: ["${PORT:-8090}:8080"]
     user: "${PUID:-1000}:${PGID:-1000}"   # encoded files owned by you, not root
     devices: ["/dev/dri:/dev/dri"]

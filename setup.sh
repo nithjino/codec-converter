@@ -3,7 +3,7 @@
 # Works in a checkout, or in an empty folder, where it downloads the compose files.
 set -eu
 cd "$(dirname "$0")"
-raw=https://raw.githubusercontent.com/nithjino/codec-converter/main
+raw=https://raw.githubusercontent.com/nithjino/codec-converter/1.0
 
 die() { echo "$*" >&2; exit 1; }
 ask() { printf '%s' "$1" >&2; read -r answer || die "Stopped: no answer."; }  # the answer is in $answer

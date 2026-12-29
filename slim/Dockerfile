@@ -7,7 +7,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf --setopt=fas
       libva-devel libvpl-devel libplacebo-devel vulkan-headers vulkan-loader-devel x264-devel x265-devel svt-av1-devel libaom-devel \
       libvpx-devel opus-devel libdav1d-devel zimg-devel bzip2-devel xz-devel spirv-headers-devel spirv-tools nv-codec-headers
 
-# libvmaf: the same pinned commit as ../Dockerfile, so scores match
+# libvmaf 3.2.1: scores the same with VMAF v0.6.1 as Fedora's 3.0.0 in ../Dockerfile
 FROM build AS vmaf
 WORKDIR /vmaf
 RUN git init -q && git remote add origin https://github.com/Netflix/vmaf && git sparse-checkout set libvmaf model \

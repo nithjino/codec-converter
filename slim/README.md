@@ -72,7 +72,7 @@ A rebuild doesn't update FFmpeg, Mesa or libvmaf. Their versions are fixed in th
 
 - To update FFmpeg or Mesa, change the version and the SHA-256 next to it.
 - The FFmpeg 9.1 file was checked against the FFmpeg release signature. Mesa's checksum is only that of the file downloaded on 29 December 2026.
-- Keep the libvmaf commit the same as in `../Dockerfile`, or scores can differ.
+- libvmaf here is 3.2.1, and Fedora's 3.0.0 in the main image. On a test clip both gave the same VMAF v0.6.1 score. Compare them again if you change the version.
 - For Fedora's fixes, build with `--pull --no-cache`. Docker otherwise reuses the packages it already downloaded.
 
 CI doesn't build this image. The test step in `.github/workflows/image.yml` runs `sh` inside the image, so it needs changing first.

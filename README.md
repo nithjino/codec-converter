@@ -2,6 +2,8 @@
 
 A web page for shrinking movies and shows with ffmpeg. Pick a video, see what the encode will look like and how big it will be, then queue that file or a whole folder. You can also drop a single video on the page to convert it.
 
+This is the 1.0 branch. It scores quality with the older VMAF model, v0.6.1, and gets the changes from `main` that don't touch the scoring. Its image is `ghcr.io/nithjino/codec-converter:1.0`.
+
 ![The page with a film open: 2.10 GB estimated at 646 MB with HEVC on the GPU, VMAF 95.3, and the original and the encode under a slider](screenshots/compare.webp)
 
 - [Install](#install)
@@ -18,7 +20,7 @@ You need Linux with Docker. Make a folder for the app and run the setup script i
 
 ```bash
 mkdir codec-converter && cd codec-converter
-curl -fsSLO https://raw.githubusercontent.com/nithjino/codec-converter/main/setup.sh
+curl -fsSLO https://raw.githubusercontent.com/nithjino/codec-converter/1.0/setup.sh
 sh setup.sh
 docker compose up -d
 ```
