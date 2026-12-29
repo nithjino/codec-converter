@@ -1,0 +1,11 @@
+# The slim image, locked down. In .env: COMPOSE_FILE=compose.yaml:slim/compose.yaml
+# NVIDIA or no GPU: put compose.nvidia.yaml or compose.cpu.yaml between the two.
+services:
+  codec:
+    image: codec-slim
+    build:
+      context: .
+      dockerfile: slim/Dockerfile
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
