@@ -220,7 +220,7 @@ function showSavings({ before, after }) {
 function jobStatus(j) {
   const percent = `${Math.round(j.progress * 100)}%`;
   const status = j.state !== "running" ? j.state
-    : j.phase === "measuring" ? `measuring quality, step ${j.step || 1}`
+    : j.phase === "measuring" ? (j.step ? `measuring quality, step ${j.step}` : "reading the file")
     : j.phase === "estimating" ? "estimating size"
     : j.phase === "verifying" ? "checking the output decodes"
     : j.phase === "replacing" ? "replacing the original"
