@@ -45,7 +45,7 @@ $("output").value = store.output || "";
 $("output").addEventListener("input", () => { store.output = $("output").value.trim(); syncFileOptions(); });
 remember("delete-original", "deleteOriginal", () => { syncFileOptions(); showHdrMode(); });
 // only with Delete original: without it there's nothing to trash or rename
-remember("trash-original", "trashOriginal", syncFileOptions);
+remember("trash-original", "trashOriginal", syncFileOptions, true);
 remember("rename-output", "renameOutput");
 $("linked").value = ["follow", "skip", "wait"].includes(store.linked) ? store.linked : "follow";
 $("linked").addEventListener("change", () => { store.linked = $("linked").value; });

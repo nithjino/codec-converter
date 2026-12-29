@@ -215,10 +215,10 @@ These settings change what happens next:
 
 Otherwise the original stays, and the job says why. The encode is saved to disk before the original is touched.
 
-Two more options go with it, both off by default:
+Two more options go with it:
 
-- **Keep deleted originals in a trash folder** moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, with its hardlinks, so clearing the queue keeps that job. It is deleted for good after 7 days, or the number you set.
-- **Give the encode the original's name** renames `Movie-encoded.mkv` to `Movie.mkv` or `Movie.mp4`, so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
+- **Keep deleted originals in a trash folder**, on by default, moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, with its hardlinks, so clearing the queue keeps that job. It is deleted for good after 7 days, or the number you set, and its space is only freed then.
+- **Give the encode the original's name**, off by default, renames `Movie-encoded.mkv` to `Movie.mkv` or `Movie.mp4`, so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
 
 #### Hardlinks, symlinks and torrents
 
