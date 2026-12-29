@@ -8,6 +8,10 @@ function metric(label, value, note, className = "") {
 function pendingResults() {
   $("estimate").replaceChildren(metric("Estimated size", "Estimating…", `Source ${fmtSize(state.info.size)}`),
     metric("Savings", "—", "Awaiting estimate"));
+  pendingScore();
+}
+
+function pendingScore() {
   $("score").replaceChildren(metric("Avg. VMAF", "Measuring…", `Target ${vmafTarget()}`));
   if (copying()) $("score").replaceChildren(metric("Quality", "Unchanged", "The video is copied"));
 }
@@ -51,18 +55,22 @@ async function pollEstimate() {
 // VMAF of the current video settings, so different settings can be compared
 async function pollScore() {
   clearTimeout(state.scoreTimer);
-  if (!state.file || !state.info || !$("encoder").value || state.autoBusy || copying()) return;
+  if (!state.file || !state.info || !$("encoder").value) return;
+  if (state.autoBusy || copying()) { pendingScore(); return showLowest(); }
   const file = state.file, key = qs(videoSettings()), target = vmafTarget(), rule = qs(ruleParams());
   const current = () => file === state.file && key === qs(videoSettings()) && target === vmafTarget() && rule === qs(ruleParams());
   let t;
   try {
     t = await (await api(`/api/score?${qs({ path: file, ...videoSettings(), target, ...ruleParams() })}`)).json();
   } catch (e) {
-    if (current())
+    if (current()) {
+      showLowest();
       $("score").textContent = `Quality score failed: ${e.message}`;
+    }
     return;
   }
   if (!current()) return;
+  showLowest(t.worst_at);
   if (t.error) return $("score").replaceChildren(el("span", { className: "bad", textContent: `Quality score failed: ${t.error}` }));
   if (!t.result) {
     $("score").replaceChildren(metric("Avg. VMAF", "Measuring…", `Clip ${t.step || 1} of ${t.clips}`));
@@ -73,6 +81,8 @@ async function pollScore() {
   const score = metric("Avg. VMAF", r.vmaf.toFixed(1), `Lowest clip ${r.worst.toFixed(1)}`);
   score.querySelector("strong").append(el("span", { className: ok ? "good" : "bad",
     textContent: `${ok ? "Meets" : "Below"} ${t.target} target${ruleNote(t.rule, t.gap) ? ` (${ruleNote(t.rule, t.gap)})` : ""}` }));
+  if (t.worst_at != null) score.lastElementChild.replaceChildren(el("button", { className: "text", title: "Show this clip's frame",
+    textContent: `Lowest clip ${r.worst.toFixed(1)}`, onclick: () => { showPane("preview"); selectShot(state.info.lowest); } }));
   $("score").replaceChildren(score);
 }
 

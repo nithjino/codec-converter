@@ -212,9 +212,14 @@ def _background(kind, key, fn):
 
 def _with_estimate(st, info, ok, target, rule, gap):
     r = st["result"]
+    worst_at = None  # the middle of the lowest clip: a still there is encoded from that clip
+    if r and r.get("hardest"):  # none when no quality passed
+        start, secs = ff.score_clips(info)[r["hardest"][0]]
+        worst_at = round(start + secs / 2, 3)
     est = ff.estimate(list(zip(r["bytes"], r["secs"])), info, {"mode": "copy"}) if r and ok(r) else None
     return {"running": st["running"], "step": st["step"], "error": st["error"], "result": r, "estimate": est,
             "clips": ff.tune_clips(info),
+            "worst_at": worst_at,
             "target": target, "rule": rule, "gap": gap, "floor": ff.floor(target, rule, gap),
             "passes": bool(r and ok(r) and ff.passes(r, target, rule, gap))}
 

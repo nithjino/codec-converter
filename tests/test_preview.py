@@ -2,6 +2,7 @@
 import os
 import subprocess
 
+import pytest
 from helpers import (
     finished_jobs,
     fresh_main,
@@ -90,6 +91,7 @@ def test_api_score(clip, tmp_path, monkeypatch):
         s = {**EP1, "quality": 40, "preset": "veryfast"}
         sc = _measured(c, "/api/score", **s)
         assert sc["error"] is None and 0 < sc["result"]["vmaf"] < 95 and not sc["passes"]  # crf 40 looks worse
+        assert sc["worst_at"] == pytest.approx(ff.probe(clip[1])["duration"] / 2, abs=0.01)  # one clip, in the middle
         lax = c.get("/api/score", params={**s, "target": 50, "rule": "average"}).json()  # cached: no new measuring
         assert (lax["floor"], lax["passes"]) == (None, lax["result"]["vmaf"] >= 50)
         gapped = c.get("/api/score", params={**s, "target": 50, "rule": "average", "gap": 4}).json()

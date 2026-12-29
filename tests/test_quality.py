@@ -106,6 +106,12 @@ def test_long_files_get_more_clips():
     assert ff.tune_clips({"duration": 6000, "clip": [60, 300]}) == 5  # a trim counts as its own length
 
 
+def test_score_clips_stay_inside_the_part_a_trim_keeps():
+    assert ff.score_clips({"duration": 100}) == [(8.0, 4.0), (28.0, 4.0), (48.0, 4.0), (68.0, 4.0), (88.0, 4.0)]
+    assert ff.score_clips({"duration": 6000, "clip": [60, 100]})[0] == (68.0, 4.0)
+    assert ff.score_clips({"duration": 3}) == [(0.0, 3)] * 5
+
+
 def test_one_hard_clip_in_a_long_file_does_not_fail_it(tmp_path, monkeypatch):
     _fake_scores(monkeypatch, lambda _q, _i: next(marks))
     info, s = {**FAKE_INFO, "duration": 6600}, {"encoder": "libx264", "quality": 20}

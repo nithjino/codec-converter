@@ -83,6 +83,8 @@ You can change any setting afterwards. **Save as preset** keeps your current set
 
 The preview shows the original and the encode under a slider you drag, or one above the other. It has 10 frames per 30 minutes of video, and at least 3. Scroll to zoom, drag to pan, or double-click for 100%. Both sides move together.
 
+Once the quality is measured, the frame marked **Lowest VMAF** comes from the clip that scored lowest, so you can judge the encode at its weakest. Select **Lowest clip** under the score to go to it. It can move to another clip when you change the settings.
+
 **Play** plays 4 seconds from the chosen frame on both sides, in step. Browsers can't play every codec, so both clips are converted to H.264 at a quality high enough to show the encode's own flaws.
 
 The size estimate encodes 4 seconds at each frame and scales up to the full length. Copied audio counts at the source's bitrate, and re-encoded audio at the bitrate you chose. **Likely** is the range the real size should fall in. It held for 81% of 4,603 finished encodes.

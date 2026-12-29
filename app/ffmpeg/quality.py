@@ -41,6 +41,14 @@ def tune_clips(info):
     return min(16, max(TUNE_CLIPS, round(1.5 * (length(info) / 60) ** 0.5)))
 
 
+def score_clips(info):
+    """[(start, seconds)] of the clips a file is scored on, spread evenly through the part a trim keeps."""
+    n = tune_clips(info)
+    at, dur = info.get("clip") or (0.0, info["duration"])
+    one = min(SAMPLE_SECONDS, dur)
+    return [(at + min(max(0.0, dur * (i + 0.5) / n - one / 2), dur - one), one) for i in range(n)]
+
+
 def _screen(w, h, fps):
     """((w, h) to score a w x h picture at, model). A model judges pixels as large as its own screen shows them: 1080p,
     or 4K over 1440p. A smaller picture is scaled up to fill that screen, as a player does; at its own size, 480p scored
@@ -128,11 +136,9 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
     can_pass(result): stop once it's False even if every clip left scored 100; the result then covers only the clips
     scored, which stay cached. first: the clips to score first, the likeliest to settle that."""
     d = cache / settings_key(settings, info)
-    n = tune_clips(info)
+    clips = score_clips(info)
+    n, one = len(clips), clips[0][1]
     out = d / f"vmaf{SCORES}_{n}.json"
-    at, dur = info.get("clip") or (0.0, info["duration"])
-    one = min(SAMPLE_SECONDS, dur)
-    clips = [(at + min(max(0.0, dur * (i + 0.5) / n - one / 2), dur - one), one) for i in range(n)]
     size = out_size(settings, info)
     with lock_for(out):
         if clip_intact(out):

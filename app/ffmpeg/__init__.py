@@ -58,6 +58,7 @@ from .quality import (
     floor,
     passes,
     score,
+    score_clips,
     tune,
     tune_clips,
 )

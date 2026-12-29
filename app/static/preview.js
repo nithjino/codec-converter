@@ -57,10 +57,7 @@ async function openFile(path, button) {
   showDetails(info);
   autoPick(); // before the others: they wait while it measures
   showRecommendation();
-  $("shots").replaceChildren(...info.times.map((t) => el("li", {},
-    el("button", { onclick: () => selectShot(t), dataset: { t } },
-      el("img", { loading: "lazy", alt: "", src: `/api/still/original?${qs({ path, t, thumb: true })}` }),
-      el("span", { textContent: fmtTime(t) })))));
+  $("shots").replaceChildren(...info.times.map(shot));
   selectShot(info.times[0]);
   if ($("encoder").value) { pollEstimate(); pollScore(); }
 }
@@ -225,12 +222,43 @@ async function loadImg(img, url) {
   }
 }
 
+const shot = (t) => el("li", {},
+  el("button", { onclick: () => selectShot(t), dataset: { t } },
+    el("img", { loading: "lazy", alt: "", src: `/api/still/original?${qs({ path: state.file, t, thumb: true })}` }),
+    el("span", { textContent: fmtTime(t) })));
+
+function showPosition() {
+  const { times } = state.info, index = times.indexOf(state.t);
+  $("previous").disabled = index === 0;
+  $("next").disabled = index === times.length - 1;
+  $("frame-count").textContent = `${index + 1} / ${times.length}`;
+}
+
+// Mark the frame from the lowest-scoring clip, adding it to the strip if needed. at: its time; none while it isn't known.
+function showLowest(at) {
+  const { info } = state, strip = $("shots");
+  info.shots ??= info.times; // the evenly spread ones, always there
+  at = info.shots.find((t) => Math.abs(t - at) < 0.01) ?? at ?? null;
+  if (at === (info.lowest ?? null)) return;
+  info.lowest = at;
+  // the frame being viewed stays, so changing a setting compares the same picture
+  info.times = [...new Set([...info.shots, state.t, at])].filter((t) => t != null).sort((a, b) => a - b);
+  for (const li of [...strip.children]) {
+    li.querySelector(".lowest")?.remove();
+    if (!info.times.includes(Number(li.firstChild.dataset.t))) li.remove();
+  }
+  if (at != null) {
+    const after = [...strip.children].find((li) => Number(li.firstChild.dataset.t) >= at);
+    const li = Number(after?.firstChild.dataset.t) === at ? after : shot(at);
+    if (li !== after) strip.insertBefore(li, after ?? null);
+    li.firstChild.append(el("span", { className: "lowest", textContent: "Lowest VMAF" }));
+  }
+  showPosition();
+}
+
 function selectShot(t) {
   state.t = t;
-  const index = state.info.times.indexOf(t);
-  $("previous").disabled = index === 0;
-  $("next").disabled = index === state.info.times.length - 1;
-  $("frame-count").textContent = `${index + 1} / ${state.info.times.length}`;
+  showPosition();
   for (const b of $("shots").querySelectorAll("button")) {
     const active = Number(b.dataset.t) === t;
     b.setAttribute("aria-pressed", active);
