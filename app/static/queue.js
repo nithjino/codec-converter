@@ -34,7 +34,8 @@ function queuePlan(paths, label, folder) {
   delete s.tonemap; // the open video's choice: queueTonemap decides for what's queued
   return { paths, label, s, output, del, open, known, enc: state.encoders[s.encoder],
     auto: $("auto-quality").checked && !copying(), rp: ruleParams(),
-    keeps: del && known?.losses?.length > 0, // the open video's original stays: its encode loses some of its HDR
+    // the open video's original stays: its encode would lose some of its HDR, so it's skipped (an older server encodes it)
+    keeps: (del || has("hdr_skip")) && known?.losses?.length > 0,
     trash: del && has("trash") && $("trash-original").checked,
     linked: del && has("linked") ? $("linked").value : "follow",
     rename: canRename() && has("rename") && $("rename-output").checked,
@@ -91,7 +92,9 @@ function queueWarnings({ s, enc, auto, rp, open, known, tm, showHdr, del, keeps,
     thorough && `Thorough integrity check: ${thoroughWarn(open).replace(/^Adds/, "adds")}`,
     del && !keeps && original,
     rename && !keeps && `Each encode takes its original's name (as .${s.container ?? "mkv"}).${del ? "" : " The original is kept, with -original added to its name."}`,
-    del && has("hdr_guard") && !copying() && !tm && losesHdr
+    has("hdr_skip") && open && (keeps ? `This video will be skipped: the encode would lose its ${known.losses.join(" and ")}.`
+      : !known && !copying() && !tm && losesHdr && "This video is skipped if its encode would lose Dolby Vision, HDR10+ or HDR Vivid."),
+    !has("hdr_skip") && del && has("hdr_guard") && !copying() && !tm && losesHdr
       && (keeps ? `The original is kept, even with Delete original on, because the encode loses its ${known.losses.join(" and ")}.`
         : "An original is kept when its encode loses Dolby Vision, HDR10+ or HDR Vivid."),
     s.container === "mp4" && del && "MP4 can't hold picture subtitles, subtitle styling, fonts or cover art. An original that has any is kept.",

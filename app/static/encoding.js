@@ -25,13 +25,18 @@ const hdrNote = (r) => (!r ? "" : el("span", { className: "hdr-note" }, el("stro
   ...r.notes.map((n) => el("span", { className: "bad", textContent: n }))));
 // the same for a folder or a file not opened, whose HDR is known only when its job runs
 function hdrPlan(enc, tm, cut) {
-  if (enc.kind === "copy") return "Kept, apart from Dolby Vision that a file has in a second video track";
+  const skips = has("hdr_skip"); // an older server encodes these without their scene-by-scene data
+  if (enc.kind === "copy") return skips ? "Kept. Files with Dolby Vision in a second video track are skipped, because a copy leaves it out."
+    : "Kept, apart from Dolby Vision that a file has in a second video track";
   const tools = [state.tonemap, state.tonemap?.also].filter(Boolean);
   const dv5 = tools.some((t) => t.name === "libplacebo") ? "" : " Dolby Vision 5 needs a GPU with Vulkan, so those files fail and stay as they are.";
   if (tm) return `HDR videos tonemapped to SDR.${dv5 ? ` Dolby Vision's own scene data can't be read here, so those come from the picture underneath.${dv5}` : ""}`;
-  if (!enc.ten_bit) return "HDR videos fail and stay as they are: this encoder is 8-bit and can't hold HDR. Choose HEVC or AV1, or tonemap them.";
+  if (!enc.ten_bit) return "HDR videos stay as they are: this encoder is 8-bit and can't hold HDR. Choose HEVC or AV1, or tonemap them.";
+  const noCut = enc.dv ? " Dolby Vision can't be kept with a crop or a lower resolution." : "";
+  if (skips) return `HDR10 and HLG are kept. ${enc.dv && !cut ? "So is Dolby Vision 8.1, 8.4, 10.1 and 10.4. Videos with another profile, HDR10+ or HDR Vivid are skipped."
+    : `Videos with Dolby Vision, HDR10+ or HDR Vivid are skipped.${noCut}`}`;
   return `HDR10 and HLG are kept. ${enc.dv && !cut ? "So is Dolby Vision 8.1, 8.4, 10.1 and 10.4; other profiles, HDR10+ and HDR Vivid become HDR10 or HLG."
-    : `Dolby Vision, HDR10+ and HDR Vivid become HDR10 or HLG.${enc.dv ? " Dolby Vision can't be kept with a crop or a lower resolution." : ""}`}${dv5}`;
+    : `Dolby Vision, HDR10+ and HDR Vivid become HDR10 or HLG.${noCut}`}${dv5}`;
 }
 const PX_4K = 3840 * 2160;
 // seconds of tonemapping for a video, from the speed the tonemapper showed at startup
@@ -59,7 +64,7 @@ const HDR_HINT = {
 function showHdrMode() {
   const mode = $("hdr-mode").value;
   $("hdr-mode-hint").textContent = HDR_HINT[mode] + (mode === "keep" && has("hdr_report")
-    ? " libx265 and libsvtav1 also keep most Dolby Vision; HDR10+ and HDR Vivid become plain HDR. The page says what happens to the open video." : "");
+    ? ` libx265 and libsvtav1 also keep most Dolby Vision; ${has("hdr_skip") ? "videos whose Dolby Vision, HDR10+ or HDR Vivid would be lost are skipped" : "HDR10+ and HDR Vivid become plain HDR"}. The page says what happens to the open video.` : "");
   const warn = mode === "keep" || !state.tonemap ? "" : [tonemapWarn(), $("delete-original").checked && LOST_HDR].filter(Boolean).join(" ");
   $("hdr-mode-warn").textContent = warn;
   $("hdr-mode-warn").hidden = !warn;

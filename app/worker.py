@@ -270,6 +270,10 @@ def _prepare(job, dst: Path, resume: bool):
         job["settings"] = {**job["settings"], "anime": detect_anime(src, info, CACHE_ROOT / ff.file_key(src))}
     if job["settings"].get("crop") is True:  # measured once; the box is kept, so a retry encodes the same
         job["settings"] = with_crop(job["settings"], src, info, CACHE_ROOT / ff.file_key(src))
+    # a dropped file is converted regardless; a finished encode is kept, and so is its original (replacing.py)
+    if not resume and not job.get("quick") and (lost := ff.hdr_losses(job["settings"], info)):
+        job.update(state="skipped", error=f"an encode with these settings would lose its {' and '.join(lost)}")
+        return None
     job["hdr"] = ff.hdr_report(job["settings"], info)
     # both read once, so turning them off in Settings can't fail this job midway; not saved with the job: a retry
     # goes by the setting again

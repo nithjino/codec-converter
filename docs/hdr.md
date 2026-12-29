@@ -6,21 +6,25 @@ What happens to an HDR video when you encode it, convert it to SDR or preview it
 
 The page names every HDR format in a video and says what the encode will have, for example `Dolby Vision 8.1, HDR10 → HDR10`. Before you queue it, the page explains whatever is dropped or could look different. Each finished job in the queue shows the same line.
 
+The queue skips a video when the encode would lose its Dolby Vision, HDR10+ or HDR Vivid.
+
 | In the source | libx265, libsvtav1 | Other HEVC and AV1 encoders | Tonemapped to SDR |
 |---|---|---|---|
 | HDR10, HLG | Kept | Kept | Yes |
-| Dolby Vision 8.1, 8.4, 10.1, 10.4 | Kept at full size. A crop or a lower resolution leaves HDR10 or HLG | Becomes HDR10 or HLG | Yes, using its Dolby Vision data with Vulkan |
-| Dolby Vision 5, 10.0 (no other picture underneath) | Converted to HDR10. Needs Vulkan, else refused | The same | Yes with Vulkan, else refused |
-| Dolby Vision 7 (Blu-ray) | Becomes HDR10 | Becomes HDR10 | Yes, without its second layer |
-| Dolby Vision 4, 8.2, 9 (SDR underneath) | Becomes SDR | Becomes SDR | Already SDR |
-| HDR10+, HDR Vivid | Becomes HDR10 or HLG | Becomes HDR10 or HLG | Yes, without its scene-by-scene data |
+| Dolby Vision 8.1, 8.4, 10.1, 10.4 | Kept at full size. Skipped with a crop or a lower resolution | Skipped | Yes, using its Dolby Vision data with Vulkan |
+| Dolby Vision 5, 10.0 (no other picture underneath) | Skipped | Skipped | Yes with Vulkan, else refused |
+| Dolby Vision 7 (Blu-ray) | Skipped | Skipped | Yes, without its second layer |
+| Dolby Vision 4, 8.2, 9 (SDR underneath) | Skipped | Skipped | Skipped: already SDR |
+| HDR10+, HDR Vivid | Skipped | Skipped | Yes, without its scene-by-scene data |
 | Looks like HDR but has no label | Encoded as it is, with a warning | The same | No, with a warning |
 
 - **H.264.** The GPU encoders are 8-bit and refuse HDR unless it is tonemapped. `libx264` keeps it, but hardly any device plays HDR in H.264, and the page says so.
-- **Keep the video as it is** keeps every format, except Dolby Vision stored in a second video track, as on some Blu-rays.
+- **Keep the video as it is** keeps every format. Only files with Dolby Vision in a second video track, as on some Blu-rays, are skipped, because a copy leaves that track out.
 - **SL-HDR** can't be detected, so the page doesn't mention it.
 
-The original is always kept when its encode loses Dolby Vision, HDR10+ or HDR Vivid, even with **Delete original** on. To replace the file without losing them, copy the video with **Keep the video as it is**. If you tonemap a video, you chose to give up its HDR, so that encode does replace the original.
+To convert a skipped video without losing its HDR, copy it with **Keep the video as it is**. If you tonemap a video, you chose to give up its HDR, so it isn't skipped, and with **Delete original** on the encode replaces the original.
+
+Quick converts aren't skipped. Without tonemapping, their Dolby Vision, HDR10+ or HDR Vivid becomes HDR10 or HLG, or SDR when that is the picture underneath. Dolby Vision 5 and 10.0 need Vulkan for this and are refused without it. The previews show the same result.
 
 ## Tonemapping to SDR
 

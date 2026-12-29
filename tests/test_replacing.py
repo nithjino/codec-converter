@@ -76,15 +76,14 @@ def test_a_failed_check_keeps_the_original(replacing, monkeypatch):
     assert r.c.get("/api/totals").json()["before"] == before  # a deleted encode saved nothing
 
 
-def test_an_original_with_dolby_vision_is_only_replaced_by_a_copy(replacing, monkeypatch):
+def test_a_video_whose_dolby_vision_would_be_lost_is_skipped_unless_copied(replacing, monkeypatch):
     r, real = replacing, ff.probe
     monkeypatch.setattr(ff, "probe", lambda p: {**real(p), "dynamic_hdr": ["Dolby Vision"]})
     est = r.c.get("/api/estimate", params={"path": "Show/S01/ep1.mkv", "encoder": "copy"}).json()
     assert est["hdr_losses"] == []
     j = r.run()
-    assert j["state"] == "done" and j["error"] == "original kept: the encode doesn't have its Dolby Vision", j
-    assert r.src.exists() and r.out.exists()
-    r.out.unlink()
+    assert j["state"] == "skipped" and j["error"] == "an encode with these settings would lose its Dolby Vision", j
+    assert r.src.exists() and not r.out.exists()
     j = r.run(encoder="copy", max_height=None)
     assert j["original_deleted"] and not r.src.exists(), j
 
@@ -184,6 +183,17 @@ def test_a_link_made_during_the_encode_keeps_the_original(clip, tmp_path, monkey
     job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}, "linked": "skip"}
     main.replacing.delete_original(job, src, dst, ff.probe(src))
     assert "seeding" in job["error"] and src.exists() and (root / "Movies" / "torrent.mkv").samefile(src)
+
+
+def test_an_encode_that_lost_hdr10_plus_never_replaces_its_original(clip, tmp_path, monkeypatch):
+    """Such a video is skipped before its encode, but one finished before that rule can still be checked after a restart."""
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src, dst = root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep1-encoded.mkv"
+    shutil.copy(src, dst)
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {"encoder": "libx265"}}
+    main.replacing.delete_original(job, src, dst, {**ff.probe(src), "dynamic_hdr": ["HDR10+"]})
+    assert "doesn't have its HDR10+" in job["error"] and src.exists() and not job["original_deleted"]
 
 
 @pytest.mark.parametrize("rename", [False, True])

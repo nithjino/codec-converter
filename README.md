@@ -165,9 +165,9 @@ Videos with a rotation tag, such as upright phone clips, are turned while encodi
 
 ### HDR
 
-With HEVC and AV1, HDR10 and HLG videos stay HDR. libx265 and libsvtav1 also keep most Dolby Vision, and the GPU encoders usually turn it into HDR10 or HLG. HDR10+ and HDR Vivid become plain HDR. The page says what the encode will have before you queue it.
+With HEVC and AV1, HDR10 and HLG videos stay HDR. libx265 and libsvtav1 also keep most Dolby Vision. The page says what the encode will have before you queue it.
 
-If an encode loses Dolby Vision, HDR10+ or HDR Vivid, the original is kept, even with **Delete original** on. To keep the HDR as it is, copy the video with **Keep the video as it is**. That works for everything except Dolby Vision stored in a second video track, as on some Blu-rays.
+If an encode would lose Dolby Vision, HDR10+ or HDR Vivid, the queue skips the video instead of turning it into plain HDR. Quick converts go ahead anyway. To convert such a video with its HDR as it is, copy it with **Keep the video as it is**. That works for everything except Dolby Vision stored in a second video track, as on some Blu-rays.
 
 You can also tonemap a video, which makes an SDR version for TVs and players that show HDR too dark or washed out. It can't be turned back into HDR, and it does replace the original with **Delete original** on. Choose this for all videos with **HDR videos** in Settings, Video, or for the open video with **HDR** under Encoding.
 
