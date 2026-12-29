@@ -59,6 +59,7 @@ from .quality import (
     passes,
     score,
     tune,
+    tune_clips,
 )
 from .sizes import MAX_HEIGHTS, out_size, padded_size
 from .stills import (

@@ -97,11 +97,11 @@ VMAF scores how close an encode looks to the original, from 0 to 100. Netflix co
 | 93 | The difference shows only on close inspection. |
 | 90 and below | The picture looks softer on a big screen. |
 
-Scores are for a full screen: a video smaller than 1080p is scaled up to 1080p before scoring, as a player does, and one above 1440p is scored with Netflix's 4K model. Banding and wrong colours that the encode adds cost points; banding already in the source doesn't.
+Scores are for a full screen: a video smaller than 1080p is scaled up to 1080p before scoring, as a player does, and one above 1440p is scored with Netflix's 4K model. Wrong colours that the encode adds cost points. Banding (visible steps in smooth gradients) doesn't: counting it made Auto pick files bigger than the source for grainy films.
 
 Change the target with **Target VMAF** under Encoding, or its starting value with `VMAF_TARGET` in `.env`.
 
-For each video, the app encodes 5 clips of 4 seconds, scores them, and searches for the smallest file that reaches the target. This takes about a minute for a 1080p film, and the results are kept for next time. VMAF was trained on SDR, so HDR videos are tonemapped on both sides before scoring.
+For each video, the app encodes clips of 4 seconds, scores them, and searches for the smallest file that reaches the target. It uses 5 clips for up to 13 minutes, 7 for a 22-minute episode, 15 for a 95-minute film and 16 at most, because a longer video varies more. This takes a few minutes for a 1080p film, and the results are kept for next time. VMAF was trained on SDR, so HDR videos are tonemapped on both sides before scoring.
 
 **Auto**, next to Quality, does this for each queued file. It skips a file if the encode would save less than 10%, or if no quality reaches the target. When a file is too close to the 10% line to call, it measures up to 12 more places first.
 
@@ -112,8 +112,8 @@ The **Recommendation** has two goals:
 
 **VMAF pass rule** in Settings, Video, decides what has to reach the target:
 
-- *Average, and no clip more than 2 below it* is the default.
-- *Average, with a clip allowance you choose* lets clips fall 0 to 20 points below, or any amount. Files get smaller, but a dark or grainy stretch can look worse, because easy scenes lift the average.
+- *Average, and the lowest clips within 2 of it* is the default. The lowest fifth of the clips, one of 5 or three of 16, may average no more than 2 points below the target.
+- *Average, with a clip allowance you choose* lets that lowest fifth fall 0 to 20 points below, or any amount. Files get smaller, but a dark or grainy stretch can look worse, because easy scenes lift the average.
 - *Every clip* judges by the worst clip. Files get bigger, and more of them are skipped.
 
 A new rule applies at once to the open video. Jobs already in the queue and watched folders keep the rule they were queued with.
@@ -312,7 +312,7 @@ The goals are `play`, `small`, `size` and `mp4`. The goal picks the settings, an
 | --- | --- |
 | `encoder` | Such as `av1_vaapi`, `hevc_vaapi` or `libx265`, if it works on this machine |
 | `auto_target` | The VMAF to reach. The app measures the file and picks the quality |
-| `vmaf_rule`, `vmaf_gap` | `both`, `average` or `worst`, and how far under the target a clip may score with `average` |
+| `vmaf_rule`, `vmaf_gap` | `both`, `average` or `worst`, and how far under the target the lowest fifth of the clips may average with `average` |
 | `quality`, `preset` | The encoder's own values, instead of `auto_target` |
 | `max_height` | 2160, 1440, 1080, 720 or 480 |
 | `container` | `mp4` or `mkv` |

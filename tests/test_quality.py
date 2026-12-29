@@ -101,6 +101,22 @@ def test_long_file_audio_is_sampled(tmp_path, monkeypatch):
     assert info["audio_bytes"] == pytest.approx(whole["audio_bytes"], rel=0.03) and info["audio_bytes"] != whole["audio_bytes"]
 
 
+def test_long_files_get_more_clips():
+    assert [ff.tune_clips({"duration": m * 60}) for m in (1, 13, 22, 45, 95, 110, 300)] == [5, 5, 7, 10, 15, 16, 16]
+    assert ff.tune_clips({"duration": 6000, "clip": [60, 300]}) == 5  # a trim counts as its own length
+
+
+def test_one_hard_clip_in_a_long_file_does_not_fail_it(tmp_path, monkeypatch):
+    _fake_scores(monkeypatch, lambda _q, _i: next(marks))
+    info, s = {**FAKE_INFO, "duration": 6600}, {"encoder": "libx264", "quality": 20}
+    marks = iter([91.0, 94.0, 95.0, *[98.0] * 13])
+    r = ff.score("src", info, s, tmp_path / "a")
+    assert (r["worst"], r["low"], r["hardest"][0], len(r["bytes"])) == (91.0, 93.33, 0, 16)
+    assert ff.passes(r, 95) and not ff.passes(r, 95, "worst") and not ff.passes(r, 95, "average", 1)
+    marks = iter([91.0, 92.0, 93.0, *[98.0] * 13])
+    assert not ff.passes(ff.score("src", info, s, tmp_path / "b"), 95)  # three are a hard stretch
+
+
 def test_tune_finds_smallest_passing_quality(clip, tmp_path, monkeypatch):
     _root, path = clip
     monkeypatch.setattr(ff.quality, "TUNE_CLIPS", 2)

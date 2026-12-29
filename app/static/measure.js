@@ -65,7 +65,7 @@ async function pollScore() {
   if (!current()) return;
   if (t.error) return $("score").replaceChildren(el("span", { className: "bad", textContent: `Quality score failed: ${t.error}` }));
   if (!t.result) {
-    $("score").replaceChildren(metric("Avg. VMAF", "Measuring…", `Clip ${t.step || 1} of ${state.clips}`));
+    $("score").replaceChildren(metric("Avg. VMAF", "Measuring…", `Clip ${t.step || 1} of ${t.clips}`));
     state.scoreTimer = setTimeout(pollScore, 1500);
     return;
   }

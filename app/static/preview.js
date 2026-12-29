@@ -180,7 +180,7 @@ function showRecommended(r) {
     if (r !== state.recommendation || file !== state.file || t.target !== vmafTarget() || !sameRule(t)) return;
     if (t.error) return status(el("span", { className: "bad", textContent: `Measuring failed (${t.error}); showing the usual quality.` }));
     if (!t.result) {
-      status(t.step ? `Measuring ${state.clips} clips${e.kind === "cpu" ? " on CPU" : ""} · step ${t.step}…` : "Reading the file…");
+      status(t.step ? `Measuring ${t.clips} clips${e.kind === "cpu" ? " on CPU" : ""} · step ${t.step}…` : "Reading the file…");
       state.tuneTimer = setTimeout(poll, 2000);
       return;
     }
@@ -191,11 +191,11 @@ function showRecommended(r) {
     const pct = Math.round((1 - t.estimate.total / t.estimate.source) * 100);
     status(pct < 10 ? el("span", { className: "bad", textContent: "Less than 10% savings. This file is already efficient." }) : "");
     $("rec-status").replaceChildren(
-      `Measured on this file: VMAF ${res.vmaf.toFixed(1)} average, ${res.worst.toFixed(1)} on the worst clip (target ${t.target}${t.floor == null ? ", average only" : t.floor >= t.target ? " on every clip" : `, no clip under ${t.floor}`}) → ≈ ${fmtSize(t.estimate.total)} `,
+      `Measured on this file: VMAF ${res.vmaf.toFixed(1)} average, ${res.worst.toFixed(1)} on the worst clip (target ${t.target}${t.floor == null ? ", average only" : t.floor >= t.target ? " on every clip" : `, lowest fifth at least ${t.floor}`}) → ≈ ${fmtSize(t.estimate.total)} `,
       el("span", { className: pct >= 10 ? "good" : "bad", textContent: `(${pct >= 0 ? "−" : "+"}${Math.abs(pct)}%)` }),
     );
   };
-  status(`Measuring quality on ${state.clips} clips from this file…`);
+  status("Measuring quality on clips from this file…");
   poll();
 }
 

@@ -117,7 +117,7 @@ const vmafTarget = () => {
 // what must reach the target (see ff.RULES); an older server only knows the default
 const vmafRule = () => has("vmaf_rule") ? $("vmaf-rule").value : "both";
 const GAP_DEFAULT = 2, GAP_MAX = 20; // ff.FLOOR_GAP, ff.MAX_GAP
-// the Average rule's clip allowance: how far below the target a clip may score; null: no limit
+// the Average rule's clip allowance: how far below the target the lowest clips may score; null: no limit
 const vmafGap = () => {
   if ($("vmaf-gap-none").checked) return null;
   const g = $("vmaf-gap").valueAsNumber;
@@ -136,10 +136,10 @@ const HARD = "a hard stretch (dark scenes, film grain, fast action)";
 function ruleInfo(rule, gap) {
   if (rule === "worst") return { hint: "Every measured clip must reach the target, so the hardest clip decides the quality of the whole file.",
     warn: "Files come out bigger: one grainy or dark clip pushes the whole file to a higher quality than the rest needs. More files are skipped, because no setting reaches the target or because they're already efficient." };
-  if (rule !== "average") return { hint: "Each file's measured clips must average the target, and no clip may score more than 2 below it, so one hard scene can't hide behind easy ones.", warn: "" };
+  if (rule !== "average") return { hint: "Each file's measured clips must average the target, and the lowest fifth of them may average no more than 2 below it, so hard scenes can't hide behind easy ones.", warn: "" };
   if (gap == null) return { hint: "Only the average of the measured clips must reach the target. Files come out smaller.",
     warn: `Easy scenes lift the average, so ${HARD} can score well below the target and look visibly worse than the rest.` };
-  const hint = `The measured clips must average the target, and no clip may score more than ${gap} below it.`;
+  const hint = `The measured clips must average the target, and the lowest fifth of them may average no more than ${gap} below it.`;
   if (gap === GAP_DEFAULT) return { hint: `${hint} The same as the recommended rule.`, warn: "" };
   if (gap < GAP_DEFAULT) return { hint, warn: "Stricter than the recommended 2: files come out bigger, and more of them are skipped because no setting reaches the target." };
   return { hint: `${hint} Files come out smaller.`,
@@ -214,7 +214,6 @@ async function loadCaps() {
   showHdrMode();
   showThorough();
   state.defaultTarget = caps.vmaf_target;
-  state.clips = caps.tune_clips;
   refreshWatches();
   $("parallel").replaceChildren(...Array.from({ length: caps.max_parallel || 1 }, (_, i) => el("option", { value: i + 1, textContent: i + 1 })));
   $("vmaf-target").value = store.vmafTarget || caps.vmaf_target;

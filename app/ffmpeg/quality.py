@@ -25,12 +25,20 @@ def check_target(t):
 # difference). The floor stops one bad scene (grain, dark) hiding behind a good average.
 VMAF_TARGET = check_target(os.environ.get("VMAF_TARGET") or 95)  # default; the UI can pick another
 FLOOR_GAP = 2
-TUNE_CLIPS = 5
-SCORES = 6  # bumped when scoring changes, so old VMAF scores and quality searches aren't reused
+TUNE_CLIPS = 5  # at least; more in a long file (tune_clips)
+SCORES = 7  # bumped when scoring changes, so old VMAF scores and quality searches aren't reused
 
 
 class Cancelled(Exception):
     pass
+
+
+def tune_clips(info):
+    """How many clips a file is scored on: 5 up to 13 minutes, 7 for 22, 10 for 45, 15 for 95, 16 from 110.
+    A longer file varies more: on 7,421 files near their target, the clips' scores typically spread (standard deviation)
+    1.35 points under 15 minutes, 2.05 at 30 to 50 and 2.47 over 110. These counts keep the average about 0.6 off
+    whatever the length."""
+    return min(16, max(TUNE_CLIPS, round(1.5 * (length(info) / 60) ** 0.5)))
 
 
 def _screen(w, h, fps):
@@ -45,8 +53,14 @@ def _screen(w, h, fps):
     return (round(w * k / 2) * 2, round(h * k / 2) * 2) if k > 1.1 else (w, h), model
 
 
-def _libvmaf(name, model):
-    return f"libvmaf@{name}=shortest=1:n_threads={os.cpu_count() or 4}:model=version={model}"
+# Banding (CAMBI) isn't counted. VMAF v1 takes points for it in the encode without comparing it with the source, and losing
+# film grain sets it off: a grainy film at 4 Mbps lost 6 points on average and 8 on its worst clip, so Auto went for
+# files 2.5 times the source's size. Without it v1 is within about a point of the older v0.6.1.
+_NO_BANDING = "\\\\:cambi.cambi_max_val=0"  # added to a model's name
+
+
+def _libvmaf(model):
+    return f"libvmaf=shortest=1:n_threads={os.cpu_count() or 4}:model=version={model}{_NO_BANDING}"
 
 
 # Recreated grain never matches the source's own, pixel by pixel, so with it VMAF drops by up to 6 points at the same
@@ -54,10 +68,8 @@ def _libvmaf(name, model):
 # that lost the same grain and next to nothing else: the score is then the compression's alone. On clips with known noise
 # it's within half a point at light grain, about 3 points low at grain 20 and 8 at 40. Detail lost with the grain doesn't
 # show in it.
-# Banding isn't counted: the drawn grain hides it (CAMBI 7-8 without the grain, 0-1 with it), and it cost up to 6 points.
 _GRAIN_REF = {"quality": 4, "preset": "10"}  # a slower preset gives the same score
 _NO_GRAIN = ["-c:v", "libdav1d", "-export_side_data", "film_grain"]  # the grain is reported, not drawn
-_NO_BANDING = "\\\\:cambi.cambi_max_val=0"  # added to a model's name
 
 
 def _grain_vmaf(ref, info, clip, out_size, tonemap):
@@ -66,17 +78,17 @@ def _grain_vmaf(ref, info, clip, out_size, tonemap):
     norm = f"{tonemap_filter(info) + ',' if info['hdr'] and not tonemap else ''}settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *_NO_GRAIN, "-i", str(clip), *_NO_GRAIN, "-i", str(ref),
              "-lavfi", (f"[0:v]scale={w}:{h}:flags=bicubic,{norm}[d];[1:v]scale={w}:{h}:flags=bicubic,{norm}[r];"
-                       f"[d][r]{_libvmaf('clip', model + _NO_BANDING)}"), "-f", "null", "-"], timeout=900)
+                       f"[d][r]{_libvmaf(model)}"), "-f", "null", "-"], timeout=900)
     return _vmaf_score(r)
 
 
 def _vmaf_score(r):
-    """The clip's score, plus what the source loses against itself (vmaf). VMAF v1 takes points for banding in the encode without
-    looking at the source, so a perfect copy of a source with banding scores as low as 93 and Auto could never reach 95."""
-    found = {"self": 100, **dict(re.findall(r"libvmaf@(clip|self) @ [^]]*] VMAF score: ([\d.]+)", r.stderr))}
-    if "clip" not in found:
+    """The clip's score. The source needs none of its own to compare with: against itself it scored 100 on all 59 clips
+    of 26 files tried. With banding counted (_NO_BANDING) it was as low as 93."""
+    m = re.search(r"VMAF score: ([\d.]+)", r.stderr)
+    if not m:
         raise RuntimeError(f"VMAF failed: {r.stderr.strip()[-300:]}")
-    return min(100.0, float(found["clip"]) + 100 - float(found["self"]))
+    return float(m[1])
 
 
 def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
@@ -98,29 +110,26 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     dev, ref_tm = tonemapper_args(tool["name"], info) if tool else ([], None)
     norm = same if ref_tm else f"{tonemap_filter(info) + ',' if info['hdr'] else ''}{same}"
     ref = ",".join([*prepare(info, crop, ref_tm), f"scale={w}:{h}:flags=bicubic", norm])  # as the encode was, so only the compression differs
-    frames = max(1, round(secs * (info["fps"] or 24)))  # the clip's, without the reference's extra second
     pre, off = find_seek(src, info, start)
-    # shortcut: the source is scored against itself again for every quality tried, about 1 s a clip at 1080p; keep it
-    # per clip if searches get too slow
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
              # no sound: a filter's clock starts at an MPEG file's first stream, often the sound, but the clip's encode
              # counted from the picture, so the two were compared some frames apart
              "-an", "-sn", "-dn", *SOURCE_IN, *ss_args(pre), "-t", str(off + secs + 1), "-i", str(src),
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
-                        f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{ref},split[r][s];[s]trim=end_frame={frames},split[s0][s1];"
-                        f"[s0][s1]{_libvmaf('self', model)};[d][r]{_libvmaf('clip', model)}"), "-f", "null", "-"], timeout=900)
+                        f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{ref}[r];"
+                        f"[d][r]{_libvmaf(model)}"), "-f", "null", "-"], timeout=900)
     return _vmaf_score(r)
 
 
-def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lambda n: None, can_pass=None, first=None):
-    """VMAF of these video settings on TUNE_CLIPS clips spread through the file:
-    {vmaf (average), worst, worst_clip, bytes, secs}. Cached per settings, so the quality search and the score shown
+def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lambda n: None, can_pass=None, first=()):
+    """VMAF of these video settings on tune_clips clips spread through the file:
+    {vmaf (average), worst, low (average of the lowest fifth), hardest (clips, lowest first), bytes, secs}. Cached per settings, so the quality search and the score shown
     for the user's own settings share work.
     can_pass(result): stop once it's False even if every clip left scored 100; the result then covers only the clips
-    scored, which stay cached. first: the clip to score first, the likeliest to settle that."""
+    scored, which stay cached. first: the clips to score first, the likeliest to settle that."""
     d = cache / settings_key(settings, info)
-    out = d / f"vmaf{SCORES}_{TUNE_CLIPS}.json"
-    n = TUNE_CLIPS
+    n = tune_clips(info)
+    out = d / f"vmaf{SCORES}_{n}.json"
     at, dur = info.get("clip") or (0.0, info["duration"])
     one = min(SAMPLE_SECONDS, dur)
     clips = [(at + min(max(0.0, dur * (i + 0.5) / n - one / 2), dur - one), one) for i in range(n)]
@@ -130,11 +139,12 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
             return json.loads(out.read_text())
         d.mkdir(parents=True, exist_ok=True)
         scores, sizes = [], []
-        order = sorted(range(n), key=lambda i: i != first)
+        order = [*first, *(i for i in range(n) if i not in first)]
+        fifth = max(1, round(n / 5))  # one clip of 5, so the rule is about as strict on a long file's 16 as on 5
         def result(left=0):
-            worst = min(scores)
-            return {"vmaf": round((sum(scores) + 100 * left) / (len(scores) + left), 2), "worst": round(worst, 2),
-                    "worst_clip": order[scores.index(worst)], "bytes": sizes, "secs": [one] * len(sizes)}
+            low = sorted([*scores, *[100] * left])[:fifth]
+            return {"vmaf": round((sum(scores) + 100 * left) / (len(scores) + left), 2), "worst": round(min(scores), 2),
+                    "low": round(sum(low) / fifth, 2), "hardest": [i for _, i in sorted(zip(scores, order))], "bytes": sizes, "secs": [one] * len(sizes)}
         for step, i in enumerate(order, 1):
             start, secs = clips[i]
             if not keep_going():
@@ -218,15 +228,16 @@ def measure_audio(src, info, cache: Path):
     info["audio_bytes"] = int(out.read_text())
 
 
-# What a measured setting must reach. both: average >= target and no clip under target - FLOOR_GAP (default);
-# average: average >= target and no clip under target - gap, or the average alone when gap is None;
+# What a measured setting must reach. both: average >= target and the lowest fifth of the clips averages at least
+# target - FLOOR_GAP (default); average: the same with target - gap, or the average alone when gap is None;
 # worst: every clip >= target.
 RULES = ("both", "average", "worst")
 MAX_GAP = 20  # the largest clip allowance the UI offers; No limit is gap None
 
 
 def floor(target, rule="both", gap=None):
-    """The lowest clip score that passes, or None when only the average counts."""
+    """The lowest score that passes, for every clip with worst and for the lowest fifth's average with the others. None when
+    only the average counts."""
     if rule == "average":
         return None if gap is None else target - gap
     return {"both": target - FLOOR_GAP, "worst": target}[rule]
@@ -234,7 +245,8 @@ def floor(target, rule="both", gap=None):
 
 def passes(r, target, rule="both", gap=None):
     f = floor(target, rule, gap)
-    return r["vmaf"] >= target and (f is None or r["worst"] >= f)
+    low = r["worst"] if rule == "worst" else r.get("low", r["worst"])  # scores of 5 clips cached before low have none
+    return r["vmaf"] >= target and (f is None or low >= f)
 
 
 def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: True, on_step=lambda n: None,
@@ -251,7 +263,7 @@ def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: Tr
             "grain": base.get("grain")}
     # the default keeps the cache names from before rules
     rule_tag = "" if rule == "both" else f"_{rule}{gap:g}" if rule == "average" and gap is not None else f"_{rule}"
-    out = cache / f"tune{SCORES}_{settings_key({**base, 'quality': None}, info)}_{target:g}{rule_tag}.json"
+    out = cache / f"tune{SCORES}_{tune_clips(info)}_{settings_key({**base, 'quality': None}, info)}_{target:g}{rule_tag}.json"
     if clip_intact(out):
         return json.loads(out.read_text())
     qs = list(range(e["qmin"], e["qmax"] + 1, max(1, (e["qmax"] - e["qmin"]) // 50)))  # best quality first
@@ -259,14 +271,15 @@ def tune(src, info, base, cache: Path, target=VMAF_TARGET, keep_going=lambda: Tr
         qs.reverse()
     tried = {}
     lo, hi, best, step = 0, len(qs) - 1, None, 0
-    guess, jump, up, worst_clip = qs.index(first) if first in qs else None, 1, None, None
+    guess, jump, up, hardest = qs.index(first) if first in qs else None, 1, None, []
     while lo <= hi:  # passing is monotonic: worse quality never scores higher
         mid = (lo + hi) // 2 if guess is None else guess
         step += 1
         on_step(step)
-        r = tried[str(qs[mid])] = score(src, info, {**base, "quality": qs[mid]}, cache, keep_going, first=worst_clip,
+        r = tried[str(qs[mid])] = score(src, info, {**base, "quality": qs[mid]}, cache, keep_going, first=hardest,
                                         can_pass=lambda r: passes(r, target, rule, gap))
-        worst_clip = r.get("worst_clip")  # scores cached by an older version have none
+        now = r.get("hardest", [])  # scores cached by an older version have none
+        hardest = [*now, *(i for i in hardest if i not in now)]
         if ok := passes(r, target, rule, gap):
             best, lo = qs[mid], mid + 1
         else:

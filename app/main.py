@@ -121,7 +121,7 @@ def _prune_loop():
 def capabilities():
     return {"encoders": [{"name": n, **ff.ENCODERS[n]} for n in library.available],
             "max_heights": ff.MAX_HEIGHTS, "libraries": library.libraries(),
-            "vmaf_target": ff.VMAF_TARGET, "tune_clips": ff.TUNE_CLIPS, "trash_days": library.config["trash_days"],
+            "vmaf_target": ff.VMAF_TARGET, "trash_days": library.config["trash_days"],
             # the tonemapper found at startup and its measured speed (see ff.options); None: none works
             "tonemap": ff.options.TONEMAP,
             # pixels per second a Thorough check decoded on this machine; None: not measured yet

@@ -214,6 +214,7 @@ def _with_estimate(st, info, ok, target, rule, gap):
     r = st["result"]
     est = ff.estimate(list(zip(r["bytes"], r["secs"])), info, {"mode": "copy"}) if r and ok(r) else None
     return {"running": st["running"], "step": st["step"], "error": st["error"], "result": r, "estimate": est,
+            "clips": ff.tune_clips(info),
             "target": target, "rule": rule, "gap": gap, "floor": ff.floor(target, rule, gap),
             "passes": bool(r and ok(r) and ff.passes(r, target, rule, gap))}
 
