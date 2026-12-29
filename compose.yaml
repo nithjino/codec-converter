@@ -38,4 +38,5 @@ services:
         bind:
           propagation: rslave
       - ${CACHE_DIR:-./cache}:/cache
+      - /tmp   # on disk, never tmpfs: fitting a whole film to a size can write gigabytes of two-pass data here
     restart: always
