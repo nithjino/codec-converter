@@ -37,7 +37,7 @@ function queuePlan(paths, label, folder) {
     keeps: del && known?.losses?.length > 0, // the open video's original stays: its encode loses some of its HDR
     trash: del && has("trash") && $("trash-original").checked,
     linked: del && has("linked") ? $("linked").value : "follow",
-    rename: del && !output && has("rename") && $("rename-output").checked,
+    rename: canRename() && has("rename") && $("rename-output").checked,
     delBad: $("delete-bad-output").checked, thorough: $("thorough-check").checked,
     showHdr: has("tonemap") && (!open || open.hdr) };
 }
@@ -90,7 +90,7 @@ function queueWarnings({ s, enc, auto, rp, open, known, tm, showHdr, del, keeps,
     tm && showHdr && del && LOST_HDR,
     thorough && `Thorough integrity check: ${thoroughWarn(open).replace(/^Adds/, "adds")}`,
     del && !keeps && original,
-    rename && !keeps && `Each encode takes its original's name (as .${s.container ?? "mkv"}).`,
+    rename && !keeps && `Each encode takes its original's name (as .${s.container ?? "mkv"}).${del ? "" : " The original is kept, with -original added to its name."}`,
     del && has("hdr_guard") && !copying() && !tm && losesHdr
       && (keeps ? `The original is kept, even with Delete original on, because the encode loses its ${known.losses.join(" and ")}.`
         : "An original is kept when its encode loses Dolby Vision, HDR10+ or HDR Vivid."),
@@ -247,7 +247,7 @@ function jobSettings({ settings: s, vmaf }) {
 function jobSizes(j) {
   const sizes = j.state === "done" ? ` → ${fmtSize(j.size_out)}${j.estimate ? ` (est. ${fmtSize(j.estimate)})` : ""}`
     : j.state === "running" && j.est_range ? ` → likely ${fmtRange(...j.est_range)}` : "";
-  const original = !j.original_deleted ? ""
+  const original = !j.original_deleted ? (j.renamed ? " · original renamed to -original" : "")
     : j.trashed_until ? ` · original in trash until ${new Date(j.trashed_until * 1000).toLocaleDateString()}` : " · original deleted";
   const links = j.relinked?.length ? `, ${j.relinked.length} link${j.relinked.length > 1 ? "s" : ""} moved to the encode` : "";
   return `${fmtSize(j.size_in)}${sizes}${original}${links}`;

@@ -14,6 +14,7 @@ MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT", "/media")).resolve()
 # Top-level folders of MEDIA_ROOT offered as libraries; empty = all of them. Nothing outside these is reachable.
 LIBRARIES = [x.strip() for x in os.environ.get("LIBRARIES", "").split(",") if x.strip()]
 ENCODED_SUFFIX = "-encoded"
+ORIGINAL_SUFFIX = "-original"  # a kept original whose encode took its name
 CACHE_ROOT = Path(os.environ.get("CACHE_ROOT", "/cache")).resolve()
 JOBS_FILE = CACHE_ROOT / "jobs.json"  # a file, so the weekly cache-folder cleanup never touches it
 HISTORY_FILE = CACHE_ROOT / "history.json"  # what finished encodes saved, by day and library: never reset
@@ -258,8 +259,8 @@ def is_video(name: str) -> bool:
 
 
 def videos_under(p: Path, bad: list[str] | None = None, encoded=False):
-    """Videos to encode under p; our own -encoded outputs are never re-encoded, so they're only listed on request. Names that aren't UTF-8 are
-    left out, and added to bad for the page to show."""
+    """Videos to encode under p; our own -encoded outputs and the -original files they replaced are never
+    encoded again, so they're only listed on request. Names that aren't UTF-8 are left out, and added to bad for the page to show."""
     files = [p] if p.is_file() else sorted(
         f for e in walk(p) if not e.name.startswith(".")
         and (e.is_symlink() or e.name.lower().endswith(tuple(ff.VIDEO_EXTS))) and (f := Path(e.path)).is_file())
@@ -269,7 +270,7 @@ def videos_under(p: Path, bad: list[str] | None = None, encoded=False):
             f = f.resolve()
             if not _in_library(f):
                 continue
-        if is_video(f.name) and (encoded or not f.stem.endswith(ENCODED_SUFFIX)):
+        if is_video(f.name) and (encoded or not f.stem.endswith((ENCODED_SUFFIX, ORIGINAL_SUFFIX))):
             if not_utf8(str(f)):
                 if bad is not None:
                     bad.append(os.fsencode(f).decode(errors="replace"))

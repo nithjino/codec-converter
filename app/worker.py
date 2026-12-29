@@ -37,7 +37,7 @@ from .queue import (
     save_jobs,
     set_estimate,
 )
-from .replacing import delete_original, leave_linked
+from .replacing import delete_original, leave_linked, set_aside
 
 MORE_SAMPLES = 12  # at most, for an Auto job whose estimate is too close to call
 AUTO_MIN_SAVING = 0.10  # Auto jobs that would save less than this are skipped: the file is already efficient
@@ -365,7 +365,7 @@ def _finish(job, src: Path, dst: Path, info, bad):
     with jobs_cv:
         if job["state"] == "cancelled":  # cancelled while checking: keep the output and the original
             return
-        if not bad and job.get("delete_original"):
+        if not bad and (job.get("delete_original") or job.get("rename")):
             job["phase"] = "replacing"  # from here Cancel is refused: it could no longer keep the original
     if isinstance(bad, Bigger):  # never replaces its original, whatever the job asked
         if job.get("delete_bigger", True):
@@ -379,9 +379,12 @@ def _finish(job, src: Path, dst: Path, info, bad):
         raise RuntimeError(f"encoded file deleted: {bad}")  # failed, so it can be retried
     elif bad:
         job["error"] = f"original kept: {bad}" if job.get("delete_original") else f"check failed: {bad}"
-    elif job.get("delete_original"):
-        delete_original(job, src, dst, info)
-        if job["original_deleted"]:
+    elif job.get("delete_original") or job.get("rename"):
+        if job.get("delete_original"):
+            delete_original(job, src, dst, info)
+        else:
+            set_aside(job, src, dst)
+        if job["original_deleted"] or job.get("renamed"):
             servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in job["relinked"])])
     with jobs_cv:
         count_saved(job)

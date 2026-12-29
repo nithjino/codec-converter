@@ -44,16 +44,18 @@ remember("auto-quality", "autoQuality", autoPick);
 $("output").value = store.output || "";
 $("output").addEventListener("input", () => { store.output = $("output").value.trim(); syncFileOptions(); });
 remember("delete-original", "deleteOriginal", () => { syncFileOptions(); showHdrMode(); });
-// only with Delete original: without it there's nothing to trash or rename
+// only with Delete original: without it there's nothing to trash
 remember("trash-original", "trashOriginal", syncFileOptions, true);
 remember("rename-output", "renameOutput");
 $("linked").value = ["follow", "skip", "wait"].includes(store.linked) ? store.linked : "follow";
 $("linked").addEventListener("change", () => { store.linked = $("linked").value; });
+// next to the original only; an older server also needs Delete original
+const canRename = () => !$("output").value.trim() && ($("delete-original").checked || has("rename_keep"));
 function syncFileOptions() {
   $("linked").disabled = !$("delete-original").checked;
   $("trash-original").disabled = !$("delete-original").checked;
   $("trash-days-set").disabled = !$("delete-original").checked || !$("trash-original").checked;
-  $("rename-output").disabled = !$("delete-original").checked || !!$("output").value.trim();
+  $("rename-output").disabled = !canRename();
 }
 syncFileOptions();
 remember("delete-bad-output", "deleteBadOutput");

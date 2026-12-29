@@ -1,7 +1,7 @@
 """What happens to an original once its encode is checked: deleted or moved to the trash, with its hardlinks and symlinks
-pointed at the encode. And back: Restore, and emptying the trash when its days are up.
+pointed at the encode, or kept as X-original while the encode takes its name. And back: Restore, and emptying the trash when its days are up.
 
-worker.py calls delete_original and leave_linked. The list of trashed files is queue.trash, saved with the jobs."""
+worker.py calls delete_original, set_aside and leave_linked. The list of trashed files is queue.trash, saved with the jobs."""
 import os
 import threading
 import time
@@ -16,6 +16,7 @@ from . import ffmpeg as ff
 from . import servers
 from .library import (
     MEDIA_ROOT,
+    ORIGINAL_SUFFIX,
     TRASH_DIR,
     config,
     encoded_path,
@@ -226,16 +227,42 @@ def delete_original(job, src, dst, info):
         _links_back(job, [rel(p) for p in hard if rel(p.with_suffix(ext)) in job["relinked"]], src)
         return
     if job.get("rename"):
-        final = src.with_suffix(ext)
-        try:
-            if final.exists():  # e.g. the source was X.mp4 and an X.mkv is there too
-                raise RuntimeError(f"{rel(final)} already exists")
-            dst.rename(final)  # same inode, so relinked hardlinks still point at the encode
-            ff.sync(final.parent)
-            job.update(dst=rel(final), renamed=True)
-        except Exception as e:  # noqa: BLE001 - the encode is fine under its -encoded name
-            job["error"] = f"kept the -encoded name: {e}"
+        _take_name(job, src, dst)
     _repoint(job, links, {p: p.with_suffix(ext) for p in hard}, media(job["dst"]))
+
+
+def _take_name(job, src: Path, dst: Path):
+    """Rename the encode to its original's name, which the original has already left."""
+    final = src.with_suffix(dst.suffix)
+    try:
+        if final.exists():  # e.g. the source was X.mp4 and an X.mkv is there too
+            raise RuntimeError(f"{rel(final)} already exists")
+        dst.rename(final)  # same inode, so relinked hardlinks still point at the encode
+        job.update(dst=rel(final), renamed=True)
+        ff.sync(final.parent)
+    except Exception as e:  # noqa: BLE001 - the encode itself is fine
+        job["error"] = f"couldn't save the new name to disk: {e}" if job["renamed"] else f"kept the -encoded name: {e}"
+
+
+def set_aside(job, src: Path, dst: Path):
+    """Keep the source as X-original and give the encode its name. When either name is taken, both files keep theirs.
+    Symlinks to the source lead to the encode after; its hardlinks stay with it."""
+    kept = src.with_stem(src.stem + ORIGINAL_SUFFIX)
+    links = _symlinks_to({src})
+    try:
+        if job.get("src_key") and ff.file_key(src) != job["src_key"]:  # replaced or edited (an upgrade, a tagger)
+            raise RuntimeError("the original changed while it was being encoded, so the encode may be of the old file")
+        if kept.exists():
+            raise RuntimeError(f"{rel(kept)} already exists")
+        src.rename(kept)
+    except Exception as e:  # noqa: BLE001 - the encode is fine under its -encoded name
+        job["error"] = f"kept the -encoded name: {e}"
+        return
+    _take_name(job, src, dst)
+    if not job["renamed"]:
+        kept.rename(src)
+        return
+    _repoint(job, links, {}, media(job["dst"]))
 
 
 # ---------- the trash ----------

@@ -281,7 +281,7 @@ class JobRequest(EncodeOptions):
     encoder: str
     output: str | None = None  # folder to mirror outputs into, by their path under MEDIA_ROOT; None: next to the original
     delete_original: bool = False  # delete the source once its encode is done and checked
-    rename: bool = False  # with delete_original: the encode takes the original's name (as .mkv)
+    rename: bool = False  # the encode takes the original's name (as .mkv); an original that's kept becomes X-original
     trash: bool = False  # with delete_original: move the original to a trash folder for config's trash_days instead
     # with delete_original, when the original has other hardlinks, such as a torrent that's still seeding: point them at
     # the encode, skip the file, or hold the job until they are gone
@@ -352,14 +352,14 @@ def add_jobs(req: JobRequest):
     out = safe_path(req.output) if req.output else None
     if out and not out.is_dir():
         raise HTTPException(400, "output folder is not a directory")
-    if (req.rename or req.trash) and not req.delete_original:
-        raise HTTPException(400, "renaming or trashing the original needs delete_original")
+    if req.trash and not req.delete_original:
+        raise HTTPException(400, "trashing the original needs delete_original")
     if req.rename and out:
         raise HTTPException(400, "the encode can only take the original's name when it's saved next to it")
     if (trim := settings.get("trim")) and not (len(req.paths) == 1 and safe_path(req.paths[0]).is_file()):
         raise HTTPException(400, "a trim is for one file at a time")
-    if req.delete_original and (trim or req.fit_mb):  # both leave out part of the original
-        raise HTTPException(400, "a trimmed or size-limited copy can't replace the original: turn off Delete original")
+    if (req.delete_original or req.rename) and (trim or req.fit_mb):  # both leave out part of the original
+        raise HTTPException(400, "a trimmed or size-limited copy can't replace the original or take its name")
     ext = f".{req.container}"
     added, already_encoded, bad_names = [], 0, []
     # walked before taking the lock: a big library takes a while, and Pause, Cancel and the workers wait on it

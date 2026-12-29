@@ -33,7 +33,7 @@ async function openFile(path, button) {
   if (state.file !== path) return;
   state.info = info;
   $("preview").classList.remove("reading");
-  $("queue-file-wrap").hidden = isOutput(path) || !$("encoder").value;
+  $("queue-file-wrap").hidden = isOutput(path) || (isOriginal(path) && !isUpload(path)) || !$("encoder").value;
   $("queue-file").lastChild.textContent = isUpload(path) ? " Back to quick convert" : " Add to queue";
   state.view = { z: null, x: 0, y: 0 };
   for (const f of document.querySelectorAll(".frame")) {

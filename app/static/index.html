@@ -297,13 +297,13 @@
               </select>
               <small>A torrent that's still seeding often shares its file with your library through a hardlink. Pointing it at the encode breaks the seeding. A torrent seeding straight from the library has no hardlink, so it can't be noticed.</small>
             </label>
-            <label class="check" id="rename-row" hidden>
-              <input type="checkbox" id="rename-output">
-              <span>Give the encode the original's name
-                <small>Movie.mp4 becomes Movie.mkv, not Movie-encoded.mkv, so media servers keep watch history. Not with an output folder.</small>
-              </span>
-            </label>
           </div>
+          <label class="check" id="rename-row" hidden>
+            <input type="checkbox" id="rename-output">
+            <span>Give the encode the original's name
+              <small>The encode of Movie.mp4 becomes Movie.mkv, not Movie-encoded.mkv, so media servers keep watch history. An original that isn't deleted is renamed to Movie-original.mp4. Not with an output folder.</small>
+            </span>
+          </label>
           <label class="check" id="delete-bigger-row" hidden>
             <input type="checkbox" id="delete-bigger">
             <span>Delete encodes that come out bigger than the original
