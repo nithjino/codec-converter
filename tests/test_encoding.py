@@ -107,6 +107,10 @@ def test_check_output_catches_what_decodes_fine(clip, tmp_path):
            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy", bad)
     with pytest.raises(RuntimeError, match="479 frames, the source 480"):  # one frame dropped
         ff.check_output(with_ch, info, bad, s)
+    ffmpeg("-i", with_ch, "-map", "0", "-vf", "drawbox=600:300:64:64:0x00ff00:fill:enable='eq(n,100)'",
+           "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy", bad)
+    with pytest.raises(RuntimeError, match="picture doesn't match the source's at 0:0[34]$"):  # one green block in one frame
+        ff.check_output(with_ch, info, bad, s)
     with pytest.raises(RuntimeError, match="planned 10-bit"):  # a 10-bit source written as 8-bit
         ff.check_output(with_ch, {**info, "ten_bit": True}, out, {**s, "encoder": "libx265"})
 

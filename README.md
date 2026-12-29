@@ -191,6 +191,7 @@ After each encode, the app checks that:
 - its chapters start where the source's do
 - its bit depth, colour tags and HDR metadata match the plan, or it is SDR when tonemapped
 - it has the same frames as the source, each at the same time. This catches dropped or repeated frames, which still play
+- in 20 stretches of 24 frames spread through the file, the picture matches the source's. This catches green, black or smeared frames, which still play
 - every packet reads, and 20 stretches spread through the file decode cleanly
 - 16 keyframes spread through it each decode from scratch, the way a player starts after you skip ahead.
 
