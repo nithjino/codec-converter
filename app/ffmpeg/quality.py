@@ -25,36 +25,57 @@ def check_target(t):
 VMAF_TARGET = check_target(os.environ.get("VMAF_TARGET") or 95)  # default; the UI can pick another
 FLOOR_GAP = 2
 TUNE_CLIPS = 5
-SCORES = 3  # bumped when scoring changes, so old VMAF scores and quality searches aren't reused
+SCORES = 6  # bumped when scoring changes, so old VMAF scores and quality searches aren't reused
 
 
 class Cancelled(Exception):
     pass
 
 
+def _screen(w, h, fps):
+    """((w, h) to score a w x h picture at, model). A model judges pixels as large as its own screen shows them: 1080p,
+    or 4K over 1440p. A smaller picture is scaled up to fill that screen, as a player does; at its own size, 480p scored
+    up to 18 points too high. One within a tenth of the screen's size stays as it is.
+    50 and 60 fps have models of their own (hfr): the plain ones score them too low. Needs libvmaf 3.2 or later."""
+    long, short = max(w, h), min(w, h)
+    screen, view = ((3840, 2160), "1d5h_2160") if long > 2560 or short > 1440 else ((1920, 1080), "3d0h")
+    model = f"vmaf_v1.0.16_{'hfr_' if (fps or 0) > 40 else ''}{view}"
+    k = min(screen[0] / long, screen[1] / short)
+    return (round(w * k / 2) * 2, round(h * k / 2) * 2) if k > 1.1 else (w, h), model
+
+
+def _libvmaf(name, model):
+    return f"libvmaf@{name}=shortest=1:n_threads={os.cpu_count() or 4}:model=version={model}"
+
+
 # Recreated grain never matches the source's own, pixel by pixel, so with it VMAF drops by up to 6 points at the same
 # compression, and Auto would fight it with more bytes. So such an encode is scored without its grain, against a clip
-# that lost the same grain and next to nothing else: the score is then the compression's alone, within half a point at
-# every grain level (measured on clips with known noise). Detail lost with the grain doesn't show in it.
+# that lost the same grain and next to nothing else: the score is then the compression's alone. On clips with known noise
+# it's within half a point at light grain, about 3 points low at grain 20 and 8 at 40. Detail lost with the grain doesn't
+# show in it.
+# Banding isn't counted: the drawn grain hides it (CAMBI 7-8 without the grain, 0-1 with it), and it cost up to 6 points.
 _GRAIN_REF = {"quality": 4, "preset": "10"}  # a slower preset gives the same score
 _NO_GRAIN = ["-c:v", "libdav1d", "-export_side_data", "film_grain"]  # the grain is reported, not drawn
+_NO_BANDING = "\\\\:cambi.cambi_max_val=0"  # added to a model's name
 
 
 def _grain_vmaf(ref, info, clip, out_size, tonemap):
     """VMAF of an encoded clip against ref, a near-lossless encode of the same frames, both without their grain."""
-    w, h = out_size
+    (w, h), model = _screen(*out_size, fps=info["fps"])
     norm = f"{tonemap_filter(info) + ',' if info['hdr'] and not tonemap else ''}settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *_NO_GRAIN, "-i", str(clip), *_NO_GRAIN, "-i", str(ref),
-             "-lavfi", (f"[0:v]scale={w}:{h}:flags=bicubic,{norm}[d];[1:v]{norm}[r];"
-                       f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
+             "-lavfi", (f"[0:v]scale={w}:{h}:flags=bicubic,{norm}[d];[1:v]scale={w}:{h}:flags=bicubic,{norm}[r];"
+                       f"[d][r]{_libvmaf('clip', model + _NO_BANDING)}"), "-f", "null", "-"], timeout=900)
     return _vmaf_score(r)
 
 
 def _vmaf_score(r):
-    for line in reversed(r.stderr.splitlines()):
-        if "VMAF score:" in line:
-            return float(line.rsplit(":", 1)[1])
-    raise RuntimeError(f"VMAF failed: {r.stderr.strip()[-300:]}")
+    """The clip's score, plus what the source loses against itself (vmaf). VMAF v1 takes points for banding in the encode without
+    looking at the source, so a perfect copy of a source with banding scores as low as 93 and Auto could never reach 95."""
+    found = {"self": 100, **dict(re.findall(r"libvmaf@(clip|self) @ [^]]*] VMAF score: ([\d.]+)", r.stderr))}
+    if "clip" not in found:
+        raise RuntimeError(f"VMAF failed: {r.stderr.strip()[-300:]}")
+    return min(100.0, float(found["clip"]) + 100 - float(found["self"]))
 
 
 def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
@@ -65,25 +86,28 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     MKV's 1 ms clock still rounds some frames just ahead of their source frame on other clocks. The reference is capped a second past the clip so decoding stops
     (without -t it decodes on to the end of the film); shortest=1 drops the extra frames.
     out_size: the intended output size; hardware padding beyond it is cropped off (it's warned about
-    separately), then downscales are upscaled back to source size the way a player would show them.
+    separately), then both sides are scaled to the screen the model is for (_screen), the way a player shows them.
     HDR: both sides are tonemapped to SDR the same way first, so VMAF scores what an SDR screen shows.
     crop: the reference is cut to the same box, so the bars neither help nor hurt the score.
     tonemap: the clip was tonemapped to SDR. The reference goes through the same tonemapper and the clip through
     none, so the score is the compression's alone: the tonemap's own look is a choice, not damage."""
-    w, h = crop[:2] if crop else (info["width"], info["height"])
+    (w, h), model = _screen(*(crop[:2] if crop else (info["width"], info["height"])), fps=info["fps"])
     same = "settb=AVTB,setpts=N,setsar=1,format=yuv420p10le"
     tool = tonemapper_for(info) if tonemap and info["hdr"] else None
     dev, ref_tm = tonemapper_args(tool["name"], info) if tool else ([], None)
     norm = same if ref_tm else f"{tonemap_filter(info) + ',' if info['hdr'] else ''}{same}"
-    ref = ",".join([*prepare(info, crop, ref_tm), norm])  # as the encode was, so only the compression differs
+    ref = ",".join([*prepare(info, crop, ref_tm), f"scale={w}:{h}:flags=bicubic", norm])  # as the encode was, so only the compression differs
+    frames = max(1, round(secs * (info["fps"] or 24)))  # the clip's, without the reference's extra second
     pre, off = find_seek(src, info, start)
+    # shortcut: the source is scored against itself again for every quality tried, about 1 s a clip at 1080p; keep it
+    # per clip if searches get too slow
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
              # no sound: a filter's clock starts at an MPEG file's first stream, often the sound, but the clip's encode
              # counted from the picture, so the two were compared some frames apart
              "-an", "-sn", "-dn", *SOURCE_IN, *ss_args(pre), "-t", str(off + secs + 1), "-i", str(src),
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
-                        f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{ref}[r];"
-                        f"[d][r]libvmaf=shortest=1:n_threads={os.cpu_count() or 4}"), "-f", "null", "-"], timeout=900)
+                        f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{ref},split[r][s];[s]trim=end_frame={frames},split[s0][s1];"
+                        f"[s0][s1]{_libvmaf('self', model)};[d][r]{_libvmaf('clip', model)}"), "-f", "null", "-"], timeout=900)
     return _vmaf_score(r)
 
 

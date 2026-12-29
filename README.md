@@ -97,6 +97,8 @@ VMAF scores how close an encode looks to the original, from 0 to 100. Netflix co
 | 93 | The difference shows only on close inspection. |
 | 90 and below | The picture looks softer on a big screen. |
 
+Scores are for a full screen: a video smaller than 1080p is scaled up to 1080p before scoring, as a player does, and one above 1440p is scored with Netflix's 4K model. Banding and wrong colours that the encode adds cost points; banding already in the source doesn't.
+
 Change the target with **Target VMAF** under Encoding, or its starting value with `VMAF_TARGET` in `.env`.
 
 For each video, the app encodes 5 clips of 4 seconds, scores them, and searches for the smallest file that reaches the target. This takes about a minute for a 1080p film, and the results are kept for next time. VMAF was trained on SDR, so HDR videos are tonemapped on both sides before scoring.

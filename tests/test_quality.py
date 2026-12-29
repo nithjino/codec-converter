@@ -35,6 +35,35 @@ def test_vmaf_target_check():
     assert ff.passes({"vmaf": 95.2, "worst": 91.5}, 95, "average", 3.5) and not ff.passes({"vmaf": 95.2, "worst": 91.4}, 95, "average", 3.5)
 
 
+def test_a_picture_is_scored_at_the_size_of_a_screen(tmp_path):
+    hd, uhd = "vmaf_v1.0.16_3d0h", "vmaf_v1.0.16_1d5h_2160"
+    for size, want in (((720, 480), ((1620, 1080), hd)), ((1280, 720), ((1920, 1080), hd)), ((480, 720), ((1080, 1620), hd)),
+                       ((1920, 800), ((1920, 800), hd)), ((1800, 1000), ((1800, 1000), hd)), ((2560, 1440), ((2560, 1440), hd)),
+                       ((3840, 1608), ((3840, 1608), uhd)), ((2160, 3840), ((2160, 3840), uhd))):
+        assert ff.quality._screen(*size, 23.976) == want, size
+    assert ff.quality._screen(1920, 1080, 59.94)[1] == "vmaf_v1.0.16_hfr_3d0h"
+    assert ff.quality._screen(3840, 2160, 50.0)[1] == "vmaf_v1.0.16_hfr_1d5h_2160"
+    assert ff.quality._screen(1920, 1080, None)[1] == hd  # no frame rate in the file
+    src, clip = tmp_path / "sd.mkv", tmp_path / "clip.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=720x480:rate=24,noise=alls=6:allf=t", "-t", 3, "-c:v", "libx264", "-crf", 12, src)
+    info, scores = ff.probe(src), []
+    for q in (0, 40):
+        ff.stills.encode_clip(src, info, 0.5, 2.0, {"encoder": "libx264", "quality": q, "preset": "ultrafast"}, clip, "clip")
+        scores.append(ff.quality.vmaf(src, info, 0.5, 2.0, clip, (720, 480)))
+    assert scores[0] > 97 and scores[1] < 85, scores
+
+
+def test_banding_in_the_source_costs_the_encode_nothing(tmp_path):
+    src, clip = tmp_path / "bands.mkv", tmp_path / "clip.mkv"
+    ffmpeg("-f", "lavfi", "-i", "color=black:s=1280x720:r=24:d=2,format=yuv420p,geq=lum='40+floor(X/40)+floor(Y/90)':cb=128:cr=128",
+           "-c:v", "libx264", "-preset", "ultrafast", "-crf", 1, src)
+    info, scores = ff.probe(src), []
+    for q in (0, 45):
+        ff.stills.encode_clip(src, info, 0.0, 1.5, {"encoder": "libx264", "quality": q, "preset": "ultrafast"}, clip, "clip")
+        scores.append(ff.quality.vmaf(src, info, 0.0, 1.5, clip, (1280, 720)))
+    assert scores[0] > 99 and scores[1] < 90, scores  # a perfect copy scored 90
+
+
 def test_estimate_math():
     samples = [(1_000_000, 4.0), (3_000_000, 4.0)]  # avg 500 KB/s
     e = ff.estimate(samples, HDR_INFO, {"mode": "copy"})

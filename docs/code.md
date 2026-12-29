@@ -12,7 +12,7 @@ docker compose up -d --build
 
 In a checkout, `compose.override.yaml` builds the image from the source. The page files in `app/static` are read straight from the checkout, so a change there shows after a browser refresh. A change to the Python code needs `docker compose up -d --build`, which restarts a running encode from 0%. Pause the queue and let the current job finish first.
 
-The image is Fedora 44 with RPM Fusion's ffmpeg 8, which includes VMAF. `mesa-va-drivers-freeworld` adds H.264 and HEVC GPU encoding on AMD, `intel-media-driver` and `intel-vpl-gpu-rt` do so on Intel, and `mesa-vulkan-drivers` lets the GPU tonemap HDR. Nothing is installed on the host.
+The image is Fedora 44 with RPM Fusion's ffmpeg 8. The `Dockerfile` builds a pinned libvmaf 3.2.1 for it, because Fedora 44's 3.0.0 lacks the VMAF v1 models the app scores with. `mesa-va-drivers-freeworld` adds H.264 and HEVC GPU encoding on AMD, `intel-media-driver` and `intel-vpl-gpu-rt` do so on Intel, and `mesa-vulkan-drivers` lets the GPU tonemap HDR. Nothing is installed on the host.
 
 ## Run it without Docker, and test it
 
@@ -22,7 +22,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest httpx
 APP_USER=me APP_PASSWORD=test MEDIA_ROOT=/path/to/media LIBRARIES=Movies CACHE_ROOT=/tmp/cache .venv/bin/uvicorn app.main:app --port 8090
 ```
 
-On a Mac, run `brew install ffmpeg python` first. Homebrew's ffmpeg has VideoToolbox, VMAF, x265 and SVT-AV1.
+On a Mac, run `brew install ffmpeg python` first. Homebrew's ffmpeg has VideoToolbox, VMAF, x265 and SVT-AV1. On any system, scoring needs libvmaf 3.2 or later.
 
 ## Where to change what
 
