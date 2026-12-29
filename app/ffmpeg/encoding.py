@@ -4,6 +4,7 @@ import errno
 import functools
 import itertools
 import json
+import operator
 import os
 import re
 import subprocess
@@ -19,20 +20,24 @@ from .commands import (
     gpu_decodes,
     input_args,
     length,
+    prepare,
     ten_bit,
     video_args,
 )
 from .encoders import SOURCE_IN, error_text, run
-from .hdr import keeps_dv, tonemaps
+from .hdr import keeps_dv, tonemapper_args, tonemapper_for, tonemaps
 from .probing import (
     chapter_list,
+    find_seek,
     is_mp4,
     output_streams,
     probe,
     side_data,
+    ss_args,
     stereo_source,
 )
 from .quality import Cancelled
+from .sizes import crop_of, out_size
 from .stills import check_ran, check_video_goes_on
 
 CHECK_SAMPLES, CHECK_SECONDS = 20, 2  # quick integrity check
@@ -249,7 +254,8 @@ def _hdr10_data(path, stream):
 
 def check_output(src, info, dst, settings):
     """Raises unless the encode at dst is what was planned: the streams Keep languages keeps, the source's chapters,
-    the planned bit depth, colours and HDR (or SDR when tonemapped), and the source's frames, each shown at its time.
+    the planned bit depth, colours and HDR (or SDR when tonemapped), and the source's frames, each shown at its time
+    and, in spots spread through the file, with the source's picture.
     Returns the output's keyframes for verify."""
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-of", "json", str(dst)], timeout=120)
     check_ran(r, "reading the output")
@@ -298,14 +304,82 @@ def check_output(src, info, dst, settings):
     if (hdr10 := _hdr10_data(dst, "v:0")) != want_hdr10:
         raise RuntimeError(f"the output's HDR10 metadata is {sorted(hdr10) or 'missing'}, planned "
                            f"{sorted(want_hdr10) or 'none'}")
-    return check_timing(src, info, dst)
+    keys, shown = check_timing(src, info, dst)
+    if not copy and shown:
+        _check_picture(src, info, dst, settings, shown)
+    return keys
+
+
+SPOTS, SPOT_FRAMES, SPOT_LAG, SPOT_BACK = 20, 24, 2, 30
+CELLS = 64, 36
+CELL_LIMIT = 64  # of 255: good encodes reach 28 on real videos and 59 on the hardest test pattern, damage starts near 100
+
+
+def _cells(before, path, vf, n):
+    """n frames of a video, each shrunk to CELLS: the average brightness and colours of every cell."""
+    args = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *before, "-i", str(path), *vf[0], "-vf",
+            f"{vf[1]}scale={CELLS[0]}:{CELLS[1]}:flags=area:out_range=tv,format=yuv444p", "-frames:v", str(n),
+            "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
+    r = subprocess.run(args, check=False, capture_output=True, timeout=600)
+    err = error_text(args, r.returncode, r.stderr.decode(errors="replace"))
+    if r.returncode:
+        raise RuntimeError(f"comparing the picture with the source's failed: {err.strip()[-300:]}")
+    size = CELLS[0] * CELLS[1] * 3
+    return [r.stdout[i:i + size] for i in range(0, len(r.stdout) - size + 1, size)]
+
+
+def _check_picture(src, info, dst, settings, shown):
+    """Raises when a stretch of the output shows another picture than the source: garbage that decodes cleanly, such as
+    green, smeared or black frames from a GPU. Compared as small pictures, where compression and film grain average out.
+    shown: check_timing's times of each frame. shortcut: SPOTS short stretches, so damage between them is missed; compare
+    every frame if that shows up."""
+    a, b = shown
+    tool = tonemapper_for(info) if tonemaps(settings, info) else None
+    dev, tm = tonemapper_args(tool["name"], info) if tool else ([], None)
+    ref = "".join(f"{f}," for f in prepare(info, crop_of(settings), tm))
+    w, h = out_size(settings, info)
+
+    def between(times, i):  # just before frame i, clear of either clock's rounding
+        return max(0.0, float(times[i - 1] + times[i]) / 2) if i else 0.0
+
+    def worst(i, back):
+        """The largest difference of any cell, in the source's best alignment. back: decode from this much earlier."""
+        first = max(0, i - SPOT_LAG)  # an AVI's frames can come out a frame or two from where its packets say
+        t = between(a, first)
+        pre, off = (max(0.0, t - back), min(t, back)) if back else find_seek(src, info, t)
+        x = _cells([*dev, *SOURCE_IN, *ss_args(pre)], src,
+                   (["-map", f"0:{info['video_index']}"], (f"trim=start={off}," if off else "") + ref), SPOT_FRAMES + 2 * SPOT_LAG)
+        t = between(b, i)
+        pre, off = max(0.0, t - back), min(t, back)
+        y = _cells([*(["-seek_timestamp", "1"] if pre else []), *ss_args(pre)], dst,
+                   (["-map", "0:v:0"], (f"trim=start={off}," if off else "") + f"crop={w}:{h}:0:0,"), SPOT_FRAMES)
+        found = []
+        for lag in range(i - first - SPOT_LAG, i - first + SPOT_LAG + 1):
+            pairs = list(zip(x[max(0, lag):], y[max(0, -lag):], strict=False))
+            if len(pairs) * 2 >= len(y) > 0:
+                found.append(max(max(map(abs, map(operator.sub, p, q))) for p, q in pairs))
+        return min(found, default=256)
+
+    def check(i):
+        # again from further back: some sources only decode right from well before the spot
+        if worst(i, 0) > CELL_LIMIT and worst(i, SPOT_BACK) > CELL_LIMIT:
+            return float(b[i])
+        return None
+
+    last = max(0, len(b) - SPOT_FRAMES)
+    with ThreadPoolExecutor(4) as pool:
+        bad = [t for t in pool.map(check, sorted({last * k // (SPOTS - 1) for k in range(SPOTS)})) if t is not None]
+    if bad:
+        at = ", ".join(f"{int(t) // 60}:{int(t) % 60:02d}" for t in bad[:5])
+        raise RuntimeError(f"the picture doesn't match the source's at {at}{' and later' if len(bad) > 5 else ''}")
 
 
 def check_timing(src, info, dst):
     """Raises unless the output's video shows the source's frames, as many and each at its time: within one tick of
     the coarser of the two clocks, read from each file's first frame (an encode may move the whole timeline).
     Catches dropped or repeated frames and a variable frame rate forced onto one rate, which decode cleanly.
-    Returns the output's keyframes."""
+    Returns the output's keyframes, and for _check_picture each frame's time in the source (counted from the file's
+    start) and in the output, or None for a trim."""
     def times(packets, tb):
         # sources timed only by decode timestamps (AVI) have no pts; their dts is the frame's slot
         return sorted(Fraction(int(p.get("pts", p.get("dts")))) * tb for p in packets if "pts" in p or "dts" in p)
@@ -339,11 +413,13 @@ def check_timing(src, info, dst):
     # Packets aren't always pictures, nor stamped with their picture's time (AVI's dropped-frame packets, MP4's
     # discarded ones, two packets on one time): then match the frames the source decodes to, at the times the encode
     # gave them. A full decode, so only when the packets don't match.
+    a = [t - Fraction(info["start"]) for t in times(a_pk, a_tb)]
     if err := mismatch(times(a_pk, a_tb)):
         frames, damage = _decoded_frames(src, info)
-        if err := mismatch(times(frames, a_tb)):
+        a = times(frames, a_tb)  # ffmpeg counts these from the file's start already
+        if err := mismatch(a):
             raise RuntimeError(err + (f"; the source itself has decode errors: {damage[-300:]}" if damage else ""))
-    return _keyframes(b_pk, b_tb)
+    return _keyframes(b_pk, b_tb), None if info.get("clip") else (a, b)
 
 
 def sync(path):
