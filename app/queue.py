@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from . import ffmpeg as ff
 from .library import (
+    CACHE_ROOT,
     HISTORY_FILE,
     JOBS_FILE,
     MAX_PARALLEL,
@@ -54,13 +55,15 @@ jobs_cv = threading.Condition()
 procs: dict[int, subprocess.Popen] = {}
 
 
-def save_jobs() -> bool:
-    """Whether everything was saved."""
+def save_jobs(flush=False) -> bool:
+    """Whether everything was saved. flush: onto the disk itself, so a power cut can't lose it."""
     with jobs_cv:  # held for the write too: two threads must not share the tmp file
         try:
             for path, data in ((JOBS_FILE, jobs), (TOTALS_FILE, totals), (QUEUE_FILE, queue_state), (TRASH_FILE, trash),
                                (HISTORY_FILE, history)):
                 save_json(path, data)
+            for path in (JOBS_FILE, TRASH_FILE, CACHE_ROOT) if flush else ():
+                ff.sync(path)
         except OSError as e:  # disk full etc.: the queue carries on in memory instead of killing the worker
             print(f"saving the queue failed: {e}", flush=True)
             return False
@@ -235,14 +238,15 @@ def _load_jobs():
     for j in loaded:
         for k, v in (("relinked", []), ("rename", False), ("trash", False), ("renamed", False), ("trashed_until", None),
                      ("delete_bigger", True), ("src_key", None), ("quick", False), ("allow_bigger", False),
-                     ("est_range", None), ("linked", "follow"), ("waits_for_links", False)):
+                     ("est_range", None), ("linked", "follow"), ("waits_for_links", False), ("moving", None)):
             j.setdefault(k, v)  # saved by a version without it
         if j["state"] == "running":  # interrupted by the restart: it starts over, so its half-written file is useless
             j.update(state="queued", progress=0.0, paused=False, speed=None, eta=None, check_only=False)
             try:  # deleted now, not when it reruns: it may be cancelled or skipped first and linger, hidden
                 ff.partial_path(media(j["dst"])).unlink(missing_ok=True)
                 # cut short while checking its finished encode, original untouched: check that file, don't encode again
-                j["check_only"] = (j.get("phase") in ("verifying", "replacing") and (media(j["dst"])).exists()
+                # (one whose files were being moved is left to replacing.finish_interrupted)
+                j["check_only"] = (not j["moving"] and j.get("phase") in ("verifying", "replacing") and (media(j["dst"])).exists()
                                    and ff.file_key(media(j["src"])) == j.get("src_key"))
             except OSError as e:  # e.g. its drive isn't mounted: never stop the app starting
                 print(f"couldn't tidy up job {j['id']}: {e}", flush=True)
@@ -333,6 +337,7 @@ def new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
            "original_deleted": False, "relinked": [],
            "linked": req.linked, "waits_for_links": False,  # the second: held by the worker, not by the user
            "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
+           "moving": None,  # what replacing.py is about to move, until it's all done
            "paused": False, "speed": None, "eta": None}
     if est:
         info, samples = probe_cache[ff.file_key(src)], list(est["samples"].values())
@@ -434,7 +439,8 @@ def clear_jobs(which: str):
     """Clear finished jobs ("completed"), only successful ("done"), failed ("failed") or skipped ("skipped") ones,
     or every job not running ("all"); a running job finishes first. All but "failed" and "skipped" start the
     all-time totals again from zero: those jobs never counted toward them. A job whose original is in the trash
-    stays, since only it can restore the original. So do quick converts, which go with their upload (purge_quick)."""
+    stays, since only it can restore the original. So does one whose files a crash left half moved, and quick converts,
+    which go with their upload (purge_quick)."""
     drop = {"completed": lambda s: s not in WAITING, "all": lambda s: s != "running",
             "done": lambda s: s == "done", "failed": lambda s: s == "failed",
             "skipped": lambda s: s == "skipped"}.get(which)
@@ -442,7 +448,7 @@ def clear_jobs(which: str):
         raise HTTPException(400, "which must be completed, done, failed, skipped or all")
     with jobs_cv:
         in_trash = {(t["job_id"], t["src"]) for t in trash}
-        jobs[:] = [j for j in jobs if j.get("quick") or not drop(j["state"]) or (j["id"], j["src"]) in in_trash]
+        jobs[:] = [j for j in jobs if j.get("quick") or j.get("moving") or not drop(j["state"]) or (j["id"], j["src"]) in in_trash]
         if which not in ("failed", "skipped"):
             totals.update(before=0, after=0)
     save_jobs()

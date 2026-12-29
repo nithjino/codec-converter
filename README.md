@@ -219,7 +219,7 @@ Otherwise the original stays, and the job says why. The encode is saved to disk 
 
 #### Hardlinks, symlinks and torrents
 
-When an original is replaced, its other hardlinks, and symlinks to it inside the libraries, are pointed at the encode. The app looks for symlinks at most once an hour. A symlink made since the last search is missed and stops working.
+When an original is replaced, its other hardlinks, and symlinks to it anywhere under `MOUNTS_DIR`, are pointed at the encode. When the name or its extension changes, as from `.mp4` to `.mkv`, the app first searches every drive for symlinks, except in hidden folders. That can take a few minutes if the drives were asleep.
 
 A torrent that is still seeding often shares its file with the library through a hardlink, and pointing that at the encode breaks the seeding. **If the original has other hardlinks** offers two other choices:
 
@@ -248,7 +248,7 @@ With **Delete original** on, an original that has to be kept, for one of the rea
 - **Top** moves a job to the front. **Hold** skips it until you **Release** it.
 - **History**, under the totals, shows how much space encodes saved over time and in each library. It counts every finished encode, even if its original was kept, and stays when you clear the queue or reset the totals. Savings from before History existed are in the table but not the chart, since their dates weren't kept.
 
-The queue survives restarts, but an encode cut off by a restart starts over. A job fails before it starts encoding if its drive has less free space than the encode should need.
+The queue survives restarts, but an encode cut off by a restart starts over. If a crash or power cut interrupts the moment an original is replaced, the app finishes the job when it starts again: the encode gets its name, and hardlinks and symlinks are updated. If the drive isn't mounted yet, it tries again every hour. A job fails before it starts encoding if its drive has less free space than the encode should need.
 
 In Settings:
 

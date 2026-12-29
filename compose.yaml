@@ -8,6 +8,7 @@ services:
     group_add: ["${RENDER_GID:?set RENDER_GID in .env}"]
     environment:
       LIBRARIES: ${LIBRARIES:-}
+      MOUNTS_DIR: ${MOUNTS_DIR:?set MOUNTS_DIR in .env}   # to follow symlinks made outside the container
       APP_USER: ${APP_USER?set APP_USER in .env}      # the app won't start if it is empty, unless LOGIN=off
       APP_PASSWORD: ${APP_PASSWORD?set APP_PASSWORD in .env}
       LOGIN: ${LOGIN:-on}

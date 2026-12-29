@@ -146,7 +146,7 @@ def test_hardlinks_stay_when_the_original_does(clip, tmp_path, monkeypatch):
     main.replacing.delete_original(j, src, dst, ff.probe(src))
     kept(j, "couldn't move it to the trash")
     (root / main.library.TRASH_DIR).unlink()
-    monkeypatch.setattr(main.replacing, "save_jobs", lambda: False)  # a full disk: Restore couldn't find it after a restart
+    monkeypatch.setattr(main.replacing, "save_jobs", lambda **_k: False)  # a full disk: Restore couldn't find it after a restart
     j = job()
     main.replacing.delete_original(j, src, dst, ff.probe(src))
     kept(j, "couldn't be saved")
@@ -236,21 +236,49 @@ def test_symlinks_follow_the_encode(clip, tmp_path, monkeypatch):
     assert not job["original_deleted"] and "symlink" in job["error"] and (movies / "abs.mkv").is_symlink()
 
 
-def test_symlink_search_is_shared_and_rechecks_each_link(tmp_path, monkeypatch):
-    main = empty_app(tmp_path, monkeypatch)
-    show = main.library.MEDIA_ROOT / "Show"
-    show.mkdir(parents=True, exist_ok=True)
-    for n in "ab":
-        (show / f"{n}.mkv").write_bytes(b"x")
-        (show / f"{n}-link.mkv").symlink_to(show / f"{n}.mkv")
-    walks, walk = [], main.library.walk
-    monkeypatch.setattr(main.replacing, "walk", lambda d: walks.append(d) or walk(d))
-    assert main.replacing._symlinks_to({show / "a.mkv"}) == [(show / "a-link.mkv", show / "a.mkv")]
-    (show / "b-link.mkv").unlink()  # gone since the search
-    assert main.replacing._symlinks_to({show / "b.mkv"}) == []
-    once = len(walks)
-    monkeypatch.setattr(main.replacing, "_links", (time.monotonic() - main.replacing.LINKS_SECONDS - 1, []))  # an hour later
-    assert main.replacing._symlinks_to({show / "a.mkv"}) and len(walks) == 2 * once
+def test_symlinks_survive_a_new_extension(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    monkeypatch.setenv("MOUNTS_DIR", "/host/media")  # where the media folder is outside the container
+    main = fresh_main()
+    s01, other = root / "Show" / "S01", root / "OtherDrive"  # the second isn't a library
+    src, dst = (s01 / "ep1.mkv").rename(s01 / "ep1.mp4"), s01 / "ep1-encoded.mkv"
+    shutil.copy(src, dst)
+    assert main.replacing._symlinks_to({src}) == []  # an earlier search doesn't hide links made after it
+    links = {other / "rel": "../Show/S01/ep1", root / "Movies" / "host": "/host/media/Show/S01/ep1",
+             root / "Movies" / "chain": "/host/media/Movies/host"}
+    for link, to in links.items():
+        link.with_suffix(".mp4").symlink_to(f"{to}.mp4")
+    (other / "latest").symlink_to(src)  # no video ending: it keeps its name
+    job = {"id": 1, "src": "Show/S01/ep1.mp4", "dst": main.library.rel(dst), "settings": {}, "state": "done", "error": None,
+           "relinked": [], "original_deleted": False, "trash": True, "rename": True, "renamed": False, "trashed_until": None}
+    main.queue.jobs[:] = [job]
+
+    def leads_to(ext):
+        assert (other / "latest").resolve() == s01 / f"ep1{ext}"
+        for link in links:
+            assert main.replacing._leads_to(link.with_suffix(ext)) == s01 / f"ep1{ext}", link
+            assert not link.with_suffix({".mkv": ".mp4", ".mp4": ".mkv"}[ext]).is_symlink()
+        assert os.readlink(root / "Movies" / f"host{ext}") == f"/host/media/Show/S01/ep1{ext}"
+
+    main.replacing.delete_original(job, src, dst, ff.probe(src))
+    assert job["renamed"] and job["error"] is None and len(job["relinked"]) == 4, job
+    leads_to(".mkv")
+    main.replacing.restore_original(1)
+    assert job["error"] is None and job["relinked"] == [] and dst.exists(), job
+    leads_to(".mp4")
+
+
+def test_a_kept_name_needs_no_symlink_search(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src, dst = root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep1-encoded.mkv"
+    shutil.copy(src, dst)
+    (root / "Movies" / "link.mkv").symlink_to(src)
+    monkeypatch.setattr(main.replacing, "walk", lambda _d: pytest.fail("searched"))
+    job = {"error": None, "relinked": [], "original_deleted": False, "rename": True, "renamed": False,
+           "dst": main.library.rel(dst), "settings": {}}
+    main.replacing.delete_original(job, src, dst, ff.probe(src))
+    assert job["renamed"] and job["error"] is None and (root / "Movies" / "link.mkv").resolve() == src
 
 
 def test_replace_in_place_and_trash(clip, tmp_path, monkeypatch):
@@ -334,7 +362,6 @@ def test_a_kept_original_gives_its_name_to_the_encode(clip, tmp_path, monkeypatc
         mp4, link = root / "Movies" / "m.mp4", root / "Movies" / "link.mp4"
         ffmpeg("-i", clip[1], "-c", "copy", mp4)
         link.symlink_to("m.mp4")
-        monkeypatch.setattr(main.replacing, "_links", None)
         (root / "Movies" / "m.mkv").write_bytes(b"other")  # the encode's new name is taken: the original gets its own back
         j = run("Movies/m.mp4")
         assert j["error"] == "kept the -encoded name: Movies/m.mkv already exists" and not j["renamed"], j
@@ -359,11 +386,84 @@ def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):
         main.replacing._to_trash(job, src)
     assert src.exists() and not main.queue.trash and job["trashed_until"] is None
     (main.library.MEDIA_ROOT / main.library.TRASH_DIR).unlink()
-    monkeypatch.setattr(ff, "sync", lambda _p: (_ for _ in ()).throw(KeyboardInterrupt))  # killed right after the move
+    def killed_after_the_move(_p):
+        if not src.exists():
+            raise KeyboardInterrupt
+    monkeypatch.setattr(ff, "sync", killed_after_the_move)
     with pytest.raises(KeyboardInterrupt):
         main.replacing._to_trash(job, src)
     saved = json.loads(main.library.TRASH_FILE.read_text())
     assert not src.exists() and (main.library.MEDIA_ROOT / saved[0]["path"]).read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("how", ["delete", "trash", "keep"])
+@pytest.mark.parametrize("ext", [".mp4", ".mkv"])
+def test_a_crash_while_replacing_is_settled_at_startup(tmp_path, monkeypatch, how, ext):
+    """Killed before each change to the files in turn: after a restart the job ends as if nothing had happened."""
+    monkeypatch.setattr(ff, "probe", lambda _p: {"duration": 20})
+    names, step = ("rename", "replace", "unlink", "link", "symlink"), 0
+    real = {n: getattr(os, n) for n in names}
+    while True:
+        step += 1
+        m = tmp_path / str(step)
+        main = empty_app(m, monkeypatch)
+        show = main.library.MEDIA_ROOT / "Show"
+        src, dst, final = show / f"a{ext}", show / "a-encoded.mkv", show / "a.mkv"
+        src.write_bytes(b"original")
+        dst.write_bytes(b"encode")
+        os.link(src, show / f"hard{ext}")
+        (show / f"link{ext}").symlink_to(src.name)
+        (show / f"tohard{ext}").symlink_to(f"hard{ext}")
+        job = {"id": 1, "src": main.library.rel(src), "dst": main.library.rel(dst), "settings": {}, "state": "running",
+               "phase": "replacing", "progress": 1.0, "error": None, "size_in": 8, "size_out": 6, "relinked": [],
+               "original_deleted": False, "delete_original": how != "keep", "trash": how == "trash", "rename": True,
+               "renamed": False, "trashed_until": None, "src_key": ff.file_key(src), "moving": None}
+        main.queue.jobs[:] = [job]
+        main.queue.save_jobs()
+
+        def replace(main, job, src=src, dst=dst):
+            if how == "keep":
+                main.replacing.set_aside(job, src, dst)
+            else:
+                main.replacing.delete_original(job, src, dst, {"duration": 20})
+
+        left = [step]
+        def dies(name, left=left):
+            def f(*a, **k):
+                left[0] -= 1
+                if left[0] == 0:
+                    raise KeyboardInterrupt
+                return real[name](*a, **k)
+            return f
+        for n in names:
+            monkeypatch.setattr(os, n, dies(n))
+        crashed = False
+        try:
+            replace(main, job)
+        except KeyboardInterrupt:
+            crashed = True
+        for n in names:
+            monkeypatch.setattr(os, n, real[n])
+        if not crashed:
+            assert step > 5
+            return
+        main = fresh_main()
+        main.queue.load_queue()
+        main.replacing.finish_interrupted()
+        job = main.queue.jobs[0]
+        if job["state"] == "queued":  # the original was still there: the worker checks the encode and replaces it again
+            assert job["check_only"] and src.read_bytes() == b"original" and dst.read_bytes() == b"encode", (step, job)
+            replace(main, job)
+        assert job["error"] is None and job["renamed"] and final.read_bytes() == b"encode" and not dst.exists(), (step, job)
+        assert (show / "link.mkv").read_bytes() == b"encode", step
+        for name in ("hard", "tohard"):  # a kept original keeps its hardlinks
+            assert (show / f"{name}{ext if how == 'keep' else '.mkv'}").read_bytes() == (
+                b"original" if how == "keep" else b"encode"), (step, name)
+        assert not list(show.glob(".*.relink")), step
+        if how == "keep":
+            assert (show / f"a-original{ext}").read_bytes() == b"original"
+        elif how == "trash":
+            assert (main.library.MEDIA_ROOT / main.replacing.trash_entry(job)["path"]).read_bytes() == b"original"
 
 
 def test_bigger_encode_never_replaces_the_original(clip, tmp_path, monkeypatch):

@@ -11,6 +11,8 @@ from . import detect
 from . import ffmpeg as ff
 
 MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT", "/media")).resolve()
+# MEDIA_ROOT's path outside the container, which symlinks made there lead to
+HOST_ROOT = Path(os.environ.get("MOUNTS_DIR") or MEDIA_ROOT)
 # Top-level folders of MEDIA_ROOT offered as libraries; empty = all of them. Nothing outside these is reachable.
 LIBRARIES = [x.strip() for x in os.environ.get("LIBRARIES", "").split(",") if x.strip()]
 ENCODED_SUFFIX = "-encoded"

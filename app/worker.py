@@ -243,7 +243,7 @@ def _next_job():
     busy = {j["dst"] for j in running}
     if len(running) >= queue_state["parallel"]:
         return None
-    waiting = [j for j in jobs if j["state"] == "queued" and j["dst"] not in busy]
+    waiting = [j for j in jobs if j["state"] == "queued" and j["dst"] not in busy and not j.get("moving")]
     return next((j for j in waiting if j.get("quick")), waiting[0] if waiting and _may_start() else None)
 
 
@@ -388,7 +388,7 @@ def _finish(job, src: Path, dst: Path, info, bad):
             servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in job["relinked"])])
     with jobs_cv:
         count_saved(job)
-        job["state"] = "done"
+        job.update(state="done", moving=None)
 
 
 def _run_job(job):
