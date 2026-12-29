@@ -203,6 +203,7 @@ async function loadCaps() {
   if (caps.libraries.includes(store.library)) $("library").value = store.library;
   state.features = caps.features || []; // the page is served live, so the API behind it may be older
   for (const [feature, ids] of Object.entries(SHOWN_WITH)) for (const id of ids) $(id).hidden = !has(feature);
+  syncFileOptions();
   $("quick-hours").textContent = caps.quick_hours ?? 24;
   $("logout").hidden = caps.login === false;
   state.watchMinutes = caps.watch_minutes ?? 30;

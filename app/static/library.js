@@ -56,6 +56,7 @@ async function browse(path) {
       const row = entry(f.name, false);
       row.append(el("small", { textContent: fmtSize(f.size) }));
       if (isOutput(f.name)) row.append(el("small", { className: "good", textContent: "encoded" }));
+      else if (isOriginal(f.name)) row.append(el("small", { textContent: "original" }));
       else row.append(queueBtn(join(f.name), `"${f.name}"`));
       return row;
     }),

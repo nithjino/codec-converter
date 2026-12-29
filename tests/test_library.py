@@ -41,6 +41,7 @@ def test_encoded_name_next_to_original(tmp_path):
     d = tmp_path / "Blade (1998)"
     (d / "Blade (1998).trickplay").mkdir(parents=True)
     for n in ("Blade (1998).mkv", "Blade (1998)-encoded.mkv", "Extra.mp4", ".Blade (1998)-encoded.mkv.partial",
+              "Blade (1998)-original.avi",
               "movie.nfo", "folder.jpg"):
         (d / n).write_bytes(b"x")
     assert encoded_path(d / "Blade (1998).mkv") == d / "Blade (1998)-encoded.mkv"

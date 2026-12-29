@@ -215,10 +215,7 @@ These settings change what happens next:
 
 Otherwise the original stays, and the job says why. The encode is saved to disk before the original is touched.
 
-Two more options go with it:
-
-- **Keep deleted originals in a trash folder**, on by default, moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, with its hardlinks, so clearing the queue keeps that job. It is deleted for good after 7 days, or the number you set, and its space is only freed then.
-- **Give the encode the original's name**, off by default, renames `Movie-encoded.mkv` to `Movie.mkv` or `Movie.mp4`, so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
+**Keep deleted originals in a trash folder**, on by default, moves the original to a hidden `.codec-converter-trash` folder on the same drive. **Restore** on the job puts it back, with its hardlinks, so clearing the queue keeps that job. It is deleted for good after 7 days, or the number you set, and its space is only freed then.
 
 #### Hardlinks, symlinks and torrents
 
@@ -230,6 +227,14 @@ A torrent that is still seeding often shares its file with the library through a
 - *Wait until they are gone* holds the job, checks every hour, and encodes the file once the original has no other hardlinks.
 
 A torrent that seeds straight from the library has no hardlink, so the app can't notice it. Don't queue those until they are done.
+
+### Keeping the original's name
+
+**Give the encode the original's name**, in Settings, Output, off by default, renames `Movie-encoded.mkv` to `Movie.mkv` or `Movie.mp4`, so Jellyfin and Plex keep the watch history. It doesn't work with an output folder.
+
+With **Delete original** off, the original is kept as `Movie-original.mkv`, with its own extension. Symlinks to it lead to the encode from then on. If either name is already taken, both files keep the names they had. The app never encodes a file whose name ends in `-original`. Renaming a file that a torrent is seeding straight from the library breaks the seeding.
+
+With **Delete original** on, an original that has to be kept, for one of the reasons above, keeps its name, and so does its encode.
 
 ## Queue
 

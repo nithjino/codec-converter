@@ -266,7 +266,7 @@ def test_replace_in_place_and_trash(clip, tmp_path, monkeypatch):
 
     with signed_in(main) as c:
         assert {"rename", "trash"} <= set(c.get("/api/capabilities").json()["features"])
-        for bad in ({"rename": True}, {"trash": True}, {"rename": True, "delete_original": True, "output": "Movies"}):
+        for bad in ({"trash": True}, {"rename": True, "output": "Movies"}, {"rename": True, "fit_mb": 5}):
             assert c.post("/api/jobs", json={**job, **bad}).status_code == 400, bad
         original = src.read_bytes()
         j = run(delete_original=True, rename=True, trash=True)
@@ -305,6 +305,45 @@ def test_replace_in_place_and_trash(clip, tmp_path, monkeypatch):
         main.replacing.purge_trash(time.time() + 8 * 86400)
         assert not main.queue.trash and not any((root / main.library.TRASH_DIR).iterdir())
         assert next(x for x in c.get("/api/jobs").json() if x["id"] == j["id"])["trashed_until"] is None
+
+
+def test_a_kept_original_gives_its_name_to_the_encode(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    show, main = root / "Show" / "S01", fresh_main()
+    src, encoded, kept = show / "ep1.mkv", show / "ep1-encoded.mkv", show / "ep1-original.mkv"
+    original = src.read_bytes()
+
+    def run(path, **kw):
+        c.post("/api/jobs", json={"paths": [path], "encoder": "libx264", "quality": 30, "preset": "veryfast",
+                                  "max_height": 480, "rename": True, **kw})
+        return finished_jobs(c)[-1]
+
+    with signed_in(main) as c:
+        kept.write_bytes(b"other")  # the original's new name is taken: nothing moves
+        j = run("Show")
+        assert j["error"] == "kept the -encoded name: Show/S01/ep1-original.mkv already exists" and not j["renamed"], j
+        assert src.read_bytes() == original and encoded.exists() and kept.read_bytes() == b"other"
+        kept.unlink()
+        encoded.unlink()
+
+        j = run("Show")
+        assert j["renamed"] and not j["original_deleted"] and j["dst"] == "Show/S01/ep1.mkv" and j["error"] is None, j
+        assert kept.read_bytes() == original and ff.probe(src)["tagged"] and not encoded.exists()
+        assert main.library.videos_under(root / "Show") == [src]  # the original isn't encoded again
+
+        mp4, link = root / "Movies" / "m.mp4", root / "Movies" / "link.mp4"
+        ffmpeg("-i", clip[1], "-c", "copy", mp4)
+        link.symlink_to("m.mp4")
+        monkeypatch.setattr(main.replacing, "_links", None)
+        (root / "Movies" / "m.mkv").write_bytes(b"other")  # the encode's new name is taken: the original gets its own back
+        j = run("Movies/m.mp4")
+        assert j["error"] == "kept the -encoded name: Movies/m.mkv already exists" and not j["renamed"], j
+        assert mp4.exists() and not (root / "Movies" / "m-original.mp4").exists() and link.resolve() == mp4
+        (root / "Movies" / "m.mkv").unlink()
+        (root / "Movies" / "m-encoded.mkv").unlink()
+        j = run("Movies/m.mp4")
+        assert j["dst"] == "Movies/m.mkv" and (root / "Movies" / "m-original.mp4").exists() and not mp4.exists(), j
+        assert (root / "Movies" / "link.mkv").resolve() == root / "Movies" / "m.mkv"  # the link plays the encode
 
 
 def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):

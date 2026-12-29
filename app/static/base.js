@@ -125,6 +125,7 @@ const shownName = (path) => (isUpload(path) ? path.split("/").pop() : path);
 const VIDEO_EXTS = "mkv mk3d webm mp4 m4v f4v mov qt 3gp 3g2 avi divx wmv asf flv mpg mpeg mpe vob ts m2ts mts m2t tp ogv ogm rm rmvb mxf dv wtv".split(" ");
 const isVideo = (name) => VIDEO_EXTS.includes(name.split(".").pop().toLowerCase());
 const isOutput = (name) => /-encoded\.[^.]+$/.test(name);
+const isOriginal = (name) => /-original\.[^.]+$/.test(name); // kept when its encode took its name
 
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
