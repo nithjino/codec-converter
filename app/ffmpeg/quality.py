@@ -3,6 +3,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 from pathlib import Path
 
 from .commands import STEREO_KBPS, length, prepare
@@ -168,20 +169,51 @@ def score(src, info, settings, cache: Path, keep_going=lambda: True, on_step=lam
     return res
 
 
+AUDIO_SPOTS = 20
+
+
+def _sampled_audio(src, info):
+    """All audio tracks' bytes, worked out from 20 spots of 2 s, or None when a track doesn't show in them.
+    A hard disk needs minutes to read all of a 13 GB film."""
+    spots = ",".join(f"{info['start'] + info['duration'] * (i + 0.5) / AUDIO_SPOTS:.3f}%+2" for i in range(AUDIO_SPOTS))
+    try:
+        # not -select_streams a: with only the audio, ffprobe doesn't seek in an MKV but reads on through it
+        r = run(["ffprobe", "-v", "error", "-read_intervals", spots, "-show_entries",
+                 "packet=codec_type,stream_index,pts_time,size", "-of", "csv=p=0", str(src)], timeout=60)
+    except subprocess.TimeoutExpired:
+        return None
+    last, tracks = {}, {}
+    for kind, track, at, size, *_ in (line.split(",") for line in r.stdout.splitlines() if line.count(",") >= 3):
+        if kind != "audio" or at == "N/A":
+            continue
+        t0, bytes0 = last.get(track, (float("inf"), 0))
+        last[track] = float(at), int(size)
+        # from one packet's time to the next: MKV rounds the packets' own durations, 1.6% off for AAC
+        if 0 < float(at) - t0 < 1:  # more is the jump to the next spot
+            b, s = tracks.get(track, (0, 0.0))
+            tracks[track] = b + bytes0, s + float(at) - t0
+    if r.returncode != 0 or len(tracks) != len(info["audio"]):
+        return None
+    return round(sum(b / s for b, s in tracks.values()) * info["duration"])
+
+
 def measure_audio(src, info, cache: Path):
     """Set info["audio_bytes"] when a track has no bitrate tag (common in MKVs muxed by ffmpeg), so size
-    estimates and Auto's skip rule count the audio. Reads the whole file, so only background work calls it;
-    the result is cached per file."""
+    estimates and Auto's skip rule count the audio. Sampled in a long file. A short one, or one where that doesn't
+    work, is read whole, so only background work calls it; the result is cached per file."""
     if info["audio_bytes"] is not None or all(a["bitrate"] is not None for a in info["audio"]):
         return
     out = cache / "audio_bytes"
+    if not clip_intact(out, int):
+        cache.mkdir(parents=True, exist_ok=True)
+        if info["duration"] > 600 and (n := _sampled_audio(src, info)):
+            out.write_text(str(n))
     if not clip_intact(out, int):
         r = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(src), "-map", "0:a", "-c", "copy", "-f", "null", "-"],
                 timeout=1800)
         m = re.search(r"audio:\s*(\d+)\s*(?:KiB|kB)", r.stderr)
         if r.returncode != 0 or not m:
             raise RuntimeError(f"measuring audio failed: {r.stderr.strip()[-300:]}")
-        cache.mkdir(parents=True, exist_ok=True)
         out.write_text(str(int(m[1]) * 1024))
     info["audio_bytes"] = int(out.read_text())
 

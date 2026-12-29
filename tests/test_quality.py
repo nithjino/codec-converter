@@ -88,6 +88,19 @@ def test_estimate_counts_kept_audio_only():
     assert ff.estimate(samples, unknown, {"mode": "copy", "langs": ["eng"]})["audio"] == 6_000  # 2 of 3 tracks
 
 
+def test_long_file_audio_is_sampled(tmp_path, monkeypatch):
+    path = tmp_path / "long.mkv"  # two tracks, neither with a bitrate tag
+    ffmpeg("-f", "lavfi", "-i", "color=s=64x64:r=2:d=660", "-f", "lavfi", "-i", "anoisesrc=d=660:r=48000",
+           "-map", "0", "-map", "1", "-map", "1", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+           "-b:a:0", "128k", "-b:a:1", "64k", str(path))
+    info, whole = ff.probe(path), ff.probe(path)
+    assert [a["bitrate"] for a in info["audio"]] == [None, None]
+    ff.quality.measure_audio(path, info, tmp_path / "sampled")
+    monkeypatch.setattr(ff.quality, "_sampled_audio", lambda *_a: None)  # doesn't work on this file: it's read whole
+    ff.quality.measure_audio(path, whole, tmp_path / "whole")
+    assert info["audio_bytes"] == pytest.approx(whole["audio_bytes"], rel=0.03) and info["audio_bytes"] != whole["audio_bytes"]
+
+
 def test_tune_finds_smallest_passing_quality(clip, tmp_path, monkeypatch):
     _root, path = clip
     monkeypatch.setattr(ff.quality, "TUNE_CLIPS", 2)

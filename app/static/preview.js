@@ -180,7 +180,7 @@ function showRecommended(r) {
     if (r !== state.recommendation || file !== state.file || t.target !== vmafTarget() || !sameRule(t)) return;
     if (t.error) return status(el("span", { className: "bad", textContent: `Measuring failed (${t.error}); showing the usual quality.` }));
     if (!t.result) {
-      status(`Measuring ${state.clips} clips${e.kind === "cpu" ? " on CPU" : ""} · step ${t.step || 1}…`);
+      status(t.step ? `Measuring ${state.clips} clips${e.kind === "cpu" ? " on CPU" : ""} · step ${t.step}…` : "Reading the file…");
       state.tuneTimer = setTimeout(poll, 2000);
       return;
     }

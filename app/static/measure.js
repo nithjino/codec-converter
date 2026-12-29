@@ -108,7 +108,7 @@ async function autoPick() {
   if (error) return autoDone(`couldn't measure: ${error.message}`);
   if (t.error) return autoDone(`measuring failed: ${t.error}`);
   if (!t.result) {
-    $("auto-status").textContent = `measuring… step ${t.step || 1}`;
+    $("auto-status").textContent = t.step ? `measuring… step ${t.step}` : "reading the file…"; // before step 1 it sizes up the audio
     state.autoTimer = setTimeout(autoPick, 2000);
     return;
   }
