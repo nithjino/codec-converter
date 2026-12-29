@@ -6,7 +6,8 @@ const state = { encoders: {}, scans: [], cwd: "", file: null, info: null, t: nul
 function el(tag, { dataset, ...props } = {}, ...children) {
   const e = Object.assign(document.createElement(tag), props);
   Object.assign(e.dataset, dataset);
-  e.append(...children);
+  // Text as nodes, not strings: the Wipr ad blocker replaces append() with one that crashes on a string
+  e.append(...children.map((c) => (c instanceof Node ? c : document.createTextNode(c))));
   return e;
 }
 
