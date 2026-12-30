@@ -120,6 +120,7 @@ def _fresh_decode(path, key, until, end_pos=None):
     drop = f"lt(pos\\,{pos})" + (f"+gte(pos\\,{end_pos})" if end_pos is not None else "")
     copy = subprocess.Popen(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{max(0.0, t - 1):.3f}",
                              "-to", f"{until + 1:.3f}", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-copyts",
+                             "-map_metadata", "-1",  # ffmpeg can't read a tag of 1024 bytes or more back from nut
                              "-bsf:v", f"noise=drop={drop}", "-f", "nut", "-"],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:

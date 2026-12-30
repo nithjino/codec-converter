@@ -44,6 +44,13 @@ def test_verify_catches_a_broken_file(clip, tmp_path):
         ff.verify(broken, 20)
 
 
+def test_verify_a_file_with_a_long_tag(clip, tmp_path):
+    """Like the cast list iTunes writes: ffmpeg can't read a tag of 1024 bytes or more back from the nut pipe."""
+    tagged = tmp_path / "tagged.mkv"
+    ffmpeg("-i", clip[1], "-c", "copy", "-metadata", "iTunMOVI=" + "x" * 1434, tagged)
+    ff.verify(tagged, 20)
+
+
 def test_verify_quick_check_on_a_long_file(tmp_path):
     """Past 200 s the default check reads every packet and decodes samples; damage anywhere still fails it."""
     long = tmp_path / "long.mkv"
