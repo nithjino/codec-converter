@@ -118,8 +118,8 @@ def test_a_video_that_stops_early_is_named(clip, tmp_path):
                     "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy", str(still)], check=True)
     ff.stills.check_video_goes_on(still, ff.probe(still), 5.0, 4.0)
     with pytest.raises(RuntimeError, match="Not one frame came out"):  # ffmpeg alone calls the empty clip a success
-        ff.stills.encode_clip(still, ff.probe(still), 5.0, 4.0, s, tmp_path / "c.mkv", "sample encode")
-    assert not (tmp_path / "c.mkv").exists()
+        ff.stills.encode_clip(still, ff.probe(still), 5.0, 4.0, s, tmp_path / "empty.mkv", "sample encode")
+    assert not (tmp_path / "empty.mkv").exists()
 
 
 def test_motion_clips_keep_hdr_for_a_browser_that_plays_it(tmp_path, monkeypatch):
