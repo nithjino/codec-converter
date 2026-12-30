@@ -196,10 +196,11 @@ def verify(path, duration, thorough=False, keys=None):
 
 def _quietly(args, keep_going):
     """Errors ffmpeg reports for args, run behind everything else on the CPU. keep_going is asked every second."""
-    args = ["nice", "-n", "19", "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *args]
+    args = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *args]
     with tempfile.TemporaryFile() as log:  # a badly damaged file can log more than a pipe holds
         p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log)
         try:
+            os.setpriority(os.PRIO_PROCESS, p.pid, 19)  # not the nice command: the slim image has none
             while p.poll() is None:
                 if not keep_going():
                     raise Cancelled
