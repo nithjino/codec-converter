@@ -266,7 +266,8 @@ def audio_args(settings, info):
         raise ValueError("audio bitrate out of range")
     args = ["-c:a", codec, "-b:a", f"{kbps}k"]
     if codec == "libopus":  # libopus rejects "5.1(side)" etc; normalise layouts it can map
-        args += ["-af", "aformat=channel_layouts=7.1|5.1|stereo|mono"]
+        for i, t in enumerate(kept_streams(info, a.get("langs"))[0]):  # only ever a bigger one: 2.1 as stereo loses its bass
+            args += [f"-filter:a:{i}", "aformat=channel_layouts=7.1|5.1" + ("" if (t.get("channels") or 0) > 2 else "|stereo|mono")]
     if a.get("stereo"):
         args += ["-ac", "2"]
     return args
@@ -320,6 +321,9 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
     sub_args = []
     for i, s in enumerate(subs):  # mov_text (mp4) can't go into mkv as-is, and is the only kind that goes into mp4
         sub_args += [f"-c:s:{i}", "mov_text" if mp4 else "srt" if s["codec"] == "mov_text" else "copy"]
+    # by name, since MP4's names don't reach the output by themselves
+    names = [x for kind, tracks in (("a", audio), ("s", subs)) for i, t in enumerate(tracks) if t.get("title")
+             for x in (f"-metadata:s:{kind}:{i}", f"title={t['title']}")]
     stereo_map, stereo = stereo_args(settings, info)
     maps = [*(x for s in audio for x in ("-map", f"0:{s['index']}")), *stereo_map,
             *(x for s in subs for x in ("-map", f"0:{s['index']}"))]
@@ -342,7 +346,8 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
             *maps, *([] if mp4 else ["-map", "0:t?"]),
             # passthrough: some DVD rips open with frames timed before the file's start, which ffmpeg otherwise drops
             *video_args(settings, info), *([] if copy else ["-fps_mode", "passthrough"]),
-            *audio_args(settings, info), *stereo, *sub_args, "-c:t", "copy", *tag,
+            *audio_args(settings, info), *names, *stereo, *sub_args, "-c:t", "copy", *tag,
+            "-disposition:v:0", "+0",  # changes nothing, but stops ffmpeg making the first subtitles the default ones
             *(["-metadata", f"creation_time={info['created']}"] if info.get("created") else []),
             *(x for k in _LOCATION if settings.get("no_location") for x in ("-metadata", f"{k}=")),
             "-max_muxing_queue_size", "4096", *bsf,

@@ -289,6 +289,9 @@ def delete_original(job, src, dst, info):
         # only shorter is a loss: a longer one means the source's header understated it, and its frames are matched
         if info["duration"] - got > max(2.0, 0.01 * info["duration"]):
             raise RuntimeError(f"output runs {got:.0f} s, source {info['duration']:.0f} s")
+        with src.open("rb", buffering=0) as f:  # all of it: where a drive can't, this raises, but ffmpeg only stops early
+            while f.read(1 << 22):
+                pass
         if lost := ff.lost(src, info, dst, job["settings"]):
             raise RuntimeError(f"the encode doesn't have its {' and '.join(lost)}")
         if (n := src.stat().st_nlink - 1) > 0:
@@ -466,7 +469,8 @@ def purge_trash(now: float | None = None):
             if t not in trash:  # restored meanwhile
                 continue
             trash.remove(t)
-            if job := next((j for j in jobs if j["id"] == t["job_id"] and j["src"] == t["src"]), None):
+            # still in the trash: t was only what a crash left of an earlier try
+            if (job := next((j for j in jobs if j["id"] == t["job_id"] and j["src"] == t["src"]), None)) and not trash_entry(job):
                 job["trashed_until"] = None
     if due:
         save_jobs()

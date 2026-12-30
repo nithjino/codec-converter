@@ -109,5 +109,6 @@ def fake_encode(main, monkeypatch, size, then=None):
     monkeypatch.setattr(ff, "encode", encode)
     monkeypatch.setattr(ff, "check_output", lambda *a: [])
     monkeypatch.setattr(ff, "verify", lambda *a: None)
+    monkeypatch.setattr(ff, "lost", lambda *a: [])
     monkeypatch.setattr(ff, "quick_info", lambda _p: {"duration": 20})  # the fake encode isn't a video
     monkeypatch.setattr(main.worker, "_check_size", lambda *a: None)

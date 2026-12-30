@@ -1,11 +1,13 @@
 """When an original is deleted, trashed or kept, and the links to it: app/replacing.py."""
 import functools
+import io
 import json
 import os
 import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -199,6 +201,7 @@ def test_an_encode_that_lost_hdr10_plus_never_replaces_its_original(clip, tmp_pa
 @pytest.mark.parametrize("name", ["a.mp4", "hard.mp4", "hard.mkv"])  # the original, its hardlink, that one's new name
 def test_an_upgrade_that_arrives_while_replacing_survives(tmp_path, monkeypatch, name):
     monkeypatch.setattr(ff, "probe", lambda _p: {"duration": 20})
+    monkeypatch.setattr(ff, "lost", lambda *a: [])
     main = empty_app(tmp_path, monkeypatch)
     show = main.library.MEDIA_ROOT / "Show"
     src, dst = show / "a.mp4", show / "a-encoded.mkv"
@@ -220,6 +223,7 @@ def test_an_upgrade_that_arrives_while_replacing_survives(tmp_path, monkeypatch,
 
 def test_a_hardlink_without_a_video_extension_keeps_its_name(tmp_path, monkeypatch):
     monkeypatch.setattr(ff, "probe", lambda _p: {"duration": 20})
+    monkeypatch.setattr(ff, "lost", lambda *a: [])
     main = empty_app(tmp_path, monkeypatch)
     show = main.library.MEDIA_ROOT / "Show"
     src, dst = show / "a.mp4", show / "a-encoded.mkv"
@@ -261,6 +265,7 @@ def test_cancelling_a_job_a_crash_cut_short_keeps_its_original(tmp_path, monkeyp
 
 def test_a_removal_that_cannot_be_flushed_still_counts(tmp_path, monkeypatch):
     monkeypatch.setattr(ff, "probe", lambda _p: {"duration": 20})
+    monkeypatch.setattr(ff, "lost", lambda *a: [])
     main = empty_app(tmp_path, monkeypatch)
     show = main.library.MEDIA_ROOT / "Show"
     src, dst = show / "a.mkv", show / "a-encoded.mkv"
@@ -484,6 +489,27 @@ def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):
         main.replacing._to_trash(job, src)
     saved = json.loads(main.library.TRASH_FILE.read_text())
     assert not src.exists() and (main.library.MEDIA_ROOT / saved[0]["path"]).read_bytes() == b"x"
+    # an older entry of the same job, whose move never happened, runs out: Restore stays
+    main.queue.jobs[:] = [job]
+    main.queue.trash.append({**main.queue.trash[0], "path": f"{main.library.TRASH_DIR}/0-1/Movies/a.mkv", "until": 1})
+    main.replacing.purge_trash()
+    assert len(main.queue.trash) == 1 and job["trashed_until"]
+
+
+def test_an_original_the_drive_cannot_read_to_its_end_is_kept(clip, tmp_path, monkeypatch):
+    """ffmpeg takes a read error for the end of the file, and calls that a success."""
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src, dst = root / "Show" / "S01" / "ep1.mkv", root / "Show" / "S01" / "ep1-encoded.mkv"
+    shutil.copy(src, dst)
+    info, real = ff.probe(src), Path.open
+    class Failing(io.BytesIO):
+        def read(self, *_a):
+            raise OSError(5, "Input/output error")
+    monkeypatch.setattr(Path, "open", lambda p, *a, **k: Failing() if p == src else real(p, *a, **k))
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}}
+    main.replacing.delete_original(job, src, dst, info)
+    assert src.exists() and not job["original_deleted"] and "Input/output error" in job["error"]
 
 
 @pytest.mark.parametrize("how", ["delete", "trash", "keep"])
@@ -491,6 +517,7 @@ def test_trash_is_recorded_before_the_move(tmp_path, monkeypatch):
 def test_a_crash_while_replacing_is_settled_at_startup(tmp_path, monkeypatch, how, ext):
     """Killed before each change to the files in turn: after a restart the job ends as if nothing had happened."""
     monkeypatch.setattr(ff, "probe", lambda _p: {"duration": 20})
+    monkeypatch.setattr(ff, "lost", lambda *a: [])
     names, step = ("rename", "replace", "unlink", "link", "symlink"), 0
     real = {n: getattr(os, n) for n in names}
     while True:

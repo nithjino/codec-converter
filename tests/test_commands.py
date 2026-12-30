@@ -248,6 +248,12 @@ def test_extra_stereo_only_where_a_language_has_none():
     assert pick((6, "ger", None), (6, "eng", None), langs=["eng"]) == 2
 
 
+def test_a_language_has_several_codes():
+    ok = ff.probing._lang_ok
+    assert all(ok(code, ["ger"]) for code in ("ger", "deu", "de", "de-AT", "GER", "und", "mul", None)) and ok("ger", ["de"])
+    assert not any(ok(code, ["ger"]) for code in ("eng", "en", "dut"))
+
+
 def test_film_grain_only_where_an_encoder_can():
     info = {**HDR_INFO, "hdr": False}
     args = ff.video_args({"encoder": "libsvtav1", "quality": 30, "grain": 15}, info)

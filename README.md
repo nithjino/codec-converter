@@ -131,11 +131,11 @@ Under **Encoding**:
 - **Resolution** scales down to 2160p, 1440p, 1080p, 720p or 480p, and never up. The preview scales a smaller encode back to the source size, the way a player does.
 - **Content** is Auto, Animation or Live Action. See [animation](#animation).
 - **Film grain** appears with SVT-AV1. See [film grain](#film-grain).
-- **Audio** is copied by default, or re-encoded to Opus or AAC. Blu-ray PCM becomes lossless FLAC when copied, since MKV can't hold it. The recommendation turns FLAC, PCM and ALAC into Opus, because those tracks carry no Atmos or DTS:X. It still copies TrueHD and DTS-HD MA.
+- **Audio** is copied by default, or re-encoded to Opus or AAC. Blu-ray PCM becomes lossless FLAC when copied, since MKV can't hold it. Opus has no 2.1, so 2.1 sound becomes 5.1 with the extra speakers silent, which keeps the bass channel. The recommendation turns FLAC, PCM and ALAC into Opus, because those tracks carry no Atmos or DTS:X. It still copies TrueHD and DTS-HD MA.
 
 In **Settings**:
 
-- **Keep languages** (Output) drops audio and subtitle tracks in other languages. It starts as `eng, jpn, kor`. Use the codes in the file, usually three letters. Untagged tracks, forced subtitles and a file's only subtitle track are always kept. If no audio track matches, all audio is kept, so an encode is never silent. Teletext and EIA-608 captions are always dropped, since MKV can't hold them; the original is then never deleted.
+- **Keep languages** (Output) drops audio and subtitle tracks in other languages. It starts as `eng, jpn, kor`. Use the codes in the file, usually three letters; the different codes of one language, such as `ger`, `deu` and `de`, count as the same. Untagged tracks, forced subtitles and a file's only subtitle track are always kept. If no audio track matches, all audio is kept, so an encode is never silent. Teletext and EIA-608 captions are always dropped, since MKV can't hold them; the original is then never deleted.
 - **Add a stereo track to surround videos** (Output) keeps the surround track as the default and adds a stereo one with louder dialogue and evened-out volume, in AAC at 192 kbps. It is made from the first surround track that is kept. A video that already has stereo in that language doesn't get one.
 - **Crop black bars** (Video) cuts letterbox bars before encoding. The app checks 40 points through the film and keeps every area that had picture at any of them. It could still cut a short full-frame scene between those points, such as an IMAX shot, so it is off by default. Before deleting an original, the app looks for such scenes at every keyframe, and keeps it if it finds one. VMAF compares the encode with the same area of the original.
 
@@ -213,6 +213,7 @@ These settings change what happens next:
 
 - the encode passed its checks
 - it runs as long as the source, within 1% or 2 seconds
+- the drive can read all of the source, the source isn't cut off, and the encode has no second in which both picture and sound are missing, as after a stalled download. Reading it all takes as long as copying the file. A silent video whose picture stands still for over a second is kept too, since that looks the same
 - it is smaller than the source
 - the source has no tracks that encodes leave out: a second video track, teletext or EIA-608 subtitles, or data such as a GoPro's GPS. Timecodes and chapters are kept. TV guide data, ad markers and stream tags don't count
 - a TS, MPG, VOB or FLV has no track that only begins partway through, which ffmpeg doesn't see in time to keep

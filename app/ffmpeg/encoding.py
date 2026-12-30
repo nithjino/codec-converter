@@ -466,10 +466,21 @@ def lost(src, info, dst, settings):
                  "-c", "copy", "-f", "null", "-"], timeout=max(3600, info["duration"]))
         check_ran(r, "looking for more tracks")
         found += [f"{kind} track that begins later on" for kind in sorted(set(re.findall(r"New (audio|subtitle|video) stream", r.stderr)))]
+    r = run(["ffprobe", "-v", "error", "-select_streams", str(info["video_index"]), "-read_intervals", "9999999",  # only its end
+             "-show_entries", "packet=pts", "-of", "csv=p=0", str(src)], timeout=600)
+    if re.search("ended prematurely|partial file", r.stderr):  # a download that isn't finished, say
+        found.append("ending, because the original is cut off")
     if info.get("video_codec") in ("h264", "hevc", "mpeg2video") and settings.get("encoder") != "copy" and (
             _captions(src, str(info["video_index"]), info["start"], info["duration"])
             and not _captions(dst, "v:0", 0, info["duration"])):
         found.append("closed captions")
+    # a hole in the file, as in a stalled download, takes picture and sound away together. Neither alone says much: a still
+    # picture can last long, and sound can pause
+    played = sorted(set().union(*_sound(dst, ["v:0", *(f"a:{n}" for n in range(len(probe(dst)["audio"])))], "V", ["-copyts"])))
+    a, b = max(itertools.pairwise(played), key=lambda g: g[1] - g[0], default=(0, 0))
+    if b - a > SOUND_LOST * 10:
+        a, b = a // 10, b // 10
+        found.append(f"picture and sound from {a // 60}:{a % 60:02d} to {b // 60}:{b % 60:02d}, where ffmpeg found none in the original")
     if (crop := crop_of(settings)) and (t := _cut_by_crop(src, info, crop)) is not None:
         found.append(f"picture outside the crop at {int(t) // 60}:{int(t) % 60:02d}")
     return found

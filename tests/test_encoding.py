@@ -434,6 +434,16 @@ def test_sound_lost_while_converting_fails_the_check(tmp_path, codec, ext):
         _made(bad, tmp_path / "bad-encoded.mkv", opus)
 
 
+def test_opus_keeps_the_bass_of_2_1_sound(tmp_path):
+    """Opus has no 2.1, and as stereo it would lose its bass channel."""
+    src, out = tmp_path / "a.mkv", tmp_path / "b.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=3", "-f", "lavfi", "-i", "aevalsrc=0|0|0.1*sin(2*PI*60*t):d=3:s=48000:c=2.1",
+           "-c:v", "libx264", "-c:a", "ac3", src)
+    assert _made(src, out, {"encoder": "libx264", "audio": {"mode": "opus", "kbps": 128, "langs": []}})["audio"][0]["channels"] == 6
+    r = ff.encoders.run(["ffmpeg", "-hide_banner", "-i", str(out), "-map", "0:a", "-af", "pan=mono|c0=LFE,volumedetect", "-f", "null", "-"])
+    assert float(r.stderr.split("max_volume:")[1].split()[0]) > -23  # as loud as it went in: -20 dB
+
+
 def test_mp4_gaps_in_sound_are_told_from_damage(tmp_path):
     """An MP4 stretches the packet before a gap over all of it: the source's own gap is fine, one from damage isn't."""
     whole, gap, bad = tmp_path / "whole.mkv", tmp_path / "gap.mp4", tmp_path / "bad.mkv"
@@ -473,6 +483,39 @@ def test_a_track_that_begins_far_into_a_recording_is_missed(tmp_path):
     assert len(ff.probe(src)["audio"]) == 1  # not seen: ffmpeg reads the start and the end
     assert ff.lost(src, ff.probe(src), whole, {"encoder": "libx264"}) == ["audio track that begins later on"]
     assert ff.lost(whole, ff.probe(whole), whole, {"encoder": "libx264"}) == []
+
+
+def test_a_hole_or_a_missing_end_is_missed(tmp_path):
+    """As in a download that stalled: ffmpeg skips what it can't read."""
+    src, hole, cut = tmp_path / "a.mkv", tmp_path / "hole.mkv", tmp_path / "cut.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=60", "-f", "lavfi", "-i", "sine=d=60", "-c:v", "libx264",
+           "-preset", "ultrafast", "-c:a", "aac", src)
+    data = src.read_bytes()
+    n = len(data)
+    hole.write_bytes(data[:n // 2] + bytes(n // 5) + data[n // 2 + n // 5:])
+    cut.write_bytes(data[:-n // 100])
+    s = {"encoder": "copy", "audio": None}
+    for path, why in ((src, None), (hole, "picture and sound from"), (cut, "ending, because the original is cut off")):
+        info, out = ff.probe(path), tmp_path / f"{path.stem}-out.mkv"
+        ff.encode(path, out, s, info, lambda f: None, lambda p: None)
+        found = ff.lost(path, info, out, s)
+        assert (len(found) == 1 and found[0].startswith(why)) if why else not found, (path.name, found)
+
+
+def test_names_and_default_flags_survive(tmp_path):
+    plain, srt = tmp_path / "plain.mkv", tmp_path / "s.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=2", "-f", "lavfi", "-i", "sine=d=2", "-i", srt, "-map", 0, "-map", 1,
+           "-map", 2, "-c:v", "libx264", "-c:a", "aac", "-metadata:s:a:0", "title=Commentary", "-metadata:s:s:0", "title=Signs",
+           "-disposition:s:0", "0", plain)
+    mp4 = _made(plain, tmp_path / "a.mp4", {"encoder": "copy", "container": "mp4"})
+    again = [_made(tmp_path / "a.mp4", tmp_path / f"b.{c}", {"encoder": "libx264", "container": c}) for c in ("mp4", "mkv")]
+    for info in (mp4, *again):  # MP4s keep them under another tag
+        assert (info["audio"][0]["title"], info["subs"][0]["title"]) == ("Commentary", "Signs")
+    _made(plain, tmp_path / "c.mkv", {"encoder": "libx264"})
+    r = ff.encoders.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream_disposition=default", "-of", "csv=p=0",
+                         str(tmp_path / "c.mkv")])
+    assert r.stdout.strip() == "0"  # ffmpeg turns the first subtitles on by itself
 
 
 def test_picture_outside_the_crop_is_missed(tmp_path):

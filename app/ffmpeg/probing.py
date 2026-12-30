@@ -158,6 +158,11 @@ def _hdr(path, streams, video, ten_bit):
     }
 
 
+def _title(s):
+    """A track's name, which MP4s and MKVs keep under different tags."""
+    return s.get("tags", {}).get("title") or s.get("tags", {}).get("name")
+
+
 def probe(path):
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", str(path)], timeout=60)
     if r.returncode != 0:
@@ -177,7 +182,7 @@ def probe(path):
     size = int(data["format"].get("size") or os.path.getsize(path))
     audio = [{"index": s["index"], "codec": s.get("codec_name"), "profile": s.get("profile"),
               "channels": s.get("channels"), "bitrate": _stream_bitrate(s), "lang": s.get("tags", {}).get("language"),
-              "title": s.get("tags", {}).get("title")}
+              "title": _title(s)}
              for s in streams if s.get("codec_type") == "audio"]
     bitrate = round(size * 8 / duration)
     num, _, den = (video.get("avg_frame_rate") or "0/1").partition("/")
@@ -213,7 +218,7 @@ def probe(path):
         "audio": audio,
         "audio_bytes": None,  # all audio tracks' bytes; measured by measure_audio when a track has no bitrate
         "subs": [{"index": s["index"], "codec": s.get("codec_name"), "lang": s.get("tags", {}).get("language"),
-                  "title": s.get("tags", {}).get("title"), "forced": bool(s.get("disposition", {}).get("forced"))}
+                  "title": _title(s), "forced": bool(s.get("disposition", {}).get("forced"))}
                  for s in streams if s.get("codec_type") == "subtitle"],
         "attachments": sum(s.get("codec_type") == "attachment" for s in streams),  # fonts, all copied
         # cover art: ffmpeg shows it as a one-picture video stream; encode attaches each to the output again
@@ -294,8 +299,19 @@ def likely_saving(q):
     return max(0, round(q["size"] - video - q["audio_bits"] * q["duration"] / 8))
 
 
+# The codes of one language: MKVs say ger, MP4s deu, and some files de
+_SAME_LANG = """eng en, jpn ja, kor ko, ger deu de, fre fra fr, spa es, ita it, por pt, rus ru, chi zho zh, dut nld nl, swe sv, nor no,
+    nob nb, dan da, fin fi, pol pl, cze ces cs, slo slk sk, hun hu, tur tr, ara ar, heb he, hin hi, tha th, vie vi, ind id, ukr uk,
+    rum ron ro, gre ell el, bul bg, per fas fa, may msa ms, ice isl is, alb sqi sq, arm hye hy, baq eus eu, bur mya my, geo kat ka,
+    mac mkd mk, mao mri mi, tib bod bo, wel cym cy, cat ca, hrv hr, srp sr, slv sl, est et, lav lv, lit lt, tam ta, tel te, ben bn,
+    urd ur"""
+_LANG = {code: codes.split()[0] for codes in _SAME_LANG.split(",") for code in codes.split()}
+
+
 def _lang_ok(lang, langs):
-    return not lang or lang.lower() in ("und", *langs)
+    code = (lang or "und").lower().split("-")[0]  # en-US
+    return (code in ("und", "mis", "mul", "zxx", "qaa") or len(code) == 2 and code not in _LANG  # says nothing we know: kept
+            or _LANG.get(code, code) in {_LANG.get(x, x) for x in langs})
 
 
 NOT_IN_MKV = ("dvb_teletext", "eia_608")  # subtitles ffmpeg can't write to MKV: one would fail the whole encode
