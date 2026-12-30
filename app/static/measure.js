@@ -44,6 +44,7 @@ async function pollEstimate() {
     est.error ? el("span", { className: "bad", textContent: est.error }) : "",
     est.losses?.length ? el("div", { className: "bad", textContent: `MP4 can't hold this video's ${est.losses.join(", ")}.${$("delete-original").checked ? " So its original is kept, even with Delete original on." : " MKV can."}` }) : "",
     hdrNote(est.hdr),
+    est.dropped?.length ? el("div", { className: "bad", textContent: `Encodes leave out this video's ${est.dropped.join(" and ")}.${$("delete-original").checked ? " So its original is kept, even with Delete original on." : ""}` }) : "",
     !est.hdr && est.hdr_losses?.length ? el("div", { className: "bad", textContent: `An encode can't keep this video's ${est.hdr_losses.join(" and ")}.` }) : "", // an older server
     est.hdr_losses?.length && has("hdr_skip") ? el("div", { className: "bad", textContent: `The queue skips this video, because the encode would lose its ${est.hdr_losses.join(" and ")}.` })
       : est.hdr_losses?.length && $("delete-original").checked ? el("div", { className: "bad", textContent: `The original is kept, even with Delete original on, because the encode loses its ${est.hdr_losses.join(" and ")}.` }) : "",

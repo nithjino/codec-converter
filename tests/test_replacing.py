@@ -196,6 +196,70 @@ def test_an_encode_that_lost_hdr10_plus_never_replaces_its_original(clip, tmp_pa
     assert "doesn't have its HDR10+" in job["error"] and src.exists() and not job["original_deleted"]
 
 
+@pytest.mark.parametrize("name", ["a.mp4", "hard.mp4", "hard.mkv"])  # the original, its hardlink, that one's new name
+def test_an_upgrade_that_arrives_while_replacing_survives(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(ff, "probe", lambda _p: {"duration": 20})
+    main = empty_app(tmp_path, monkeypatch)
+    show = main.library.MEDIA_ROOT / "Show"
+    src, dst = show / "a.mp4", show / "a-encoded.mkv"
+    src.write_bytes(b"original")
+    dst.write_bytes(b"encode")
+    os.link(src, show / "hard.mp4")
+    plan = main.replacing._plan
+    def upgraded(*a, **k):
+        plan(*a, **k)
+        (show / "new").write_bytes(b"upgrade")
+        (show / "new").replace(show / name)
+    monkeypatch.setattr(main.replacing, "_plan", upgraded)
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {},
+           "src_key": ff.file_key(src)}
+    main.replacing.delete_original(job, src, dst, {"duration": 20})
+    assert (show / name).read_bytes() == b"upgrade" and "original kept" in job["error"] and not job["original_deleted"]
+    assert b"original" in [p.read_bytes() for p in show.iterdir()]
+
+
+def test_an_original_with_a_second_video_track_is_kept(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    main = fresh_main()
+    src, dst = root / "Movies" / "two.mkv", root / "Movies" / "two-encoded.mkv"
+    ffmpeg("-i", clip[1], "-map", "0:v", "-map", "0:v", "-c", "copy", src)
+    shutil.copy(clip[1], dst)
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {}}
+    main.replacing.delete_original(job, src, dst, ff.probe(src))
+    assert "extra video tracks" in job["error"] and src.exists() and not job["original_deleted"]
+
+
+def test_cancelling_a_job_a_crash_cut_short_keeps_its_original(tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch)
+    show = main.library.MEDIA_ROOT / "Show"
+    src, dst = show / "a.mkv", show / "a-encoded.mkv"
+    src.write_bytes(b"original")
+    dst.write_bytes(b"encode")
+    job = {"id": 1, "src": "Show/a.mkv", "dst": "Show/a-encoded.mkv", "state": "queued", "error": None, "relinked": [],
+           "src_key": ff.file_key(src), "moving": {"size": 6, "links": [], "hard": [], "kept": None}}
+    main.queue.jobs[:] = [job]
+    main.queue.cancel_job(1)  # before its drive was mounted
+    main.replacing.finish_interrupted()
+    assert job["state"] == "cancelled" and job["moving"] is None and src.exists()
+
+
+def test_a_removal_that_cannot_be_flushed_still_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(ff, "probe", lambda _p: {"duration": 20})
+    main = empty_app(tmp_path, monkeypatch)
+    show = main.library.MEDIA_ROOT / "Show"
+    src, dst = show / "a.mkv", show / "a-encoded.mkv"
+    src.write_bytes(b"original")
+    dst.write_bytes(b"encode")
+    def failing(_p):
+        if not src.exists():
+            raise OSError("I/O error")
+    monkeypatch.setattr(ff, "sync", failing)
+    job = {"id": 1, "src": "Show/a.mkv", "dst": "Show/a-encoded.mkv", "settings": {}, "error": None, "relinked": [],
+           "original_deleted": False, "trash": True, "rename": True, "renamed": False, "trashed_until": None}
+    main.replacing.delete_original(job, src, dst, {"duration": 20})
+    assert job["original_deleted"] and job["renamed"] and src.read_bytes() == b"encode" and "kept" not in job["error"]
+
+
 @pytest.mark.parametrize("rename", [False, True])
 def test_restore_brings_hardlinks_back(clip, tmp_path, monkeypatch, rename):
     root = media_folder(clip, tmp_path, monkeypatch)

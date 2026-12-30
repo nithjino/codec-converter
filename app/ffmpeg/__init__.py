@@ -39,6 +39,7 @@ from .hdr import (
 )
 from .probing import (
     MP4_VIDEO,
+    dropped_tracks,
     file_key,
     find_seek,
     likely_saving,

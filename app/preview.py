@@ -158,6 +158,7 @@ def get_estimate(path: str, video: Video, audio: str = "copy", kbps: int = 128, 
     src, info, cache, settings = _open(path, video, audio=audio, kbps=kbps, langs=langs, container=container,
                                        add_stereo=add_stereo)
     more = {"losses": ff.mp4_losses(settings, info), "hdr_losses": ff.hdr_losses(settings, info),
+            "dropped": ff.dropped_tracks(info),
             "hdr": ff.hdr_report(settings, info),
             "padded": ff.padded_size(settings, info),
             # stream indexes the output leaves in, so the page can mark the rest as dropped

@@ -39,7 +39,7 @@ from .queue import (
     set_estimate,
     time_kinds,
 )
-from .replacing import delete_original, leave_linked, set_aside
+from .replacing import delete_original, leave_linked, replace_lock, set_aside
 
 MORE_SAMPLES = 12  # at most, for an Auto job whose estimate is too close to call
 AUTO_MIN_SAVING = 0.10  # Auto jobs that would save less than this are skipped: the file is already efficient
@@ -387,10 +387,11 @@ def _finish(job, src: Path, dst: Path, info, bad):
     elif bad:
         job["error"] = f"original kept: {bad}" if job.get("delete_original") else f"check failed: {bad}"
     elif job.get("delete_original") or job.get("rename"):
-        if job.get("delete_original"):
-            delete_original(job, src, dst, info)
-        else:
-            set_aside(job, src, dst)
+        with replace_lock:
+            if job.get("delete_original"):
+                delete_original(job, src, dst, info)
+            else:
+                set_aside(job, src, dst)
         if job["original_deleted"] or job.get("renamed"):
             servers.changed([src, media(job["dst"]), *(MEDIA_ROOT / x for x in job["relinked"])])
     with jobs_cv:

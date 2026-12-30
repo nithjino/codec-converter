@@ -149,6 +149,7 @@ def probe(path):
     duration = _duration(data, path)
     if duration <= 0:
         raise ValueError("unknown duration")
+    videos = sum(s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic") for s in streams)
     pix = video.get("pix_fmt", "")
     ten_bit = any(x in pix for x in ("10", "12"))
     size = int(data["format"].get("size") or os.path.getsize(path))
@@ -161,7 +162,9 @@ def probe(path):
     rotation = next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0)
     # as it's shown: ffmpeg turns the picture before any filter sees it, so every size here is the upright one
     width, height = (video.get("height"), video.get("width")) if rotation % 180 else (video.get("width"), video.get("height"))
+    hdr = _hdr(path, streams, video, ten_bit)
     return {
+        "format": data["format"].get("format_name", ""),
         "duration": duration,
         "size": size,
         "bitrate": bitrate,
@@ -173,7 +176,10 @@ def probe(path):
         "pix_fmt": pix,
         "width": width, "height": height,
         "ten_bit": ten_bit,
-        **_hdr(path, streams, video, ten_bit),
+        **hdr,
+        # tracks no output has, see dropped_tracks. Dolby Vision's own video track has its own rule, hdr_losses
+        "more_videos": videos - 1 - hdr["dv_apart"],
+        "data": _data_tracks(data),
         **_ours(data),
         "rotation": rotation,
         # MPEG-2 (DVD, TV) can switch mid-file, and its flag tells only how it starts
@@ -191,6 +197,18 @@ def probe(path):
         "chapters": chapter_list(data),
         "start": float(data["format"].get("start_time") or 0),  # encodes start at 0, chapters moved with the picture
     }
+
+
+def _data_tracks(data):
+    """The kinds of data track worth keeping, such as gpmd, a GoPro's GPS. Not a timecode or an MP4's chapter track, which
+    outputs keep in their own way, nor what only told a TV or a streaming player what's on."""
+    kinds = set()
+    for s in data.get("streams", []):
+        tag, codec = s.get("codec_tag_string", "["), s.get("codec_name", "unknown")
+        if s.get("codec_type") == "data" and tag != "tmcd" and not (tag == "text" and data.get("chapters")) and (
+                codec not in ("epg", "scte_35", "timed_id3")):
+            kinds.add(codec if tag.startswith("[") else tag)  # [6][0][0][0]: a TS has numbers there
+    return sorted(kinds)
 
 
 def chapter_list(data):
@@ -288,6 +306,12 @@ def stereo_source(settings, info):
     if first and any(t.get("channels") == 2 and t.get("lang") == first.get("lang") for t in kept):
         return None
     return first
+
+
+def dropped_tracks(info):
+    """The tracks of this file that no output has, whatever the settings, in words."""
+    return [*(["extra video tracks"] if info.get("more_videos") else []),
+            *([f"data tracks ({', '.join(info['data'])})"] if info.get("data") else [])]
 
 
 def mp4_losses(settings, info):

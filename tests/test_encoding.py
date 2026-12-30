@@ -394,6 +394,20 @@ def test_upright_phone_clips_encode_upright_and_copies_keep_the_tag(phone, tmp_p
     assert ff.sizes.scaled_size({**info, "width": 1080, "height": 1920}, 720) == (720, 1280)
 
 
+@pytest.mark.parametrize(("codec", "ext"), [("aac", "mkv"), ("libmp3lame", "mkv"), ("ac3", "ts")])
+def test_sound_lost_while_converting_fails_the_check(tmp_path, codec, ext):
+    """ffmpeg leaves out audio it can't decode and still calls the encode a success."""
+    good, bad = tmp_path / f"good.{ext}", tmp_path / f"bad.{ext}"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=12", "-f", "lavfi", "-i", "sine=d=12:r=48000", "-c:v", "libx264",
+           "-c:a", codec, "-output_ts_offset", 0, good)
+    opus = {"encoder": "libx264", "audio": {"mode": "opus", "kbps": 96, "langs": []}}
+    _made(good, tmp_path / "good-encoded.mkv", opus)
+    start = ff.probe(good)["start"]
+    ffmpeg("-i", good, "-map", "0", "-c", "copy", "-copyts", "-bsf:a", f"noise=amount='between(pts*tb,{start + 4},{start + 8})'", bad)
+    with pytest.raises(ff.AudioBroken, match="sound is missing from converted audio track 1"):
+        _made(bad, tmp_path / "bad-encoded.mkv", opus)
+
+
 def test_mp4_converts_what_it_cannot_hold_and_says_so(tmp_path):
     srt = tmp_path / "s.srt"
     srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n")

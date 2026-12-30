@@ -130,3 +130,12 @@ def test_probe_names_dolby_vision_profiles():
     five, eight = ff.probe(here / "dovi-p5.mp4"), ff.probe(here / "dovi-p81.mp4")
     assert five["hdr"] and five["dv_only"] and five["hdr_formats"] == ["Dolby Vision 5"]  # its own tags say nothing
     assert not eight["dv_only"] and eight["hdr_formats"] == ["Dolby Vision 8.1", "HDR10"]
+
+
+def test_data_tracks_that_no_output_has_are_named():
+    def kinds(*streams, **more):
+        return ff.probing._data_tracks({"streams": [
+            {"codec_type": "data", "codec_tag_string": tag, "codec_name": codec} for tag, codec in streams], **more})
+    assert kinds(("gpmd", "bin_data"), ("KLVA", "klv"), ("[6][0][0][0]", "bin_data")) == ["KLVA", "bin_data", "gpmd"]
+    assert kinds(("tmcd", "unknown"), ("text", "bin_data"), ("[134][0][0][0]", "scte_35"), chapters=[{}]) == []
+    assert ff.dropped_tracks({"more_videos": 1, "data": ["gpmd"]}) == ["extra video tracks", "data tracks (gpmd)"]

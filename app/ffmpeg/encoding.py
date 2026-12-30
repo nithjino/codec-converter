@@ -44,8 +44,9 @@ CHECK_SAMPLES, CHECK_SECONDS = 20, 2  # quick integrity check
 
 
 class AudioBroken(RuntimeError):
-    """verify's error when only audio decoders complained, as in "[mp3float @ 0x..] Header missing": frames copied
-    from a damaged source stay damaged, and re-encoding the audio drops them."""
+    """Only the audio is at fault, so decoding the video on the CPU won't help. verify's error when only audio decoders
+    complained, as in "[mp3float @ 0x..] Header missing": frames copied from a damaged source stay damaged, and
+    re-encoding the audio drops them. _check_sound's when that dropped too much."""
 
 
 @functools.cache
@@ -256,7 +257,7 @@ def check_output(src, info, dst, settings):
     """Raises unless the encode at dst is what was planned: the streams Keep languages keeps, the source's chapters,
     the planned bit depth, colours and HDR (or SDR when tonemapped), and the source's frames, each shown at its time
     and, in spots spread through the file, with the source's picture.
-    Returns the output's keyframes for verify."""
+    Audio that was converted has sound wherever the source's has. Returns the output's keyframes for verify."""
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-of", "json", str(dst)], timeout=120)
     check_ran(r, "reading the output")
     data = json.loads(r.stdout)
@@ -307,7 +308,55 @@ def check_output(src, info, dst, settings):
     keys, shown = check_timing(src, info, dst)
     if not copy and shown:
         _check_picture(src, info, dst, settings, shown)
+    _check_sound(src, info, dst, settings, [s for s in streams if s["codec_type"] == "audio"])
     return keys
+
+
+SOUND_LOST = 1.0  # seconds: a few damaged frames are no reason to keep a file
+
+
+def _sound(path, indexes, video, before):
+    """The tenths of a second in which each audio track has packets, by the clock ffmpeg gives an encode."""
+    tracks, tb = [set() for _ in indexes], {}
+    # the video is read too, as the encode reads it (see _decoded_frames)
+    args = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *before, "-i", str(path),
+            *(x for i in indexes for x in ("-map", f"0:{i}")), "-c", "copy", "-f", "framecrc", "-",
+            "-map", f"0:{video}", "-c", "copy", "-f", "null", "-"]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as p:
+        assert p.stdout is not None  # stdout=PIPE above
+        for line in p.stdout:  # as they come: TrueHD has millions of packets
+            if line.startswith("#tb "):
+                i, rate = line[4:].split(":")
+                tb[int(i)] = float(Fraction(rate.strip())) * 10
+            elif not line.startswith("#"):
+                i, dts, _, secs = map(int, line.split(",", 4)[:4])
+                tracks[i].update(range(int(dts * tb[i]), int((dts + secs) * tb[i]) + 1))
+    if p.returncode:
+        raise RuntimeError(f"listing the sound of {Path(path).name} failed: ffmpeg exited {p.returncode}")
+    return tracks
+
+
+def _check_sound(src, info, dst, settings, outputs):
+    """Raises when converted audio is silent where the source has sound: ffmpeg leaves out what it can't decode, still
+    calls that a success, and what's left decodes cleanly. Copied audio is the source's own. outputs: its audio streams."""
+    sources, _ = output_streams(settings, info)
+    copied = len(sources) if (settings.get("audio") or {}).get("mode", "copy") == "copy" else 0
+    if stereo := stereo_source(settings, info):
+        sources = [*sources, stereo]
+    pairs = [(a["index"], b["index"]) for i, (a, b) in enumerate(zip(sources, outputs, strict=True))
+             if i >= copied or a["codec"] != b.get("codec_name")]  # some can't be copied into every container
+    if not pairs or info.get("clip"):  # a trim never replaces its original
+        return
+    ours = _sound(dst, [b for _, b in pairs], "V", ["-copyts"])
+    # ffmpeg's parsers throw damaged packets away, and those are the ones to count. Off only where every packet has its own
+    # time: elsewhere, as in a VOB, the times would be guesses, so there less of the damage is seen
+    raw = ["-fflags", "+noparse"] if info.get("format", "").startswith(("matroska", "mov", "mpegts")) else []
+    theirs = _sound(src, [a for a, _ in pairs], info["video_index"], [*SOURCE_IN, *raw])
+    for n, (a, b) in enumerate(zip(theirs, ours, strict=True), 1):
+        if len(lost := a - b) > SOUND_LOST * 10:
+            at = max(0, min(lost)) // 10
+            raise AudioBroken(f"{len(lost) / 10:.0f} s of sound is missing from converted audio track {n}, first at "
+                              f"{at // 60}:{at % 60:02d}: the source's audio is probably damaged there")
 
 
 SPOTS, SPOT_FRAMES, SPOT_LAG, SPOT_BACK = 20, 24, 2, 30

@@ -3,6 +3,7 @@ pointed at the encode, or kept as X-original while the encode takes its name. An
 
 worker.py calls delete_original, set_aside and leave_linked. The list of trashed files is queue.trash, saved with the jobs."""
 import os
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -179,6 +180,10 @@ def release_unlinked():
 
 # ---------- replacing ----------
 
+# one at a time: two finished jobs whose originals are hardlinks of each other would each replace the other's
+replace_lock = threading.Lock()
+
+
 def _plan(job, dst: Path, links: list[tuple[Path, Path]], hard: list[Path] | None = None, kept: Path | None = None):
     """Save what's about to be moved before any of it is, so finish_interrupted can pick it up after a crash.
     hard: the original's other hardlinks; kept: the name it gets when it stays."""
@@ -220,7 +225,8 @@ def _finish_moves(job) -> bool:
                 name.with_name(f".{name.name}.relink").unlink(missing_ok=True)
         _links_back(job, plan["hard"], src)
         with jobs_cv:
-            job.update(state="queued", check_only=True, relinked=[], trashed_until=None, moving=None)
+            job.update(state=job["state"] if job["state"] in ("cancelled", "held") else "queued", check_only=True,
+                       error=None, relinked=[], original_deleted=False, trashed_until=None, moving=None)
             jobs_cv.notify_all()
         return True
     job["relinked"] = [rel(new) for x in plan["hard"] if (new := (MEDIA_ROOT / x).with_suffix(ext)).exists()]
@@ -264,6 +270,8 @@ def delete_original(job, src, dst, info):
     try:
         if info.get("clip"):  # refused when it's queued too
             raise RuntimeError("the encode is only a part of it")
+        if lost := ff.dropped_tracks(info):
+            raise RuntimeError(f"the encode doesn't have its {' and '.join(lost)}")
         if lost := ff.mp4_losses(job["settings"], info):
             raise RuntimeError(f"an MP4 can't hold its {', '.join(lost)}")
         if lost := ff.hdr_losses(job["settings"], info):
@@ -292,23 +300,28 @@ def delete_original(job, src, dst, info):
         _plan(job, dst, links, hard)
         for p in hard:
             new = p.with_suffix(ext)
+            if not p.samefile(src) or (new != p and new.exists() and not new.samefile(dst)):  # an upgrade came meanwhile
+                raise RuntimeError(f"its hardlink {rel(p)} was replaced meanwhile")
             _swap_in(new, partial(os.link, dst))
             job["relinked"].append(rel(new))
             if new != p:
                 p.unlink()
             ff.sync(new.parent)
+        _check_unchanged(job, src)  # and again: a drive that was asleep takes a while to save the plan and move links
         if src.stat().st_nlink > 1:
             raise RuntimeError("a new hardlink to it appeared meanwhile")
         if job.get("trash"):
             _to_trash(job, src, hard)
         else:
             src.unlink()
+            job["original_deleted"] = True
         ff.sync(src.parent)
-        job["original_deleted"] = True
     except Exception as e:  # noqa: BLE001 - the encode itself succeeded; only the delete is abandoned
-        job["error"] = f"original kept: {e}"
-        _links_back(job, [rel(p) for p in hard if rel(p.with_suffix(ext)) in job["relinked"]], src)
-        return
+        if not job["original_deleted"]:
+            job["error"] = f"original kept: {e}"
+            _links_back(job, [rel(p) for p in hard if rel(p.with_suffix(ext)) in job["relinked"]], src)
+            return
+        job["error"] = f"couldn't save the original's removal to disk: {e}"
     _hand_over(job, src, dst)
 
 
@@ -365,6 +378,7 @@ def _to_trash(job, src: Path, links: list[Path] | None = None):
             trash.remove(entry)
             job["trashed_until"] = None
         raise RuntimeError(f"couldn't move it to the trash: {e}") from e
+    job["original_deleted"] = True
     ff.sync(to.parent)
 
 

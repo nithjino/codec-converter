@@ -194,6 +194,7 @@ After each encode, the app checks that:
 - its bit depth, colour tags and HDR metadata match the plan, or it is SDR when tonemapped
 - it has the same frames as the source, each at the same time. This catches dropped or repeated frames, which still play
 - in 20 stretches of 24 frames spread through the file, the picture matches the source's. This catches green, black or smeared frames, which still play
+- audio that was converted has sound wherever the source does. Over a second missing, usually because the source's audio is damaged, fails the check. In VOB and MPG files some of this damage can't be seen
 - every packet reads, and 20 stretches spread through the file decode cleanly
 - 16 keyframes spread through it each decode from scratch, the way a player starts after you skip ahead.
 
@@ -213,6 +214,7 @@ These settings change what happens next:
 - the encode passed its checks
 - it runs as long as the source, within 1% or 2 seconds
 - it is smaller than the source
+- the source has no tracks that encodes leave out: a second video track, or data such as a GoPro's GPS. Timecodes and chapters are kept. TV guide data, ad markers and stream tags don't count
 - the source hasn't changed since its encode started.
 
 Otherwise the original stays, and the job says why. The encode is saved to disk before the original is touched.
