@@ -28,7 +28,8 @@ def test_queue_pause_and_move_to_top(clip, tmp_path, monkeypatch):
     media_folder(clip, tmp_path, monkeypatch)
     main = fresh_main()
     with signed_in(main) as c:
-        assert c.get("/api/queue").json() == {"paused": False, "reason": None, "parallel": 1, "gpu_decode": True, "deinterlace": False, "stream_pause": False, "watching": None, "audio_retry": None, "thorough_speed": None, "hours": "", "in_window": True,
+        assert c.get("/api/queue").json() == {"paused": False, "reason": None, "parallel": 1, "gpu_decode": True, "deinterlace": False, "stream_pause": False, "watching": None, "audio_retry": None, "thorough_speed": None,
+                                              "times": {k: [0, 0] for k in ("auto", "fixed", "thorough", "sampled")}, "hours": "", "in_window": True,
                                               "left": None, "left_jobs": 0, "running_progress": None,
                                               "counts": dict.fromkeys(main.queue.JOB_FILTERS, 0)}
         assert c.post("/api/queue", json={"paused": True}).json()["paused"]
@@ -320,8 +321,10 @@ def test_time_left_and_filters(tmp_path, monkeypatch):
     main = empty_app(tmp_path, monkeypatch, LOGIN="off")
     with TestClient(main.app) as c:
         main.queue.queue_state["paused"] = True  # the hand-made jobs below must not start
-        main.queue.jobs[:] = [{"id": 1, "state": "running", "size_in": 1000, "progress": 0.5, "eta": 100},
-                              {"id": 2, "state": "queued", "size_in": 500}, {"id": 3, "state": "queued", "size_in": 1500},
+        main.queue.jobs[:] = [{"id": 1, "state": "running", "size_in": 1000, "progress": 0.5, "eta": 100, "rate": 0.005,
+                               "settings": {}},
+                              {"id": 2, "state": "queued", "size_in": 500, "settings": {}},
+                              {"id": 3, "state": "queued", "size_in": 1500, "settings": {}},
                               {"id": 4, "state": "held", "size_in": 10**9}]
         # 500 bytes of source left in 100 s: 5 bytes/s, so the 2000 queued bytes take 400 s more; held jobs don't count
         q = c.get("/api/queue").json()
@@ -336,10 +339,25 @@ def test_time_left_and_filters(tmp_path, monkeypatch):
         main.queue.jobs[:] = []
         assert c.get("/api/queue").json()["left"] is None
     # two running at different speeds: the time left uses their combined rate
-    main.queue.jobs[:] = [{"state": "running", "size_in": 100, "progress": 0.5, "eta": 10},
-                          {"state": "running", "size_in": 100, "progress": 0.5, "eta": 50},
-                          {"state": "queued", "size_in": 60}]
+    main.queue.jobs[:] = [{"state": "running", "size_in": 100, "progress": 0.5, "eta": 10, "rate": 0.05, "settings": {}},
+                          {"state": "running", "size_in": 100, "progress": 0.5, "eta": 50, "rate": 0.01, "settings": {}},
+                          {"state": "queued", "size_in": 60, "settings": {}}]
     assert main.queue._time_left() == (27, 3)  # 160 bytes left at 5 + 1 bytes/s
+    # encoded and being checked: nothing left of it, but the queue still goes at the speed it had
+    main.queue.jobs[:] = [{"state": "running", "size_in": 100, "progress": 1.0, "eta": 0, "rate": 0.05, "settings": {},
+                           "thorough_check": True, "phase": "verifying", "encoded_at": time.monotonic() - 40},
+                          {"state": "queued", "size_in": 60, "settings": {"auto_target": 95, "quality": None}}]
+    assert main.queue._time_left() == (12, 2)
+    # what earlier jobs took around their encodes is added: 60 s left of the first one's 100 s check, then 30 s to
+    # measure the second and 12 s to check it
+    main.queue.learn_time("thorough", 50, 50)
+    main.queue.learn_time("auto", 30, 1)
+    main.queue.learn_time("sampled", 20, 100)
+    assert main.queue._time_left() == (114, 2)
+    main.queue.queue_state["parallel"] = 2  # shared between the two
+    assert main.queue._time_left() == (63, 2)
+    main.queue.learn_time("auto", 60, 1)  # newer jobs count for more
+    assert main.queue._time_for("auto", 1) == pytest.approx(87 / 1.9)
 
 
 def test_restore_never_overwrites_a_file(tmp_path, monkeypatch):

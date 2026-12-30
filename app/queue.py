@@ -78,7 +78,9 @@ queue_state: dict = {"paused": False, "reason": None,  # why the queue paused it
                      "stream_pause": False,  # pause while someone is watching on Jellyfin or Plex
                      "watching": None,  # the server someone is watching on, while that pauses the queue
                      "audio_retry": None,  # the codec to encode the audio with when copied audio is damaged; None: don't retry
-                     "thorough_speed": None}  # pixels/s the last Thorough check decoded, for the page's time estimate
+                     "thorough_speed": None,  # pixels/s the last Thorough check decoded, for the page's time estimate
+                     # [seconds, jobs] measured before an encode and [seconds, source bytes] spent after it: see learn_time
+                     "times": {"auto": [0, 0], "fixed": [0, 0], "thorough": [0, 0], "sampled": [0, 0]}}
 trash: list[dict] = []  # {job_id, src, path, until}: apart from the jobs, so dismissing a job never orphans a file
 
 
@@ -184,20 +186,50 @@ def get_queue():
             "left": left, "left_jobs": n, "counts": counts, "running_progress": running}
 
 
+def time_kinds(job):
+    """Which of queue_state["times"] a job's work before its encode and after it count towards."""
+    s = job["settings"]
+    return ("auto" if s.get("auto_target") is not None and s.get("quality") is None else "fixed",
+            "thorough" if job.get("thorough_check") else "sampled")
+
+
+def learn_time(kind, seconds, units):
+    """Add a finished job's time to its kind's average, in which older jobs count for less and less."""
+    with jobs_cv:
+        s, u = queue_state["times"][kind]
+        queue_state["times"][kind] = [s * 0.9 + seconds, u * 0.9 + units]
+
+
+def _time_for(kind, units):
+    s, u = queue_state["times"][kind]
+    return s / u * units if u else 0  # none finished yet: nothing to go on
+
+
+def _time_after(job):
+    """Seconds the job's check, and replacing its original, still take."""
+    t = _time_for(time_kinds(job)[1], job["size_in"])
+    if job.get("eta") is not None and job.get("phase") in ("verifying", "replacing"):  # no eta: a check yet to resume
+        t = max(0, t - (time.monotonic() - job["encoded_at"]))
+    return t
+
+
 def _time_left():
     """(seconds, jobs) until the queue is done, or (None, 0) while nothing is encoding. Held jobs don't count.
-    shortcut: assumes the queue keeps encoding at the running jobs' combined bytes/s and skips Auto's ~1 min
-    measuring; per-file durations would need a probe each."""
+    shortcut: assumes the queue keeps encoding at the running jobs' combined bytes/s, and that measuring and checking
+    take what they took for the jobs before; per-file durations would need a probe each."""
     with jobs_cv:
         library = [j for j in jobs if not j.get("quick")]  # a quick convert's speed says nothing about the queue's
         runs = [j for j in library if j["state"] == "running" and j.get("eta") is not None]
-        running = sum(j["state"] == "running" for j in library)
-        waiting = [j["size_in"] for j in library if j["state"] == "queued"]
-    if not runs:
-        return None, 0
-    left = [j["size_in"] * (1 - j["progress"]) for j in runs]
-    bytes_per_s = sum(b / max(j["eta"], 1) for b, j in zip(left, runs, strict=True))
-    return round((sum(left) + sum(waiting)) / max(bytes_per_s, 1)), running + len(waiting)
+        if not runs:
+            return None, 0
+        # one still being measured has its whole encode to go, like a queued one
+        waiting = [j for j in library if j["state"] == "queued" or (j["state"] == "running" and j.get("eta") is None)]
+        n = len(runs) + len(waiting)
+        left = sum(j["size_in"] * (1 - j["progress"]) for j in runs) + sum(j["size_in"] for j in waiting)
+        around = sum(_time_for(time_kinds(j)[0], 1) for j in waiting) + sum(map(_time_after, runs + waiting))
+        # the measured rate, not bytes left / eta: that is 0 while a finished encode is being checked
+        bytes_per_s = sum(j["size_in"] * j["rate"] for j in runs)
+    return round(left / max(bytes_per_s, 1) + around / min(queue_state["parallel"], n)), n
 
 
 class QueueState(BaseModel):
@@ -238,7 +270,8 @@ def _load_jobs():
     for j in loaded:
         for k, v in (("relinked", []), ("rename", False), ("trash", False), ("renamed", False), ("trashed_until", None),
                      ("delete_bigger", True), ("src_key", None), ("quick", False), ("allow_bigger", False),
-                     ("est_range", None), ("linked", "follow"), ("waits_for_links", False), ("moving", None)):
+                     ("est_range", None), ("linked", "follow"), ("waits_for_links", False), ("moving", None),
+                     ("rate", None), ("encoded_at", None)):
             j.setdefault(k, v)  # saved by a version without it
         if j["state"] == "running":  # interrupted by the restart: it starts over, so its half-written file is useless
             j.update(state="queued", progress=0.0, paused=False, speed=None, eta=None, check_only=False)
@@ -338,7 +371,8 @@ def new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
            "linked": req.linked, "waits_for_links": False,  # the second: held by the worker, not by the user
            "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
            "moving": None,  # what replacing.py is about to move, until it's all done
-           "paused": False, "speed": None, "eta": None}
+           "paused": False, "speed": None, "eta": None, "rate": None,
+           "encoded_at": None}  # time.monotonic() when its encode ended and the check began
     if est:
         info, samples = probe_cache[ff.file_key(src)], list(est["samples"].values())
         if len(samples) >= len(ff.sample_times(info)):  # still sampling: a few spots could skip the file, so the job takes its own

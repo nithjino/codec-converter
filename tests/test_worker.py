@@ -108,6 +108,9 @@ def test_notifications(clip, tmp_path, monkeypatch):
         assert j["state"] == "done" and j["speed"] is None and j["eta"] is None  # cleared when it ends
         poll(lambda: sent, lambda s: s)
         assert sent[0][0] == "Queue finished" and sent[0][1].startswith("1 encoded · saved ")
+        times = main.queue.queue_state["times"]  # for the time left: one job's measuring, and the check of its bytes
+        assert times["fixed"][1] == 1 and times["sampled"][1] == j["size_in"] and times["sampled"][0] > 0
+        assert times["auto"] == times["thorough"] == [0, 0]
         sent.clear()
         noisy = "frame=  120 fps=30 q=28.0 size=1024kB\n" * 20 + "No space left on device"  # cause last, like ffmpeg
         monkeypatch.setattr(ff, "encode", lambda *a, **k: (_ for _ in ()).throw(RuntimeError(noisy)))

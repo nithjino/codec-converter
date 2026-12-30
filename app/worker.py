@@ -31,11 +31,13 @@ from .queue import (
     in_window,
     jobs,
     jobs_cv,
+    learn_time,
     pause_job,
     procs,
     queue_state,
     save_jobs,
     set_estimate,
+    time_kinds,
 )
 from .replacing import delete_original, leave_linked, set_aside
 
@@ -139,6 +141,7 @@ def _progress(job, duration, clock=time.monotonic):
         t0, f0 = samples[0]
         if now > t0 and f > f0:
             rate = (f - f0) / (now - t0)  # fraction of the file per second
+            job["rate"] = rate  # for the queue's time left; only read while eta is set
             job["speed"] = round(rate * duration, 2)
             job["eta"] = round((1 - f) / rate)
     return on_progress
@@ -317,7 +320,7 @@ def _encode(job, src: Path, dst: Path, info, gpu_decode: bool):
 
 def _check(job, src: Path, dst: Path, info):
     """The error a finished encode's checks failed with, or None. A bigger encode isn't checked."""
-    job["progress"] = 1.0
+    job["progress"], job["encoded_at"] = 1.0, time.monotonic()
     if not job.get("allow_bigger") and job["size_out"] >= job["size_in"]:
         return Bigger(f"the encode came out {job['size_out'] / job['size_in'] - 1:.0%} bigger than the original")
     job["phase"] = "verifying"
@@ -400,11 +403,17 @@ def _run_job(job):
     save_jobs()
     dst = media(job["dst"])
     resume = job.pop("check_only", False)
+    began, (before, after) = time.monotonic(), time_kinds(job)  # now: measuring gives an Auto job its quality
     try:
         if ready := _prepare(job, dst, resume):
             src, info, gpu_decode = ready
+            learn = not job.get("quick")  # a quick convert says nothing about the queue's jobs
+            if learn and not resume:
+                learn_time(before, time.monotonic() - began, 1)
             bad = _encode_and_check(job, src, dst, info, gpu_decode, resume)
             _finish(job, src, dst, info, bad)
+            if learn and not bad and job["state"] == "done":
+                learn_time(after, time.monotonic() - job["encoded_at"], job["size_in"])
     except ff.ToolBroken as e:  # every job would fail the same way: stop the queue, keep this job in line
         with jobs_cv:
             if job.get("quick") and job["state"] != "cancelled":  # a pause doesn't hold these: it would rerun forever
