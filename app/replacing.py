@@ -32,6 +32,12 @@ router = APIRouter()
 
 # ---------- links to the original ----------
 
+def _new_name(link: Path, ext: str) -> Path:
+    """What a link to an original is called once it leads to an encode ending in ext. Only a video's extension changes:
+    in Show.S01E01.1080p the last part is no extension."""
+    return link.with_suffix(ext) if link.suffix.lower() in ff.VIDEO_EXTS else link
+
+
 def _swap_in(name: Path, make: Callable[[Path], None]):
     """Put the link that make(path) creates at name, in one step: the name never goes missing."""
     tmp = name.with_name(f".{name.name}.relink")
@@ -93,13 +99,13 @@ def _symlinks_to(targets: set[Path]) -> list[tuple[Path, Path]]:
 
 
 def _repoint(job, links: list[tuple[Path, Path]], moved: dict[Path, Path], final: Path):
-    """Point each symlink at the file that replaced the one it led to: moved's for that name, else final. Same folder
-    and name, final's extension if it had a video's, and an absolute, relative or outside path like the link had."""
+    """Point each symlink at the file that replaced the one it led to: moved's for that name, else final. Same folder,
+    named by _new_name, and an absolute, relative or outside path like the link had."""
     for p, was in links:
         to = moved.get(was, final)
         if was.exists():  # the encode took that very name: the link already works
             continue
-        new = p.with_suffix(final.suffix) if p.suffix.lower() in ff.VIDEO_EXTS else p
+        new = _new_name(p, final.suffix)
         try:
             if not (new.is_symlink() and _leads_to(new) == to):  # else done before a crash
                 if new != p and (new.exists() or new.is_symlink()):
@@ -122,7 +128,7 @@ def _links_back(job, links: list[str], src: Path):
     encode = media(job["dst"])
     for name in links:
         p = MEDIA_ROOT / name
-        now = p.with_suffix(encode.suffix)  # the name it got when it was moved to the encode
+        now = _new_name(p, encode.suffix)  # the name it got when it was moved to the encode
         try:
             if not now.samefile(encode):
                 continue
@@ -208,7 +214,7 @@ def _hand_over(job, src: Path, dst: Path):
                     (MEDIA_ROOT / plan["kept"]).rename(src)
                 return
             links = links or _symlinks_to({src, *hard})  # not searched for when every name was going to stay
-    _repoint(job, links, {p: p.with_suffix(ext) for p in hard}, media(job["dst"]))
+    _repoint(job, links, {p: _new_name(p, ext) for p in hard}, media(job["dst"]))
 
 
 def _finish_moves(job) -> bool:
@@ -221,7 +227,7 @@ def _finish_moves(job) -> bool:
         return False
     if src.exists() and ff.file_key(src) == job["src_key"]:
         for p in (MEDIA_ROOT / x for x in plan["hard"]):
-            for name in (p, p.with_suffix(ext)):
+            for name in (p, _new_name(p, ext)):
                 name.with_name(f".{name.name}.relink").unlink(missing_ok=True)
         _links_back(job, plan["hard"], src)
         with jobs_cv:
@@ -229,7 +235,7 @@ def _finish_moves(job) -> bool:
                        error=None, relinked=[], original_deleted=False, trashed_until=None, moving=None)
             jobs_cv.notify_all()
         return True
-    job["relinked"] = [rel(new) for x in plan["hard"] if (new := (MEDIA_ROOT / x).with_suffix(ext)).exists()]
+    job["relinked"] = [rel(new) for x in plan["hard"] if (new := _new_name(MEDIA_ROOT / x, ext)).exists()]
     job.update(original_deleted=not plan["kept"], error=None)
     if rel(dst) != job["dst"]:
         job.update(dst=rel(dst), renamed=True)
@@ -264,7 +270,7 @@ def _check_unchanged(job, src: Path):
 def delete_original(job, src, dst, info):
     """Delete the source only when the finished output plays as long as it does; otherwise keep it and say why.
     Other hardlinks of the source (e.g. a sorted library) would keep its data on disk, so each is first
-    swapped for a hardlink to the output: same folder and name, the output's extension. Symlinks to the source are
+    swapped for a hardlink to the output: same folder, named by _new_name. Symlinks to the source are
     pointed at the output once it has its final name. When the source is kept after all, so are its hardlinks."""
     ext, hard = dst.suffix, []
     try:
@@ -291,15 +297,15 @@ def delete_original(job, src, dst, info):
                 raise RuntimeError(f"found {len(hard)} of its {n} other hardlink(s) under the media folder")
             if dst.stat().st_dev != src.stat().st_dev:
                 raise RuntimeError("it has other hardlinks and the output is on another drive, so they can't point at it")
-            if taken := [p for p in hard if p.with_suffix(ext) != p and p.with_suffix(ext).exists()]:
-                raise RuntimeError(f"{rel(taken[0].with_suffix(ext))} already exists")
+            if taken := [new for p in hard if (new := _new_name(p, ext)) != p and new.exists()]:
+                raise RuntimeError(f"{rel(taken[0])} already exists")
         names = {src.resolve(), *hard}
-        same_names = job.get("rename") and all(p.suffix == ext for p in names)  # then symlinks to them keep working
+        same_names = job.get("rename") and all(_new_name(p, ext) == p for p in names)  # then symlinks to them keep working
         links = [] if same_names else _symlinks_to(names)
         _check_unchanged(job, src)  # again: the searches can take minutes
         _plan(job, dst, links, hard)
         for p in hard:
-            new = p.with_suffix(ext)
+            new = _new_name(p, ext)
             if not p.samefile(src) or (new != p and new.exists() and not new.samefile(dst)):  # an upgrade came meanwhile
                 raise RuntimeError(f"its hardlink {rel(p)} was replaced meanwhile")
             _swap_in(new, partial(os.link, dst))
@@ -319,7 +325,7 @@ def delete_original(job, src, dst, info):
     except Exception as e:  # noqa: BLE001 - the encode itself succeeded; only the delete is abandoned
         if not job["original_deleted"]:
             job["error"] = f"original kept: {e}"
-            _links_back(job, [rel(p) for p in hard if rel(p.with_suffix(ext)) in job["relinked"]], src)
+            _links_back(job, [rel(p) for p in hard if rel(_new_name(p, ext)) in job["relinked"]], src)
             return
         job["error"] = f"couldn't save the original's removal to disk: {e}"
     _hand_over(job, src, dst)
@@ -391,8 +397,8 @@ def restore_original(job_id: int):
         job = find_job(job_id)
         entry = trash_entry(job) or {}
         ext = Path(job["dst"]).suffix
-        moved = {p.with_suffix(ext): p for n in ([job["src"]] if job["renamed"] else []) + entry.get("links", [])
-                 if (p := media(n)).suffix != ext}
+        moved = {new: p for n in ([job["src"]] if job["renamed"] else []) + entry.get("links", [])
+                 if (new := _new_name(p := media(n), ext)) != p}
     links = _symlinks_to(set(moved)) if entry else []  # not under the lock: it can take minutes
     with jobs_cv:
         job = find_job(job_id)

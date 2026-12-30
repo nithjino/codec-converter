@@ -215,6 +215,7 @@ def test_size_limit_retries_on_cpu_decode_once(phone, tmp_path, monkeypatch):
     info = {**ff.probe(phone), "rotation": 0}  # a rotated one is never decoded on the GPU
     assert ff.encode(phone, tmp_path / "f.mp4", s, info, lambda f: None, lambda p: None) == 1000
     assert calls == [True, False, False, False, False]
+    (tmp_path / "f.mp4").unlink()
     calls.clear()  # the check failed after GPU decoding: the second encode must not decode the same way
     ff.encode(phone, tmp_path / "f.mp4", s, info, lambda f: None, lambda p: None, gpu_decode=False)
     assert not any(calls)
@@ -363,6 +364,7 @@ def test_encode_keeps_cover_art(tmp_path, ext, seconds):
     assert got["attachments"] == info["attachments"]
     (tmp_path / "x").mkdir()
     assert ff.encoding.save_covers(out, got, tmp_path / "x")[0].read_bytes() == cover.read_bytes()
+    out.unlink()
     ff.encode(src, out, s, {**info, "covers": []}, lambda f: None, lambda p: None)
     with pytest.raises(RuntimeError, match="attachment"):  # a lost cover is reported
         ff.check_output(src, info, out, s)
@@ -406,6 +408,27 @@ def test_sound_lost_while_converting_fails_the_check(tmp_path, codec, ext):
     ffmpeg("-i", good, "-map", "0", "-c", "copy", "-copyts", "-bsf:a", f"noise=amount='between(pts*tb,{start + 4},{start + 8})'", bad)
     with pytest.raises(ff.AudioBroken, match="sound is missing from converted audio track 1"):
         _made(bad, tmp_path / "bad-encoded.mkv", opus)
+
+
+def test_mp4_gaps_in_sound_are_told_from_damage(tmp_path):
+    """An MP4 stretches the packet before a gap over all of it: the source's own gap is fine, one from damage isn't."""
+    whole, gap, bad = tmp_path / "whole.mkv", tmp_path / "gap.mp4", tmp_path / "bad.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=12", "-f", "lavfi", "-i", "sine=d=12:r=48000", "-c:v", "libx264",
+           "-c:a", "ac3", whole)
+    ffmpeg("-i", whole, "-map", "0", "-c", "copy", "-bsf:a", "noise=amount=0:drop='between(pts,4000,8000)'", gap)
+    ffmpeg("-i", whole, "-map", "0", "-c", "copy", "-bsf:a", "noise=amount='between(pts,4000,8000)'", bad)
+    s = {"encoder": "libx264", "container": "mp4", "audio": {"mode": "aac", "kbps": 96, "langs": []}}
+    _made(gap, tmp_path / "gap-encoded.mp4", s)
+    with pytest.raises(ff.AudioBroken, match="4 s of sound is missing"):
+        _made(bad, tmp_path / "bad-encoded.mp4", s)
+
+
+def test_a_file_that_takes_the_encodes_name_meanwhile_survives(tmp_path, monkeypatch):
+    dst = tmp_path / "out.mkv"
+    monkeypatch.setattr(ff.encoding, "encode_cmd", lambda _src, part, *_a: ["sh", "-c", f"echo ours > '{part}'; echo theirs > '{dst}'"])
+    with pytest.raises(RuntimeError, match="appeared while"):
+        ff.encode("in.mp4", dst, {}, {"duration": 1}, lambda f: None, lambda p: None)
+    assert dst.read_text() == "theirs\n" and [p.name for p in tmp_path.iterdir()] == ["out.mkv"]
 
 
 def test_mp4_converts_what_it_cannot_hold_and_says_so(tmp_path):

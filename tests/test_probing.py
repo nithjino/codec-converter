@@ -25,6 +25,18 @@ def test_probe_reads_track_names(tmp_path):
     assert (info["subs"][0]["title"], info["subs"][0]["lang"]) == ("English SDH", "eng")
 
 
+def test_a_track_ffprobe_cannot_name_breaks_nothing(tmp_path, monkeypatch):
+    src, real = tmp_path / "a.mkv", ff.probing.run
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 2, "-c:v", "libx264", src)
+    def run(args, **k):
+        r = real(args, **k)
+        if "json" in args and "streams" in (data := json.loads(r.stdout)):
+            r.stdout = json.dumps({**data, "streams": [{"index": 1}, *data["streams"]]})
+        return r
+    monkeypatch.setattr(ff.probing, "run", run)
+    assert ff.probe(src)["video_codec"] == ff.quick_info(src)["codec"] == "h264"
+
+
 def test_length_of_a_file_that_does_not_state_it(tmp_path):
     src = tmp_path / "live.mkv"
     ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", 3, "-c:v", "libx264", "-live", 1, src)
@@ -138,4 +150,5 @@ def test_data_tracks_that_no_output_has_are_named():
             {"codec_type": "data", "codec_tag_string": tag, "codec_name": codec} for tag, codec in streams], **more})
     assert kinds(("gpmd", "bin_data"), ("KLVA", "klv"), ("[6][0][0][0]", "bin_data")) == ["KLVA", "bin_data", "gpmd"]
     assert kinds(("tmcd", "unknown"), ("text", "bin_data"), ("[134][0][0][0]", "scte_35"), chapters=[{}]) == []
+    assert ff.probing._data_tracks({"streams": [{"index": 2}]}) == ["unknown"]  # ffprobe can't tell what it is
     assert ff.dropped_tracks({"more_videos": 1, "data": ["gpmd"]}) == ["extra video tracks", "data tracks (gpmd)"]

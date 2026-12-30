@@ -218,6 +218,22 @@ def test_an_upgrade_that_arrives_while_replacing_survives(tmp_path, monkeypatch,
     assert b"original" in [p.read_bytes() for p in show.iterdir()]
 
 
+def test_a_hardlink_without_a_video_extension_keeps_its_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(ff, "probe", lambda _p: {"duration": 20})
+    main = empty_app(tmp_path, monkeypatch)
+    show = main.library.MEDIA_ROOT / "Show"
+    src, dst = show / "a.mp4", show / "a-encoded.mkv"
+    src.write_bytes(b"original")
+    dst.write_bytes(b"encode")
+    for name in ("Show.S01E01.1080p", "b.mp4"):
+        os.link(src, show / name)
+    job = {"error": None, "relinked": [], "original_deleted": False, "dst": main.library.rel(dst), "settings": {},
+           "src_key": ff.file_key(src)}
+    main.replacing.delete_original(job, src, dst, {"duration": 20})
+    assert sorted(p.name for p in show.iterdir()) == ["Show.S01E01.1080p", "a-encoded.mkv", "b.mkv"], job
+    assert {p.read_bytes() for p in show.iterdir()} == {b"encode"}
+
+
 def test_an_original_with_a_second_video_track_is_kept(clip, tmp_path, monkeypatch):
     root = media_folder(clip, tmp_path, monkeypatch)
     main = fresh_main()

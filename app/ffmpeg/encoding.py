@@ -262,7 +262,7 @@ def check_output(src, info, dst, settings):
     check_ran(r, "reading the output")
     data = json.loads(r.stdout)
     streams = [s for s in data.get("streams", []) if not s.get("disposition", {}).get("attached_pic")]
-    got = {k: sum(s["codec_type"] == k for s in streams) for k in ("video", "audio", "subtitle", "attachment")}
+    got = {k: sum(s.get("codec_type") == k for s in streams) for k in ("video", "audio", "subtitle", "attachment")}
     got["attachment"] += len(data.get("streams", [])) - len(streams)  # cover art
     if got != (want := _plan_streams(settings, info)):
         diff = ", ".join(f"{got[k]} {k} (expected {want[k]})" for k in want if got[k] != want[k])
@@ -273,7 +273,7 @@ def check_output(src, info, dst, settings):
     if len(chapters) != len(want) or any(abs(a - b) > 0.001 for a, b in zip(chapters, want)):
         raise RuntimeError(f"the output has {len(chapters)} chapters where the source has {len(info['chapters'])}, "
                            "or they start at other times")
-    v = next(s for s in streams if s["codec_type"] == "video")
+    v = next(s for s in streams if s.get("codec_type") == "video")
     pix = v.get("pix_fmt", "")
     copy = settings["encoder"] == "copy"
     side = {k: x for sd in v.get("side_data_list", []) for k, x in sd.items()}
@@ -308,7 +308,7 @@ def check_output(src, info, dst, settings):
     keys, shown = check_timing(src, info, dst)
     if not copy and shown:
         _check_picture(src, info, dst, settings, shown)
-    _check_sound(src, info, dst, settings, [s for s in streams if s["codec_type"] == "audio"])
+    _check_sound(src, info, dst, settings, [s for s in streams if s.get("codec_type") == "audio"])
     return keys
 
 
@@ -330,7 +330,8 @@ def _sound(path, indexes, video, before):
                 tb[int(i)] = float(Fraction(rate.strip())) * 10
             elif not line.startswith("#"):
                 i, dts, _, secs = map(int, line.split(",", 4)[:4])
-                tracks[i].update(range(int(dts * tb[i]), int((dts + secs) * tb[i]) + 1))
+                # at most 0.2 s, longer than any packet: an MP4 stretches the last one before a gap over all of it
+                tracks[i].update(range(int(dts * tb[i]), int(dts * tb[i] + min(secs * tb[i], 2)) + 1))
     if p.returncode:
         raise RuntimeError(f"listing the sound of {Path(path).name} failed: ffmpeg exited {p.returncode}")
     return tracks
@@ -552,6 +553,9 @@ def _failed(rc, msg):
 
 
 def _finish(part, dst):
+    if dst.exists():  # it wasn't there when the encode started, so it's someone else's
+        part.unlink()
+        raise RuntimeError(f"{dst.name} appeared while this was being encoded; it was left as it is")
     sync(part)  # on the disk before it has its name, and the name before the original can go
     part.replace(dst)
     sync(dst.parent)

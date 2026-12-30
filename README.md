@@ -183,7 +183,7 @@ The app reads MKV, MP4, MOV, AVI, WMV, FLV, MPEG, VOB, TS, 3GP, OGV, OGM, RealMe
 
 The encode goes next to the original, so `Movie.mkv` becomes `Movie-encoded.mkv`, or `.mp4` with that format. With an **Output folder** in Settings, Output, encodes go under that folder instead, at the same path as the source.
 
-The app never overwrites an existing encode. It tags every encode with `CODEC_CONVERTER`, and never encodes a tagged file again. A file being encoded is a hidden `.partial` file, so media servers don't pick it up half-written.
+The app never overwrites an existing encode. If a file with the encode's name appears while it's being made, the job fails and that file stays. It tags every encode with `CODEC_CONVERTER`, and never encodes a tagged file again. A file being encoded is a hidden `.partial` file, so media servers don't pick it up half-written.
 
 ### Checks on every encode
 

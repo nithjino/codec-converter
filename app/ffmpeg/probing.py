@@ -107,7 +107,7 @@ def _hdr(path, streams, video, ten_bit):
     def dovi(s):
         return next((sd for sd in s.get("side_data_list", []) if "dv_profile" in sd), {})
     # Blu-ray's M2TS keeps Dolby Vision in a second video track, which neither an encode nor a copy takes along
-    apart = {} if dovi(video) else next((d for s in streams if s["codec_type"] == "video" and (d := dovi(s))), {})
+    apart = {} if dovi(video) else next((d for s in streams if s.get("codec_type") == "video" and (d := dovi(s))), {})
     dv = dovi(video) or apart
     profile, compat = dv.get("dv_profile"), dv.get("dv_bl_signal_compatibility_id")
     # no picture that plays without Dolby Vision: its colours are in Dolby's own form, and the file doesn't say so
@@ -142,7 +142,7 @@ def probe(path):
         raise ValueError(f"ffprobe failed: {r.stderr.strip()[:300]}")
     data = json.loads(r.stdout)
     streams = data.get("streams", [])
-    video = next((s for s in streams if s["codec_type"] == "video"
+    video = next((s for s in streams if s.get("codec_type") == "video"
                   and not s.get("disposition", {}).get("attached_pic")), None)
     if video is None:
         raise ValueError("no video stream")
@@ -156,7 +156,7 @@ def probe(path):
     audio = [{"index": s["index"], "codec": s.get("codec_name"), "profile": s.get("profile"),
               "channels": s.get("channels"), "bitrate": _stream_bitrate(s), "lang": s.get("tags", {}).get("language"),
               "title": s.get("tags", {}).get("title")}
-             for s in streams if s["codec_type"] == "audio"]
+             for s in streams if s.get("codec_type") == "audio"]
     bitrate = round(size * 8 / duration)
     num, _, den = (video.get("avg_frame_rate") or "0/1").partition("/")
     rotation = next((sd["rotation"] for sd in video.get("side_data_list", []) if "rotation" in sd), 0)
@@ -189,11 +189,11 @@ def probe(path):
         "audio_bytes": None,  # all audio tracks' bytes; measured by measure_audio when a track has no bitrate
         "subs": [{"index": s["index"], "codec": s.get("codec_name"), "lang": s.get("tags", {}).get("language"),
                   "title": s.get("tags", {}).get("title"), "forced": bool(s.get("disposition", {}).get("forced"))}
-                 for s in streams if s["codec_type"] == "subtitle"],
-        "attachments": sum(s["codec_type"] == "attachment" for s in streams),  # fonts, all copied
+                 for s in streams if s.get("codec_type") == "subtitle"],
+        "attachments": sum(s.get("codec_type") == "attachment" for s in streams),  # fonts, all copied
         # cover art: ffmpeg shows it as a one-picture video stream; encode attaches each to the output again
         "covers": [{"index": s["index"], "codec": s.get("codec_name"), "name": s.get("tags", {}).get("filename")}
-                   for s in streams if s["codec_type"] == "video" and s.get("disposition", {}).get("attached_pic")],
+                   for s in streams if s.get("codec_type") == "video" and s.get("disposition", {}).get("attached_pic")],
         "chapters": chapter_list(data),
         "start": float(data["format"].get("start_time") or 0),  # encodes start at 0, chapters moved with the picture
     }
@@ -201,11 +201,12 @@ def probe(path):
 
 def _data_tracks(data):
     """The kinds of data track worth keeping, such as gpmd, a GoPro's GPS. Not a timecode or an MP4's chapter track, which
-    outputs keep in their own way, nor what only told a TV or a streaming player what's on."""
+    outputs keep in their own way, nor what only told a TV or a streaming player what's on. A track that ffprobe can't
+    name has no codec_type, and counts too."""
     kinds = set()
     for s in data.get("streams", []):
         tag, codec = s.get("codec_tag_string", "["), s.get("codec_name", "unknown")
-        if s.get("codec_type") == "data" and tag != "tmcd" and not (tag == "text" and data.get("chapters")) and (
+        if s.get("codec_type", "data") == "data" and tag != "tmcd" and not (tag == "text" and data.get("chapters")) and (
                 codec not in ("epg", "scte_35", "timed_id3")):
             kinds.add(codec if tag.startswith("[") else tag)  # [6][0][0][0]: a TS has numbers there
     return sorted(kinds)
@@ -238,7 +239,7 @@ def quick_info(path):
         raise ValueError(f"ffprobe failed: {r.stderr.strip()[:300]}")
     data = json.loads(r.stdout)
     streams = data.get("streams", [])
-    video = next((s for s in streams if s["codec_type"] == "video"
+    video = next((s for s in streams if s.get("codec_type") == "video"
                   and not s.get("disposition", {}).get("attached_pic")), None)
     duration = _duration(data, path)
     if video is None or duration <= 0:
@@ -248,7 +249,7 @@ def quick_info(path):
     size = int(data["format"].get("size") or os.path.getsize(path))
     return {"codec": video.get("codec_name"), "width": video.get("width") or 0, "height": video.get("height") or 0,
             "fps": fps, "duration": duration, "size": size, "bitrate": round(size * 8 / duration),
-            "audio_bits": sum(_stream_bitrate(s) or 0 for s in streams if s["codec_type"] == "audio"),
+            "audio_bits": sum(_stream_bitrate(s) or 0 for s in streams if s.get("codec_type") == "audio"),
             **_ours(data)}
 
 
