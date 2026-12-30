@@ -3,6 +3,7 @@
 Each feature has its own file here, and docs/code.md says which. A feature's web addresses are on its router."""
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -74,8 +75,9 @@ async def _ffmpeg_failed(_req: Request, e: RuntimeError):
 
 
 # ---------- preview cache ----------
-# One folder per source file. Pruned at startup and hourly: folders unused for a week go, then the
-# least recently used ones until the cache is under CACHE_MAX_GB. Folders used in the last hour stay.
+# One folder per source file, named by ff.file_key; any other may be the user's own. Pruned at startup and hourly: folders
+# unused for a week go, then the least recently used ones until the cache is under CACHE_MAX_GB. Folders used in the last
+# hour stay.
 
 CACHE_MAX_BYTES = float(os.environ.get("CACHE_MAX_GB", "5")) * 1024**3
 
@@ -85,7 +87,7 @@ def prune_cache(now: float | None = None):
     if not library.CACHE_ROOT.is_dir():
         return
     # ages first: deleting anything below would bump a folder's mtime and make it look freshly used
-    dirs = [(now - d.stat().st_mtime, d) for d in library.CACHE_ROOT.iterdir() if d.is_dir() and d not in (library.ANIME_MODEL_DIR, library.QUICK_DIR)]
+    dirs = [(now - d.stat().st_mtime, d) for d in library.CACHE_ROOT.iterdir() if d.is_dir() and re.fullmatch("[0-9a-f]{16}", d.name)]
     for _, d in dirs:
         for f in d.rglob("*.mkv"):  # sample clips left by a crash (normally deleted right away)
             if now - f.stat().st_mtime > 3600:

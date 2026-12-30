@@ -32,13 +32,15 @@ def test_cache_prune(tmp_path, monkeypatch):
             os.utime(d / "s_1.000.mkv", (now - 7200, now - 7200))
         os.utime(d, (now - age_h * 3600, now - age_h * 3600))
         return d
-    stale = make("stale", 1, 24 * 8)       # unused for over a week
-    old = make("old", 3, 48)               # least recently used
-    mid = make("mid", 3, 24, crash_clip=True)
-    fresh = make("fresh", 3, 0.5)          # used within the hour: never evicted
+    stale = make("a" * 16, 1, 24 * 8)       # unused for over a week
+    old = make("b" * 16, 3, 48)               # least recently used
+    mid = make("c" * 16, 3, 24, crash_clip=True)
+    theirs = make("Films", 3, 24 * 8, crash_clip=True)  # not ours: CACHE_DIR may be a folder with other things in it
+    fresh = make("d" * 16, 3, 0.5)          # used within the hour: never evicted
     monkeypatch.setattr(main, "CACHE_MAX_BYTES", 5 * 1024 * 1024)
     main.prune_cache(now)
     assert not stale.exists() and not old.exists() and not mid.exists() and fresh.exists()
+    assert len(list(theirs.iterdir())) == 2
     assert (tmp_path / "jobs.json").exists() is False  # files at the top level are left alone
     (tmp_path / "jobs.json").write_text("[]")
     main.prune_cache(now)
