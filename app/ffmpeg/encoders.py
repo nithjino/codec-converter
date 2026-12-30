@@ -78,6 +78,9 @@ def error_text(args, rc, stderr):
     if rc != 0 and "without AV_FRAME_DATA_DOVI_METADATA" in stderr:
         stderr += ("\nSome frames of this file have no Dolby Vision data, so it can't be kept. "
                    "An encoder that doesn't write Dolby Vision makes an encode without it")
+    if rc != 0 and "Output file is empty" in stderr:  # only with -abort_on empty_output
+        stderr += ("\nNot one frame came out of this part of the video: the file is probably damaged or incomplete, "
+                   "so it needs a better copy")
     return stderr
 
 

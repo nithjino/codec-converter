@@ -157,7 +157,8 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
 def _clip_cmd(src, info, start, secs, settings, out, gpu_decode=True):
     """Video-only encode of [start, start+secs) with the real settings."""
     pre, off = find_seek(src, info, start)
-    return ["ffmpeg", "-hide_banner", "-v", "error", "-y",
+    # -abort_on: where nothing decodes, ffmpeg calls a file with no frames a success, and VMAF or a size estimate then used it
+    return ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-abort_on", "empty_output",
             *hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)), *tonemap_args(settings, info)[0],
             *SOURCE_IN, *ss_args(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
             "-map", f"0:{info['video_index']}", *video_args(settings, info),
