@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from .commands import STEREO_KBPS, length, prepare
-from .encoders import ENCODERS, SAMPLE_SECONDS, SOURCE_IN, run
+from .encoders import ENCODERS, SAMPLE_SECONDS, run, source_in
 from .hdr import tonemap_filter, tonemapper_args, tonemapper_for, tonemaps
 from .probing import find_seek, kept_streams, ss_args, stereo_source
 from .sizes import crop_of, out_size
@@ -122,7 +122,7 @@ def vmaf(src, info, start, secs, clip, out_size, crop=None, tonemap=False):
     r = run(["ffmpeg", "-hide_banner", "-nostdin", *dev, "-i", str(clip),
              # no sound: a filter's clock starts at an MPEG file's first stream, often the sound, but the clip's encode
              # counted from the picture, so the two were compared some frames apart
-             "-an", "-sn", "-dn", *SOURCE_IN, *ss_args(pre), "-t", str(off + secs + 1), "-i", str(src),
+             "-an", "-sn", "-dn", *source_in(info), *ss_args(pre), "-t", str(off + secs + 1), "-i", str(src),
              "-lavfi", (f"[0:v]crop={out_size[0]}:{out_size[1]}:0:0,scale={w}:{h}:flags=bicubic,{norm}[d];"
                         f"[1:{info['video_index']}]{f'trim=start={off},' if off else ''}{ref}[r];"
                         f"[d][r]{_libvmaf(model)}"), "-f", "null", "-"], timeout=900)

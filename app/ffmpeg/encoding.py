@@ -24,10 +24,11 @@ from .commands import (
     ten_bit,
     video_args,
 )
-from .encoders import SOURCE_IN, error_text, run
+from .encoders import error_text, run, source_in
 from .hdr import keeps_dv, tonemapper_args, tonemapper_for, tonemaps
 from .probing import (
     chapter_list,
+    decode_args,
     find_seek,
     is_mp4,
     output_streams,
@@ -94,7 +95,7 @@ def _decoded_frames(src, info):
     how it times and counts odd frames is never worked out here. A full decode, so slow."""
     # the audio is read too, as the encode reads it: past a damaged spot in an AVI, ffmpeg finds other packets without it
     audio = ["-map", "0:a", "-c", "copy", "-f", "null", "-"] if info["audio"] else []
-    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *SOURCE_IN, "-i", str(src),
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *source_in(info), "-i", str(src),
              "-map", f"0:{info['video_index']}", "-vf", "scale=16:16,format=gray",  # tiny: only the times are used
              "-enc_time_base", "demux", "-fps_mode", "passthrough", "-f", "framecrc", "-", *audio],
             timeout=max(600, info["duration"] * 3))
@@ -161,15 +162,16 @@ def verify(path, duration, thorough=False, keys=None):
     # The file's own timestamps: re-timed to a header frame rate that's wrong (15 fps on 30 fps frames),
     # frames collide and ffmpeg logs "non monotonically increasing dts" on a file that decodes fine.
     decode = ["-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "null", "-"]
+    fix = decode_args(path)
     if thorough:
         checks = [["-i", str(path), "-map", "0:a?", "-vn", *decode]]  # the audio, all of it; the video below
     elif duration < CHECK_SAMPLES * CHECK_SECONDS * 5:  # a short file decodes quickly anyway
-        checks = [["-i", str(path), "-map", "0:V", "-map", "0:a?", *decode]]  # V: video that isn't cover art
+        checks = [[*fix, "-i", str(path), "-map", "0:V", "-map", "0:a?", *decode]]  # V: video that isn't cover art
     else:
         step = (duration - CHECK_SECONDS) / (CHECK_SAMPLES - 1)
         checks = [["-i", str(path), "-map", "0:V", "-map", "0:a?", "-c", "copy", "-f", "null", "-"]]
-        checks += [["-ss", f"{i * step:.3f}", "-t", str(CHECK_SECONDS), "-i", str(path), "-map", "0:V", "-map", "0:a?",
-                    *decode] for i in range(CHECK_SAMPLES)]
+        checks += [[*fix, "-ss", f"{i * step:.3f}", "-t", str(CHECK_SECONDS), "-i", str(path), "-map", "0:V",
+                    "-map", "0:a?", *decode] for i in range(CHECK_SAMPLES)]
     for args in checks:
         r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *args], timeout=max(600, duration * 3))
         err = _decode_errors(r)
@@ -225,16 +227,18 @@ def health(path, every_frame=False, keep_going=lambda: True):
             check_video_goes_on(path, info, info["duration"] * 0.95, 1)
     except (ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
         return str(e)
+    fix = info["decode_args"]
     streams = ["-map", "0:V", "-map", "0:a?"]
     decode = [*streams, "-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "null", "-"]
     if not every_frame and info["duration"] >= CHECK_SAMPLES * CHECK_SECONDS * 5:
         step = (info["duration"] - CHECK_SECONDS) / (CHECK_SAMPLES - 1)
         checks = [["-i", str(path), *streams, "-c", "copy", "-f", "null", "-"]]
-        checks += [["-ss", f"{i * step:.3f}", "-t", str(CHECK_SECONDS), "-i", str(path), *decode] for i in range(CHECK_SAMPLES)]
+        checks += [[*fix, "-ss", f"{i * step:.3f}", "-t", str(CHECK_SECONDS), "-i", str(path), *decode]
+                   for i in range(CHECK_SAMPLES)]
         if not any(_quietly(c, keep_going) for c in checks):
             return ""
         # a seek into a healthy file can complain too, when it lands between keyframes: only a decode from the start tells
-    lines = re.sub(r" @ 0x[0-9a-f]+", "", _quietly(["-i", str(path), *decode], keep_going)).splitlines()
+    lines = re.sub(r" @ 0x[0-9a-f]+", "", _quietly([*fix, "-i", str(path), *decode], keep_going)).splitlines()
     return "" if not lines else lines[0][:300] + (f" (and {len(lines) - 1} more)" if lines[1:] else "")
 
 
@@ -353,7 +357,7 @@ def _check_sound(src, info, dst, settings, outputs):
     # ffmpeg's parsers throw damaged packets away, and those are the ones to count. Off only where every packet has its own
     # time: elsewhere, as in a VOB, the times would be guesses, so there less of the damage is seen
     raw = ["-fflags", "+noparse"] if info.get("format", "").startswith(("matroska", "mov", "mpegts")) else []
-    theirs = _sound(src, [a for a, _ in pairs], info["video_index"], [*SOURCE_IN, *raw])
+    theirs = _sound(src, [a for a, _ in pairs], info["video_index"], [*source_in(info), *raw])
     for n, (a, b) in enumerate(zip(theirs, ours, strict=True), 1):
         if len(lost := a - b) > SOUND_LOST * 10:
             at = max(0, min(lost)) // 10
@@ -389,6 +393,7 @@ def _check_picture(src, info, dst, settings, shown):
     dev, tm = tonemapper_args(tool["name"], info) if tool else ([], None)
     ref = "".join(f"{f}," for f in prepare(info, crop_of(settings), tm))
     w, h = out_size(settings, info)
+    fix = decode_args(dst)
 
     def between(times, i):  # just before frame i, clear of either clock's rounding
         return max(0.0, float(times[i - 1] + times[i]) / 2) if i else 0.0
@@ -398,11 +403,11 @@ def _check_picture(src, info, dst, settings, shown):
         first = max(0, i - SPOT_LAG)  # an AVI's frames can come out a frame or two from where its packets say
         t = between(a, first)
         pre, off = (max(0.0, t - back), min(t, back)) if back else find_seek(src, info, t)
-        x = _cells([*dev, *SOURCE_IN, *ss_args(pre)], src,
+        x = _cells([*dev, *source_in(info), *ss_args(pre)], src,
                    (["-map", f"0:{info['video_index']}"], (f"trim=start={off}," if off else "") + ref), SPOT_FRAMES + 2 * SPOT_LAG)
         t = between(b, i)
         pre, off = max(0.0, t - back), min(t, back)
-        y = _cells([*(["-seek_timestamp", "1"] if pre else []), *ss_args(pre)], dst,
+        y = _cells([*fix, *(["-seek_timestamp", "1"] if pre else []), *ss_args(pre)], dst,
                    (["-map", "0:v:0"], (f"trim=start={off}," if off else "") + f"crop={w}:{h}:0:0,"), SPOT_FRAMES)
         found = []
         for lag in range(i - first - SPOT_LAG, i - first + SPOT_LAG + 1):

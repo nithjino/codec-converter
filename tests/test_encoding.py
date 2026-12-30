@@ -18,6 +18,22 @@ def _made(src, dst, settings, trim=None):
     return ff.probe(dst)
 
 
+def test_a_3d_label_in_both_the_file_and_the_video(tmp_path):
+    """ffmpeg stops at the first frame of these with "File exists"; every step that decodes one has to get past that."""
+    src = tmp_path / "sbs.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-t", "6", "-c:v", "libx264", "-x264-params",
+           "frame-packing=3", "-metadata:s:v", "stereo_mode=left_right", src)
+    info = ff.probe(src)
+    assert info["decode_args"] and not ff.health(src)
+    assert ff.find_seek(src, info, 3.0) == (3.0, 0.0)
+    assert ff.original_still(src, info, 3.0, tmp_path / "cache").exists()
+    s = {"encoder": "libx264", "quality": 20, "preset": "ultrafast"}
+    assert ff.score(src, info, s, tmp_path / "cache")["vmaf"] > 80
+    # libx264 writes the label twice as well, so its own output is one of these files; so is a copy
+    for encoder in ("libx264", "copy"):
+        assert _made(src, tmp_path / f"{encoder}.mkv", {"encoder": encoder})["decode_args"]
+
+
 def test_verify_catches_a_broken_file(clip, tmp_path):
     ff.verify(clip[1], 20)
     broken = tmp_path / "broken.mkv"

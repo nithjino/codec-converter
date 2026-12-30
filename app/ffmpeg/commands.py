@@ -2,7 +2,7 @@
 import re
 
 from . import options
-from .encoders import ENCODERS, SOURCE_IN, hw_input_args
+from .encoders import ENCODERS, hw_input_args, source_in
 from .hdr import (
     SDR_TAGS,
     dv_to_hdr10,
@@ -305,7 +305,7 @@ def input_args(src, settings, info, gpu_decode):
         pre = find_seek(src, info, max(0.0, start - 1))[0]
         seek, cut = ss_args(pre), ["-ss", str(start - pre), "-t", str(secs), "-map_chapters", "-1"]
     return [*hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)),
-            *tonemap_args(settings, info)[0], *(["-fflags", "+genpts"] if copy else SOURCE_IN), *seek, "-i", str(src), *cut,
+            *tonemap_args(settings, info)[0], *(["-fflags", "+genpts"] if copy else source_in(info)), *seek, "-i", str(src), *cut,
             "-map", f"0:{info['video_index']}"]
 
 

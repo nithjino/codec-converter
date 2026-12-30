@@ -96,6 +96,11 @@ def run(args, timeout=None):
 SOURCE_IN = ["-apply_cropping", "codec"]
 
 
+def source_in(info):
+    """The input options every decode of a source gets."""
+    return [*SOURCE_IN, *info.get("decode_args", ())]
+
+
 def hw_input_args(enc, decode=True):
     """The encoder's GPU device and, when GPU_DECODE is on, GPU decoding. A source the GPU can't decode (10-bit H.264,
     MPEG-4, VC-1 on AMD) ffmpeg decodes on the CPU by itself, and video_args' filters take either kind of frame."""

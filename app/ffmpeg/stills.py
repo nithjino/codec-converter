@@ -10,7 +10,14 @@ from pathlib import Path
 
 from . import options
 from .commands import DEINT, gpu_decodes, video_args
-from .encoders import SAMPLE_SECONDS, SOURCE_IN, ToolBroken, hw_input_args, run
+from .encoders import (
+    ENCODERS,
+    SAMPLE_SECONDS,
+    ToolBroken,
+    hw_input_args,
+    run,
+    source_in,
+)
 from .hdr import (
     SDR_TAGS,
     dv_to_hdr10,
@@ -148,7 +155,7 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
         if not out.exists():
             cache.mkdir(parents=True, exist_ok=True)
             pre, off = find_seek(src, info, t)
-            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *SOURCE_IN, *ss_args(pre), "-i", str(src),
+            _atomic_ffmpeg(out, ["ffmpeg", "-hide_banner", "-v", "error", "-y", *dev, *source_in(info), *ss_args(pre), "-i", str(src),
                                  *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}", "-frames:v", "1",
                                  "-vf", vf, *_still_out(hdr_out), str(out)], "still")
     return out
@@ -157,12 +164,14 @@ def original_still(src, info, t, cache: Path, thumb=False, hdr=False, tonemap=Fa
 def _clip_cmd(src, info, start, secs, settings, out, gpu_decode=True):
     """Video-only encode of [start, start+secs) with the real settings."""
     pre, off = find_seek(src, info, start)
+    # H.264 encoders write a 3D video's label into the video as well, and ffmpeg can't decode that: see probing._decode_args
+    once = ["-bsf:v", "filter_units=remove_types=6"] if ENCODERS[settings["encoder"]]["codec"] == "H.264" else []
     # -abort_on: where nothing decodes, ffmpeg calls a file with no frames a success, and VMAF or a size estimate then used it
     return ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-abort_on", "empty_output",
             *hw_input_args(settings["encoder"], gpu_decode and gpu_decodes(settings, info)), *tonemap_args(settings, info)[0],
-            *SOURCE_IN, *ss_args(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
+            *source_in(info), *ss_args(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
             "-map", f"0:{info['video_index']}", *video_args(settings, info),
-            "-an", "-sn", "-dn", "-f", "matroska", str(out)]
+            *once, "-an", "-sn", "-dn", "-f", "matroska", str(out)]
 
 
 def check_video_goes_on(src, info, start, secs):
@@ -259,7 +268,7 @@ def motion(src, info, t, settings, cache: Path, tonemap=False, hdr=False):
                 source = ["-i", str(clip)]
             else:
                 pre, off = find_seek(src, info, start)
-                source = [*SOURCE_IN, *ss_args(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
+                source = [*source_in(info), *ss_args(pre), "-i", str(src), *(["-ss", str(off)] if off else []), "-t", str(secs),
                           "-map", f"0:{info['video_index']}"]
                 if tm:
                     dev, chain = tonemapper_args(tm["name"], info)
@@ -303,7 +312,7 @@ def detect_crop(src, info, cache: Path):
 
         def box(t):
             pre, off = find_seek(src, info, t)
-            r = run(["ffmpeg", "-hide_banner", "-nostdin", *SOURCE_IN, *ss_args(pre), "-i", str(src),
+            r = run(["ffmpeg", "-hide_banner", "-nostdin", *source_in(info), *ss_args(pre), "-i", str(src),
                      *(["-ss", str(off)] if off else []), "-map", f"0:{info['video_index']}",
                      "-frames:v", str(CROP_FRAMES), "-vf", "cropdetect=round=2:reset=0:skip=0", "-f", "null", "-"],
                     timeout=120)

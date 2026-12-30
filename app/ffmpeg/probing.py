@@ -19,11 +19,11 @@ def _stream_bitrate(s):
 
 
 @functools.lru_cache(maxsize=4096)
-def _seek_lands_late(path, _key, video_index, start, t):
+def _seek_lands_late(path, _key, video_index, start, t, decode_args):
     """True when a fast seek to t lands on a later frame. Some files (open-GOP x264 in old MKVs, some HEVC) index
     frames the decoder can't start from, so it drops frames up to the next real keyframe, often seconds later.
     _key: the file's file_key, so a replaced file is tested again."""
-    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-copyts", "-ss", str(t), "-i", path, "-map", f"0:{video_index}",
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-copyts", *decode_args, "-ss", str(t), "-i", path, "-map", f"0:{video_index}",
              "-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"], timeout=60)
     m = re.search(r"pts_time:([\d.]+)", r.stderr)
     return not m or float(m[1]) - start - t > 0.25  # good seeks land within a frame (<0.05 s)
@@ -36,7 +36,8 @@ def find_seek(src, info, t):
     """(seek to, then decode and drop) to start exactly at t. Where a seek lands late, it goes SEEK_MARGIN earlier,
     so the decoder reaches a frame it can start from before t; elsewhere straight to t. Tested at t itself: a file
     can have a few bad spots only."""
-    if t <= 0 or not _seek_lands_late(str(src), file_key(src), info["video_index"], info["start"], t):
+    if t <= 0 or not _seek_lands_late(str(src), file_key(src), info["video_index"], info["start"], t,
+                                      tuple(info.get("decode_args", ()))):
         return t, 0.0
     pre = max(0.0, t - SEEK_MARGIN)
     return pre, t - pre
@@ -50,7 +51,7 @@ def ss_args(pre):
 COMB_MIN = 96  # of 128: combed scenes reach 104-128, the finest drawn detail (cobwebs) 80
 
 
-def _combed(path, video_index, duration):
+def _combed(path, video_index, duration, decode_args=()):
     """True when moving things show comb lines: somewhere in 12 spots of 5 s, a 16x16 block is mostly lines that
     stand out from both the line above and the one below. Measured, because the file's own flag is often wrong:
     clean film flagged interlaced, or a DVD rip that starts progressive and turns interlaced later.
@@ -62,8 +63,9 @@ def _combed(path, video_index, duration):
           "scale=iw/16:ih/16:flags=area,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-")
 
     def peak(i):
-        r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{duration * (i + 0.5) / 12:.3f}", "-t", "5",
-                 "-i", str(path), "-map", f"0:{video_index}", "-vf", vf, "-fps_mode", "passthrough", "-f", "null", "-"],
+        r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *decode_args,
+                 "-ss", f"{duration * (i + 0.5) / 12:.3f}", "-t", "5", "-i", str(path),
+                 "-map", f"0:{video_index}", "-vf", vf, "-fps_mode", "passthrough", "-f", "null", "-"],
                 timeout=300)
         return max(map(float, re.findall(r"YMAX=([\d.]+)", r.stdout)), default=0)
     with ThreadPoolExecutor(4) as ex:
@@ -97,6 +99,26 @@ HDR10_PLUS = "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"
 HDR_VIVID = "HDR Dynamic Metadata CUVA 005.1 2021 (Vivid)"
 MASTERING = "Mastering display metadata"
 LIGHT_LEVEL = "Content light level metadata"
+_SEI = {"h264": "6", "hevc": "39"}
+
+
+def _decode_args(video):
+    """Input options without which ffmpeg can't decode this video stream, from ffprobe's JSON. When both the container and
+    the video's own messages (SEI) say it's 3D, ffmpeg stops at the first frame with "File exists" (seen in 8.1 and 9.1).
+    Without the messages the pictures are the same, and the container's label still reaches the output.
+    shortcut: drops every message, closed captions too; drop this once ffmpeg takes the label twice."""
+    kind = _SEI.get(video.get("codec_name"))
+    if kind and any(sd.get("side_data_type") == "Stereo 3D" for sd in video.get("side_data_list", [])):
+        return [f"-bsf:{video['index']}", f"filter_units=remove_types={kind}"]
+    return []
+
+
+def decode_args(path):
+    """_decode_args of a file's video, for one that hasn't been probed."""
+    r = run(["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_streams", "-of", "json", str(path)], timeout=60)
+    return [a for s in json.loads(r.stdout or "{}").get("streams", []) for a in _decode_args(s)]
+
+
 PQ, HLG = "smpte2084", "arib-std-b67"
 
 
@@ -184,7 +206,8 @@ def probe(path):
         "rotation": rotation,
         # MPEG-2 (DVD, TV) can switch mid-file, and its flag tells only how it starts
         "interlaced": (video.get("field_order") in ("tt", "bb", "tb", "bt") or video.get("codec_name") == "mpeg2video")
-                      and _combed(path, video["index"], duration),
+                      and _combed(path, video["index"], duration, _decode_args(video)),
+        "decode_args": _decode_args(video),
         "audio": audio,
         "audio_bytes": None,  # all audio tracks' bytes; measured by measure_audio when a track has no bitrate
         "subs": [{"index": s["index"], "codec": s.get("codec_name"), "lang": s.get("tags", {}).get("language"),
