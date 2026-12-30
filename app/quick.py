@@ -131,7 +131,7 @@ def purge_quick(now: float | None = None):
     now = now or time.time()
     if not QUICK_DIR.is_dir():
         return
-    for d in list(QUICK_DIR.iterdir()):
+    for d in [d for d in QUICK_DIR.iterdir() if re.fullmatch("[0-9a-f]{16}", d.name)]:  # any other may be the user's own
         mine = f"{QUICK}{d.name}/"
         with jobs_cv:
             if now - d.stat().st_mtime < QUICK_HOURS * 3600 or any(

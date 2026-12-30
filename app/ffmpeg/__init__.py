@@ -25,6 +25,7 @@ from .encoding import (
     check_output,
     encode,
     health,
+    lost,
     partial_path,
     sync,
     verify,

@@ -152,3 +152,13 @@ def test_data_tracks_that_no_output_has_are_named():
     assert kinds(("tmcd", "unknown"), ("text", "bin_data"), ("[134][0][0][0]", "scte_35"), chapters=[{}]) == []
     assert ff.probing._data_tracks({"streams": [{"index": 2}]}) == ["unknown"]  # ffprobe can't tell what it is
     assert ff.dropped_tracks({"more_videos": 1, "data": ["gpmd"]}) == ["extra video tracks", "data tracks (gpmd)"]
+    assert ff.dropped_tracks({"subs": [{"codec": "subrip"}, {"codec": "dvb_teletext"}]}) == ["teletext or EIA-608 subtitles"]
+
+
+def test_what_a_video_holds_beside_its_picture_is_named():
+    extras = ff.probing._picture_extras
+    assert extras({"tags": {"stereo_mode": "block_lr"}}) == extras({"view_ids_available": "1,0"}) == ["second eye (3D)"]
+    assert extras({"tags": {"alpha_mode": "1"}}) == extras({"pix_fmt": "yuva444p10le"}) == ["transparency"]
+    assert extras({"tags": {"stereo_mode": "left_right"}, "pix_fmt": "yuv420p10le", "view_ids_available": ""}) == []
+    info = {"picture_extras": ["transparency"]}
+    assert ff.dropped_tracks(info, {"encoder": "libx265"}) == ["transparency"] and ff.dropped_tracks(info, {"encoder": "copy"}) == []

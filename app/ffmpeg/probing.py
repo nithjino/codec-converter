@@ -202,6 +202,8 @@ def probe(path):
         # tracks no output has, see dropped_tracks. Dolby Vision's own video track has its own rule, hdr_losses
         "more_videos": videos - 1 - hdr["dv_apart"],
         "data": _data_tracks(data),
+        "picture_extras": _picture_extras(video),
+        "created": data["format"].get("tags", {}).get("creation_time"),  # when a phone filmed it: ffmpeg leaves it out by itself
         **_ours(data),
         "rotation": rotation,
         # MPEG-2 (DVD, TV) can switch mid-file, and its flag tells only how it starts
@@ -220,6 +222,16 @@ def probe(path):
         "chapters": chapter_list(data),
         "start": float(data["format"].get("start_time") or 0),  # encodes start at 0, chapters moved with the picture
     }
+
+
+def _picture_extras(video):
+    """What a video stream holds beside the picture that ffmpeg decodes, so that only a copy of it keeps it."""
+    tags, pix = video.get("tags", {}), video.get("pix_fmt", "")
+    return [what for what, there in (
+        # an MKV of a 3D Blu-ray, a phone's spatial video. Two eyes side by side are one picture, which encodes keep
+        ("second eye (3D)", tags.get("stereo_mode") in ("block_lr", "block_rl") or "," in str(video.get("view_ids_available", ""))),
+        ("transparency", tags.get("alpha_mode") == "1" or pix.startswith(("yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya"))),
+    ) if there]
 
 
 def _data_tracks(data):
@@ -332,9 +344,12 @@ def stereo_source(settings, info):
     return first
 
 
-def dropped_tracks(info):
-    """The tracks of this file that no output has, whatever the settings, in words."""
+def dropped_tracks(info, settings=None):
+    """What this file has that no output does, whatever the settings, in words: whole tracks, and what is in the video
+    beside its picture, which only a copy keeps."""
     return [*(["extra video tracks"] if info.get("more_videos") else []),
+            *(["teletext or EIA-608 subtitles"] if any(s["codec"] in NOT_IN_MKV for s in info.get("subs", [])) else []),
+            *([] if (settings or {}).get("encoder") == "copy" else info.get("picture_extras", [])),
             *([f"data tracks ({', '.join(info['data'])})"] if info.get("data") else [])]
 
 

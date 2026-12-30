@@ -49,8 +49,10 @@ def test_cache_prune(tmp_path, monkeypatch):
 
 def test_startup_cleanup_waits_for_the_saved_queue(tmp_path, monkeypatch):
     main = empty_app(tmp_path, monkeypatch, LOGIN="off")
-    old = main.library.QUICK_DIR / "old"
+    old = main.library.QUICK_DIR / "0123456789abcdef"
     old.mkdir(parents=True)
+    (theirs := old.with_name("holiday")).mkdir()  # not an upload's folder
+    os.utime(theirs, (0, 0))
     os.utime(old, (0, 0))  # its cleanup saves the queue and the trash
     entry = {"job_id": 1, "src": "Show/a.mkv", "path": f"Show/{main.library.TRASH_DIR}/1-1/a.mkv", "until": time.time() + 9e5}
     main.library.TRASH_FILE.write_text(json.dumps([entry]))
@@ -59,6 +61,7 @@ def test_startup_cleanup_waits_for_the_saved_queue(tmp_path, monkeypatch):
     monkeypatch.setattr(main.queue, "_load_jobs", lambda: (time.sleep(0.5), load()))  # a long queue takes a while to read
     with TestClient(main.app):
         poll(old.exists, lambda there: not there)
+        assert theirs.exists()
         assert main.queue.trash == [entry] and main.queue.queue_state["paused"]
 
 

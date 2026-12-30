@@ -430,6 +430,50 @@ def _check_picture(src, info, dst, settings, shown):
         raise RuntimeError(f"the picture doesn't match the source's at {at}{' and later' if len(bad) > 5 else ''}")
 
 
+def _captions(path, stream, start, duration):
+    """Whether a video's own messages hold closed captions, at any of 10 spots."""
+    spots = ",".join(f"{start + duration * k / 10:.3f}%+#10" for k in range(10))
+    r = run(["ffprobe", "-v", "error", "-select_streams", stream, "-read_intervals", spots,
+             "-show_entries", "frame_side_data=side_data_type", "-of", "csv=p=0", str(path)], timeout=600)
+    return "Closed Captions" in r.stdout
+
+
+CROP_SLACK = 8  # pixels of picture past a crop's edge that may be junk
+
+
+def _cut_by_crop(src, info, crop):
+    """The time in seconds of a picture that reaches outside the crop, or None. Looks at every keyframe: a new scene starts
+    with one, so this finds the short full-frame scenes that detect_crop's few spots miss."""
+    r = run(["ffmpeg", "-hide_banner", "-nostdin", "-skip_frame", "nokey", *source_in(info), "-i", str(src),
+             "-map", f"0:{info['video_index']}", "-vf", "cropdetect=round=2:reset=0:skip=0", "-fps_mode", "passthrough",
+             "-f", "null", "-"], timeout=max(3600, info["duration"]))
+    check_ran(r, "looking for picture outside the crop")
+    w, h, x, y = crop
+    for t, *box in re.findall(r" t:([\d.]+).* crop=(\d+):(\d+):(\d+):(\d+)", r.stderr):
+        bw, bh, bx, by = map(int, box)
+        if min(bx - x, by - y, x + w - bx - bw, y + h - by - bh) < -CROP_SLACK:
+            return float(t)
+    return None
+
+
+def lost(src, info, dst, settings):
+    """What an encode that passed its checks still doesn't have of its source, in words. Only for when the original is about
+    to go: it reads all of a recording, or of a video that was cropped."""
+    found = []
+    if info.get("format", "").startswith(("mpeg", "flv")):  # a track can begin anywhere, and ffmpeg looks only at both ends
+        r = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "warning", "-i", str(src), "-map", f"0:{info['video_index']}",
+                 "-c", "copy", "-f", "null", "-"], timeout=max(3600, info["duration"]))
+        check_ran(r, "looking for more tracks")
+        found += [f"{kind} track that begins later on" for kind in sorted(set(re.findall(r"New (audio|subtitle|video) stream", r.stderr)))]
+    if info.get("video_codec") in ("h264", "hevc", "mpeg2video") and settings.get("encoder") != "copy" and (
+            _captions(src, str(info["video_index"]), info["start"], info["duration"])
+            and not _captions(dst, "v:0", 0, info["duration"])):
+        found.append("closed captions")
+    if (crop := crop_of(settings)) and (t := _cut_by_crop(src, info, crop)) is not None:
+        found.append(f"picture outside the crop at {int(t) // 60}:{int(t) % 60:02d}")
+    return found
+
+
 def check_timing(src, info, dst):
     """Raises unless the output's video shows the source's frames, as many and each at its time: within one tick of
     the coarser of the two clocks, read from each file's first frame (an encode may move the whole timeline).
@@ -559,10 +603,10 @@ def _failed(rc, msg):
 
 
 def _finish(part, dst):
+    sync(part)  # on the disk before it has its name, and the name before the original can go. It can take a while
     if dst.exists():  # it wasn't there when the encode started, so it's someone else's
         part.unlink()
         raise RuntimeError(f"{dst.name} appeared while this was being encoded; it was left as it is")
-    sync(part)  # on the disk before it has its name, and the name before the original can go
     part.replace(dst)
     sync(dst.parent)
     return dst.stat().st_size

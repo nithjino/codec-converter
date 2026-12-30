@@ -343,6 +343,7 @@ def encode_cmd(src, dst, settings, info, gpu_decode=True, covers=()):
             # passthrough: some DVD rips open with frames timed before the file's start, which ffmpeg otherwise drops
             *video_args(settings, info), *([] if copy else ["-fps_mode", "passthrough"]),
             *audio_args(settings, info), *stereo, *sub_args, "-c:t", "copy", *tag,
+            *(["-metadata", f"creation_time={info['created']}"] if info.get("created") else []),
             *(x for k in _LOCATION if settings.get("no_location") for x in ("-metadata", f"{k}=")),
             "-max_muxing_queue_size", "4096", *bsf,
             "-progress", "pipe:1", "-nostats", *fmt, str(dst)]

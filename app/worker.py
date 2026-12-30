@@ -256,6 +256,9 @@ def _prepare(job, dst: Path, resume: bool):
     if dst.exists() and not resume:
         job.update(state="skipped", error="output already exists")
         return None
+    # the output folder itself must be there: made anew on the drive below, the encode would be hidden or gone later
+    if not (out := dst.parents[len(Path(job["src"]).parts) - 1]).is_dir():
+        raise RuntimeError(f"the output folder {out.name} is gone. Is its drive mounted?")
     src = media(job["src"])
     if not resume:  # a resumed check keeps the key of the file it encoded
         job["src_key"] = ff.file_key(src)  # before the probe: a change after this keeps the original

@@ -1,5 +1,6 @@
 """Full encodes with real ffmpeg, and the checks on their output: app/ffmpeg/encoding.py."""
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -439,9 +440,56 @@ def test_mp4_gaps_in_sound_are_told_from_damage(tmp_path):
         _made(bad, tmp_path / "bad-encoded.mp4", s)
 
 
+def test_closed_captions_are_kept_or_missed(tmp_path):
+    raw, src, plain = tmp_path / "raw.264", tmp_path / "src.mkv", tmp_path / "plain.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:d=6", "-c:v", "libx264", "-preset", "ultrafast", "-f", "h264", raw)
+    caption = b"\xb5\x00\x31GA94\x03\xc1\xff\xfc\x94\x2c\xff"  # as TV has it, in a message before every frame
+    sei = b"\0\0\1\x06\x04" + bytes([len(caption)]) + caption + b"\x80"
+    raw.write_bytes(re.sub(rb"\0\0\x01(?=[\x65\x41\x01\x61])", lambda m: sei + m[0], raw.read_bytes()))
+    ffmpeg("-r", 30, "-i", raw, "-c", "copy", src)
+    info = ff.probe(src)
+    for encoder in ("libx264", "libx265"):
+        s, out = {"encoder": encoder, "quality": 20, "preset": "ultrafast", "audio": None}, tmp_path / f"{encoder}.mkv"
+        ff.encode(src, out, s, info, lambda f: None, lambda p: None)
+        assert ff.lost(src, info, out, s) == [], encoder
+    ffmpeg("-i", src, "-c:v", "libx265", "-a53cc", 0, "-x265-params", "log-level=error", plain)  # AV1 encoders can't write them
+    assert ff.lost(src, info, plain, {"encoder": "libsvtav1"}) == ["closed captions"]
+    assert ff.lost(src, info, plain, {"encoder": "copy"}) == []
+
+
+def test_a_track_that_begins_far_into_a_recording_is_missed(tmp_path):
+    src, whole = tmp_path / "a.mpg", tmp_path / "b.mpg"
+    video = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=60", "-f", "lavfi", "-i", "sine=d=60"]
+    rate = ["-c:v", "mpeg2video", "-b:v", "8M", "-minrate", "8M", "-maxrate", "8M", "-bufsize", "1M", "-c:a", "mp2"]
+    ffmpeg(*video, *rate, whole)
+    ffmpeg(*video, "-itsoffset", 20, "-f", "lavfi", "-i", "sine=f=880:d=15", "-map", 0, "-map", 1, "-map", 2, *rate, src)
+    assert len(ff.probe(src)["audio"]) == 1  # not seen: ffmpeg reads the start and the end
+    assert ff.lost(src, ff.probe(src), whole, {"encoder": "libx264"}) == ["audio track that begins later on"]
+    assert ff.lost(whole, ff.probe(whole), whole, {"encoder": "libx264"}) == []
+
+
+def test_picture_outside_the_crop_is_missed(tmp_path):
+    wide, mixed = tmp_path / "wide.mkv", tmp_path / "mixed.mkv"
+    for path, full in ((wide, "0"), (mixed, "between(t,4,6)")):  # a full-frame scene of 2 s
+        bars = ",".join(f"drawbox=0:{y}:640:44:black:fill:enable='not({full})'" for y in (0, 316))
+        ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=25:d=10,{bars},negate=enable='{full}'", "-c:v", "libx264", path)
+    s = {"encoder": "libx264", "crop": [640, 272, 0, 44]}
+    assert ff.lost(wide, ff.probe(wide), wide, s) == []
+    assert ff.lost(mixed, ff.probe(mixed), mixed, s) == ["picture outside the crop at 0:04"]
+
+
+def test_the_date_a_clip_was_filmed_is_kept(tmp_path):
+    src = tmp_path / "clip.mov"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:d=2", "-c:v", "libx264", "-metadata", "creation_time=2020-05-06T07:08:09Z", src)
+    for container in ("mkv", "mp4"):
+        out = _made(src, tmp_path / f"out.{container}", {"encoder": "libx264", "container": container})
+        assert out["created"] == ff.probe(src)["created"] == "2020-05-06T07:08:09.000000Z"
+
+
 def test_a_file_that_takes_the_encodes_name_meanwhile_survives(tmp_path, monkeypatch):
     dst = tmp_path / "out.mkv"
-    monkeypatch.setattr(ff.encoding, "encode_cmd", lambda _src, part, *_a: ["sh", "-c", f"echo ours > '{part}'; echo theirs > '{dst}'"])
+    monkeypatch.setattr(ff.encoding, "encode_cmd", lambda _src, part, *_a: ["sh", "-c", f"echo ours > '{part}'"])
+    monkeypatch.setattr(ff.encoding, "sync", lambda _p: dst.write_text("theirs\n"))  # flushing a big file takes a while
     with pytest.raises(RuntimeError, match="appeared while"):
         ff.encode("in.mp4", dst, {}, {"duration": 1}, lambda f: None, lambda p: None)
     assert dst.read_text() == "theirs\n" and [p.name for p in tmp_path.iterdir()] == ["out.mkv"]

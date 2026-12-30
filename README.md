@@ -135,9 +135,9 @@ Under **Encoding**:
 
 In **Settings**:
 
-- **Keep languages** (Output) drops audio and subtitle tracks in other languages. It starts as `eng, jpn, kor`. Use the codes in the file, usually three letters. Untagged tracks, forced subtitles and a file's only subtitle track are always kept. If no audio track matches, all audio is kept, so an encode is never silent. Teletext and EIA-608 captions are always dropped, since MKV can't hold them.
+- **Keep languages** (Output) drops audio and subtitle tracks in other languages. It starts as `eng, jpn, kor`. Use the codes in the file, usually three letters. Untagged tracks, forced subtitles and a file's only subtitle track are always kept. If no audio track matches, all audio is kept, so an encode is never silent. Teletext and EIA-608 captions are always dropped, since MKV can't hold them; the original is then never deleted.
 - **Add a stereo track to surround videos** (Output) keeps the surround track as the default and adds a stereo one with louder dialogue and evened-out volume, in AAC at 192 kbps. It is made from the first surround track that is kept. A video that already has stereo in that language doesn't get one.
-- **Crop black bars** (Video) cuts letterbox bars before encoding. The app checks 40 points through the film and keeps every area that had picture at any of them. It could still cut a short full-frame scene between those points, such as an IMAX shot, so it is off by default. VMAF compares the encode with the same area of the original.
+- **Crop black bars** (Video) cuts letterbox bars before encoding. The app checks 40 points through the film and keeps every area that had picture at any of them. It could still cut a short full-frame scene between those points, such as an IMAX shot, so it is off by default. Before deleting an original, the app looks for such scenes at every keyframe, and keeps it if it finds one. VMAF compares the encode with the same area of the original.
 
 #### Animation
 
@@ -181,7 +181,7 @@ The app reads MKV, MP4, MOV, AVI, WMV, FLV, MPEG, VOB, TS, 3GP, OGV, OGM, RealMe
 
 ### Where encodes go
 
-The encode goes next to the original, so `Movie.mkv` becomes `Movie-encoded.mkv`, or `.mp4` with that format. With an **Output folder** in Settings, Output, encodes go under that folder instead, at the same path as the source.
+The encode goes next to the original, so `Movie.mkv` becomes `Movie-encoded.mkv`, or `.mp4` with that format. With an **Output folder** in Settings, Output, encodes go under that folder instead, at the same path as the source. If that folder is gone when a job starts, because its drive isn't mounted, the job fails.
 
 The app never overwrites an existing encode. If a file with the encode's name appears while it's being made, the job fails and that file stays. It tags every encode with `CODEC_CONVERTER`, and never encodes a tagged file again. A file being encoded is a hidden `.partial` file, so media servers don't pick it up half-written.
 
@@ -214,7 +214,10 @@ These settings change what happens next:
 - the encode passed its checks
 - it runs as long as the source, within 1% or 2 seconds
 - it is smaller than the source
-- the source has no tracks that encodes leave out: a second video track, or data such as a GoPro's GPS. Timecodes and chapters are kept. TV guide data, ad markers and stream tags don't count
+- the source has no tracks that encodes leave out: a second video track, teletext or EIA-608 subtitles, or data such as a GoPro's GPS. Timecodes and chapters are kept. TV guide data, ad markers and stream tags don't count
+- a TS, MPG, VOB or FLV has no track that only begins partway through, which ffmpeg doesn't see in time to keep
+- the encode still has the video's closed captions, 3D second eye and transparency, if it had any. Most AV1 encoders drop captions, and only an unchanged copy keeps the other two
+- with **Crop black bars** on, no keyframe shows picture outside the crop. Looking can take a few minutes
 - the source hasn't changed since its encode started.
 
 Otherwise the original stays, and the job says why. The encode is saved to disk before the original is touched.

@@ -49,7 +49,7 @@ ENCODERS = {
     "h264_qsv": _enc("H.264", "hw", "-global_quality", 1, 51, 23, _QSV_PRESETS, "medium", ten_bit=False),
     # anime: kokomins' x265 anime guide - aq-mode 3 spends bits on dark flat areas (banding), more b-frames and refs
     # suit long static shots, gentler psy settings suit clean line art
-    "libx265": _enc("HEVC", "cpu", "-crf", 0, 51, 24, _X26X_PRESETS, "medium", dv=True,
+    "libx265": _enc("HEVC", "cpu", "-crf", 0, 51, 24, _X26X_PRESETS, "medium", dv=True, extra=["-a53cc", "1"],  # captions: off by default
                     anime=["-x265-params", "aq-mode=3:aq-strength=0.8:bframes=8:ref=6:psy-rd=1:psy-rdoq=1"]),
     "libsvtav1": _enc("AV1", "cpu", "-crf", 0, 63, 32, [str(i) for i in range(13, -1, -1)], "6",
                      preset_labels=_SVT_LABELS, dv=True,

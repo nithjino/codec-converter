@@ -45,6 +45,19 @@ def test_a_folder_is_encoded_once(clip, tmp_path, monkeypatch):
         assert (s01 / "ep1-encoded.mkv").stat().st_mtime_ns == before  # never overwritten
 
 
+def test_an_output_folder_whose_drive_went_away_is_not_made_anew(clip, tmp_path, monkeypatch):
+    root = media_folder(clip, tmp_path, monkeypatch)
+    (root / "Movies" / "Out").mkdir()
+    main = fresh_main()
+    with signed_in(main) as c:
+        c.post("/api/queue", json={"paused": True})
+        c.post("/api/jobs", json={"paths": ["Show"], "encoder": "libx264", "output": "Movies/Out"})
+        (root / "Movies" / "Out").rmdir()
+        c.post("/api/queue", json={"paused": False})
+        j = finished_jobs(c)[-1]
+    assert j["state"] == "failed" and "output folder Out is gone" in j["error"] and not (root / "Movies" / "Out").exists(), j
+
+
 def test_output_folder(clip, tmp_path, monkeypatch):
     root = media_folder(clip, tmp_path, monkeypatch)
     (root / "Movies" / "Out").mkdir()

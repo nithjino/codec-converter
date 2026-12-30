@@ -276,7 +276,7 @@ def delete_original(job, src, dst, info):
     try:
         if info.get("clip"):  # refused when it's queued too
             raise RuntimeError("the encode is only a part of it")
-        if lost := ff.dropped_tracks(info):
+        if lost := ff.dropped_tracks(info, job["settings"]):
             raise RuntimeError(f"the encode doesn't have its {' and '.join(lost)}")
         if lost := ff.mp4_losses(job["settings"], info):
             raise RuntimeError(f"an MP4 can't hold its {', '.join(lost)}")
@@ -289,6 +289,8 @@ def delete_original(job, src, dst, info):
         # only shorter is a loss: a longer one means the source's header understated it, and its frames are matched
         if info["duration"] - got > max(2.0, 0.01 * info["duration"]):
             raise RuntimeError(f"output runs {got:.0f} s, source {info['duration']:.0f} s")
+        if lost := ff.lost(src, info, dst, job["settings"]):
+            raise RuntimeError(f"the encode doesn't have its {' and '.join(lost)}")
         if (n := src.stat().st_nlink - 1) > 0:
             if job.get("linked", "follow") != "follow":  # checked before the encode too: this one was made meanwhile
                 raise RuntimeError(OTHER_LINKS)
