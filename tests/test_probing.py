@@ -110,6 +110,20 @@ def test_probe_finds_dynamic_hdr(tmp_path, monkeypatch):
     assert found["dynamic_hdr"] == [] and found["hdr_unsure"]  # HDR data but no label: said, not guessed
 
 
+def test_a_light_level_of_zero_is_not_counted(monkeypatch):
+    """An MKV leaves it out, which failed good encodes of files that have one."""
+    from app.ffmpeg import probing
+
+    def found(content, average):
+        out = json.dumps({"streams": [{}], "frames": [{"side_data_list": [
+            {"side_data_type": probing.MASTERING},
+            {"side_data_type": probing.LIGHT_LEVEL, "max_content": content, "max_average": average}]}]})
+        monkeypatch.setattr(probing, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, out, ""))
+        return probing.side_data("x.mkv", 0)
+    assert found(0, 0) == {probing.MASTERING}
+    assert found(1000, 400) == found(1000, 0) == found(0, 400) == {probing.MASTERING, probing.LIGHT_LEVEL}
+
+
 def test_probe_names_dolby_vision_profiles():
     """The two dovi files are ffmpeg's own test samples (fate-suite.ffmpeg.org/mov): 10 black frames each."""
     here = Path(__file__).parent

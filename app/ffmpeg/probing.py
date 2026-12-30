@@ -80,19 +80,23 @@ def _duration(data, path):
 
 
 def side_data(path, stream):
-    """The kinds of side data a video stream has, in the container or on its first frame."""
+    """The kinds of side data a video stream has, in the container or on its first frame. A light level of 0 and 0 means
+    unknown and isn't counted: an MKV leaves it out."""
     r = run(["ffprobe", "-v", "error", "-select_streams", str(stream), "-read_intervals", "%+#1", "-show_entries",
-             "stream_side_data=side_data_type:frame_side_data=side_data_type", "-of", "json", str(path)], timeout=120)
+             ("stream_side_data=side_data_type,max_content,max_average:"
+              "frame_side_data=side_data_type,max_content,max_average"), "-of", "json", str(path)], timeout=120)
     if r.returncode != 0:
         raise RuntimeError(f"reading the HDR metadata failed: {r.stderr.strip()[-300:]}")
     data = json.loads(r.stdout)
     return {sd.get("side_data_type") for x in (*data.get("streams", []), *data.get("frames", []))
-            for sd in x.get("side_data_list", [])}
+            for sd in x.get("side_data_list", [])
+            if sd.get("side_data_type") != LIGHT_LEVEL or sd.get("max_content") or sd.get("max_average")}
 
 
 HDR10_PLUS = "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"
 HDR_VIVID = "HDR Dynamic Metadata CUVA 005.1 2021 (Vivid)"
 MASTERING = "Mastering display metadata"
+LIGHT_LEVEL = "Content light level metadata"
 PQ, HLG = "smpte2084", "arib-std-b67"
 
 
