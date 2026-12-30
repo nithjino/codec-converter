@@ -24,7 +24,7 @@ from .commands import (
     ten_bit,
     video_args,
 )
-from .encoders import error_text, run, source_in
+from .encoders import error_text, run, shorten, source_in
 from .hdr import keeps_dv, tonemapper_args, tonemapper_for, tonemaps
 from .probing import (
     chapter_list,
@@ -101,7 +101,7 @@ def _decoded_frames(src, info):
             timeout=max(600, info["duration"] * 3))
     err = _decode_errors(r)
     if r.returncode != 0:
-        raise RuntimeError(f"the source can't be decoded to match its frames: {err[-300:] or f'ffmpeg exited {r.returncode}'}")
+        raise RuntimeError(f"the source can't be decoded to match its frames: {shorten(err, 300) or f'ffmpeg exited {r.returncode}'}")
     return [{"pts": l.split(",")[2]} for l in r.stdout.splitlines() if not l.startswith("#")], err
 
 
@@ -179,7 +179,7 @@ def verify(path, duration, thorough=False, keys=None):
             if "does not contain any stream" in err:  # thorough's audio pass on a file with no audio
                 continue
             raise (AudioBroken if _audio_only(err) else RuntimeError)(
-                f"the output doesn't decode cleanly: {err[-300:] or f'ffmpeg exited {r.returncode}'}")
+                f"the output doesn't decode cleanly: {shorten(err, 300) or f'ffmpeg exited {r.returncode}'}")
     if not keys:
         raise RuntimeError("the output's video has no keyframes, so players can't seek in it")
     picks = keys if len(keys) <= COLD_STARTS else [keys[round(i * (len(keys) - 1) / (COLD_STARTS - 1))]
@@ -378,7 +378,7 @@ def _cells(before, path, vf, n):
     r = subprocess.run(args, check=False, capture_output=True, timeout=600)
     err = error_text(args, r.returncode, r.stderr.decode(errors="replace"))
     if r.returncode:
-        raise RuntimeError(f"comparing the picture with the source's failed: {err.strip()[-300:]}")
+        raise RuntimeError(f"comparing the picture with the source's failed: {shorten(err, 300)}")
     size = CELLS[0] * CELLS[1] * 3
     return [r.stdout[i:i + size] for i in range(0, len(r.stdout) - size + 1, size)]
 
@@ -555,7 +555,7 @@ def _run_encode(args, info, on_progress, set_proc, part=None, stop_over=None):
 
 
 def _failed(rc, msg):
-    return RuntimeError(error_text(["ffmpeg"], rc, msg).strip()[-800:] or f"ffmpeg exited {rc}")
+    return RuntimeError(shorten(error_text(["ffmpeg"], rc, msg), 800) or f"ffmpeg exited {rc}")
 
 
 def _finish(part, dst):

@@ -69,19 +69,30 @@ class ToolBroken(Exception):
     """ffmpeg or ffprobe can't start at all. Not a RuntimeError/ValueError, so per-file handling lets it through."""
 
 
+_DETAILS = "\nDetails:\n"  # between what went wrong in plain words and ffmpeg's own output
+
+
 def error_text(args, rc, stderr):
-    """stderr, with a crash named: a crashed ffmpeg often prints nothing at all. Raises ToolBroken if it never ran."""
+    """stderr, with what went wrong in plain words before it when that's known. A crash is always named: a crashed ffmpeg
+    often prints nothing at all. Raises ToolBroken if it never ran."""
     if rc != 0 and any(m in stderr for m in _CANT_START):
         raise ToolBroken(f"{args[0]} can't start: {stderr.strip()[-300:]}")
+    why = []
     if rc < 0:
-        stderr = f"{stderr.rstrip()}\n{args[0]} crashed: {signal.strsignal(-rc) or f'signal {-rc}'}".lstrip()
+        why.append(f"{args[0]} crashed: {signal.strsignal(-rc) or f'signal {-rc}'}")
     if rc != 0 and "without AV_FRAME_DATA_DOVI_METADATA" in stderr:
-        stderr += ("\nSome frames of this file have no Dolby Vision data, so it can't be kept. "
+        why.append("Some frames of this file have no Dolby Vision data, so it can't be kept. "
                    "An encoder that doesn't write Dolby Vision makes an encode without it")
     if rc != 0 and "Output file is empty" in stderr:  # only with -abort_on empty_output
-        stderr += ("\nNot one frame came out of this part of the video: the file is probably damaged or incomplete, "
+        why.append("Not one frame came out of this part of the video: the file is probably damaged or incomplete, "
                    "so it needs a better copy")
-    return stderr
+    return _DETAILS.join(filter(None, ["\n".join(why), stderr.strip()])) if why else stderr
+
+
+def shorten(text, n):
+    """The last n characters of ffmpeg's output, where the cause usually is, with error_text's plain words still before it."""
+    why, details, output = text.strip().rpartition(_DETAILS)
+    return why + details + output[-n:]
 
 
 def run(args, timeout=None):

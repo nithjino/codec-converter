@@ -18,7 +18,7 @@ from .commands import (
     trimmed,
     video_args,
 )
-from .encoders import ENCODERS, VIDEO_EXTS, ToolBroken, detect_encoders
+from .encoders import ENCODERS, VIDEO_EXTS, ToolBroken, detect_encoders, shorten
 from .encoding import (
     AudioBroken,
     Outgrown,

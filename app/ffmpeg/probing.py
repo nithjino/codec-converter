@@ -6,7 +6,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-from .encoders import run
+from .encoders import run, shorten
 
 
 def _stream_bitrate(s):
@@ -88,7 +88,7 @@ def side_data(path, stream):
              ("stream_side_data=side_data_type,max_content,max_average:"
               "frame_side_data=side_data_type,max_content,max_average"), "-of", "json", str(path)], timeout=120)
     if r.returncode != 0:
-        raise RuntimeError(f"reading the HDR metadata failed: {r.stderr.strip()[-300:]}")
+        raise RuntimeError(f"reading the HDR metadata failed: {shorten(r.stderr, 300)}")
     data = json.loads(r.stdout)
     return {sd.get("side_data_type") for x in (*data.get("streams", []), *data.get("frames", []))
             for sd in x.get("side_data_list", [])

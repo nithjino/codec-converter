@@ -16,6 +16,7 @@ from .encoders import (
     ToolBroken,
     hw_input_args,
     run,
+    shorten,
     source_in,
 )
 from .hdr import (
@@ -112,7 +113,7 @@ def clip_intact(path, parse=json.loads):
 
 def check_ran(r, what):
     if r.returncode != 0:
-        raise RuntimeError(f"{what} failed: {r.stderr.strip()[-500:]}")
+        raise RuntimeError(f"{what} failed: {shorten(r.stderr, 500)}")
 
 
 def _atomic_ffmpeg(out: Path, args, what):

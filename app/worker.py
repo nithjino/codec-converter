@@ -189,7 +189,7 @@ def _after_job(job):
             _notify("Original kept", f"{job['src']}\n{job['error']}")
     elif state == "failed":
         # the end, not the start: ffmpeg prints the actual cause last
-        _notify("Encode failed", f"{job['src']}\n{(job['error'] or '')[-300:]}")
+        _notify("Encode failed", f"{job['src']}\n{ff.shorten(job['error'] or '', 300)}")
     with jobs_cv:
         if any(j["state"] in ("queued", "running") for j in jobs) or not any(_batch[k] for k in ("done", "skipped", "failed")):
             return

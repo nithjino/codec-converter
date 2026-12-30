@@ -10,7 +10,11 @@ from app import ffmpeg as ff
 
 def test_run_names_crashes_and_cant_start():
     r = ff.encoders.run(["sh", "-c", "kill -SEGV $$"])
-    assert r.stderr == "sh crashed: Segmentation fault"
+    assert r.stderr == ff.shorten(r.stderr, 300) == "sh crashed: Segmentation fault"
+    r = ff.encoders.run(["sh", "-c", "yes noise | head -500 >&2; echo cause >&2; kill -SEGV $$"])
+    short = ff.shorten(r.stderr, 20)  # the plain words come first and are never cut off, only ffmpeg's output is
+    assert short.startswith("sh crashed: Segmentation fault\nDetails:\n") and short.endswith("noise\ncause")
+    assert ff.shorten("only output", 6) == "output"
     with pytest.raises(ff.ToolBroken, match="can't start"):
         ff.encoders.run(["sh", "-c", "echo 'ffprobe: symbol lookup error: libx.so: undefined symbol' >&2; exit 127"])
     assert ff.encoders.run(["sh", "-c", "echo 'symbol lookup error' >&2"]).stderr  # exit 0: just text, not a broken tool

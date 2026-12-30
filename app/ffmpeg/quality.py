@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from .commands import STEREO_KBPS, length, prepare
-from .encoders import ENCODERS, SAMPLE_SECONDS, run, source_in
+from .encoders import ENCODERS, SAMPLE_SECONDS, run, shorten, source_in
 from .hdr import tonemap_filter, tonemapper_args, tonemapper_for, tonemaps
 from .probing import find_seek, kept_streams, ss_args, stereo_source
 from .sizes import crop_of, out_size
@@ -95,7 +95,7 @@ def _vmaf_score(r):
     of 26 files tried. With banding counted (_NO_BANDING) it was as low as 93."""
     m = re.search(r"VMAF score: ([\d.]+)", r.stderr)
     if not m:
-        raise RuntimeError(f"VMAF failed: {r.stderr.strip()[-300:]}")
+        raise RuntimeError(f"VMAF failed: {shorten(r.stderr, 300)}")
     return float(m[1])
 
 
@@ -229,7 +229,7 @@ def measure_audio(src, info, cache: Path):
                 timeout=1800)
         m = re.search(r"audio:\s*(\d+)\s*(?:KiB|kB)", r.stderr)
         if r.returncode != 0 or not m:
-            raise RuntimeError(f"measuring audio failed: {r.stderr.strip()[-300:]}")
+            raise RuntimeError(f"measuring audio failed: {shorten(r.stderr, 300)}")
         out.write_text(str(int(m[1]) * 1024))
     info["audio_bytes"] = int(out.read_text())
 
