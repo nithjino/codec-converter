@@ -36,6 +36,38 @@ def test_settings_change_while_running_and_stay(tmp_path, monkeypatch):
         assert kept["watch_minutes"] == 50  # never changed on the page: still .env's
 
 
+def test_libraries_are_added_and_removed_while_running_and_stay(tmp_path, monkeypatch):
+    main = empty_app(tmp_path, monkeypatch, LIBRARIES="Show")
+    root = tmp_path / "m"
+    for d in ("New/Films/Old", "New/.hidden", "Show/in"):
+        (root / d).mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (root / "New" / "link").symlink_to(tmp_path / "outside")
+    names = lambda c: [x["name"] for x in c.get("/api/libraries").json()]
+    add = lambda c, path: c.post("/api/libraries", json={"path": path}).status_code
+    with signed_in(main) as c:
+        assert c.get("/api/browse", params={"path": "New/Films"}).status_code == 403
+        assert c.get("/api/folders").json()["dirs"] == ["New", "Show"]
+        assert c.get("/api/folders", params={"path": "New"}).json()["dirs"] == ["Films"]  # not the hidden or linked one
+        assert add(c, "New/Films") == 200
+        assert c.get("/api/browse", params={"path": "New/Films"}).json()["dirs"] == ["Old"]
+        assert c.get("/api/browse", params={"path": "New"}).status_code == 403  # only what was added
+        for bad, code in {"New/Films": 409, "": 400, "..": 403, "New/../..": 403, "New/link": 403, "New/.hidden": 403, "no": 404}.items():
+            assert add(c, bad) == code, bad
+        assert c.get("/api/folders", params={"path": "../"}).status_code == 403
+        assert c.delete("/api/libraries", params={"name": "Show"}).status_code == 200
+        assert c.get("/api/browse", params={"path": "Show"}).status_code == 403 and (root / "Show" / "in").is_dir()
+    monkeypatch.setenv("LIBRARIES", "Show,Late")  # what .env gains later is still added
+    (root / "Late").mkdir()
+    with signed_in(fresh_main()) as c:
+        assert names(c) == ["Late", "New/Films"] == c.get("/api/capabilities").json()["libraries"]
+        for n in names(c):
+            c.delete("/api/libraries", params={"name": n})
+        assert names(c) == []  # none, not all of them
+        assert c.get("/api/browse", params={"path": "Late"}).status_code == 403
+        assert add(c, "Show") == 200 and names(c) == ["Show"]
+
+
 def test_notification_address(tmp_path, monkeypatch):
     got = []
 

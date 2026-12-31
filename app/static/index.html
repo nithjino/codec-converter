@@ -56,8 +56,11 @@
       <button id="scan-open" class="quiet" title="Rank videos in this folder and subfolders by potential savings" aria-haspopup="dialog"><svg aria-hidden="true" class="icon"><use href="#i-savings"/></svg> <span id="scan-open-label">Find savings</span></button>
       <button id="health-open" class="quiet" title="Check the videos in this folder and subfolders for damage" aria-label="Check this folder's videos for damage" aria-haspopup="dialog" hidden><svg aria-hidden="true" class="icon"><use href="#i-health"/></svg></button>
     </div>
-    <select id="library" aria-label="Library"></select>
-    <nav id="crumbs" aria-label="Current folder"></nav>
+    <div class="library-row">
+      <select id="library" aria-label="Library"></select>
+      <button id="library-add" class="quiet" title="Add or remove libraries" aria-label="Add or remove libraries" aria-haspopup="dialog" hidden><svg aria-hidden="true" class="icon"><use href="#i-plus"/></svg></button>
+    </div>
+    <nav id="crumbs" class="crumbs" aria-label="Current folder"></nav>
     <label class="search"><svg aria-hidden="true" class="icon"><use href="#i-search"/></svg><input type="search" placeholder="Filter this folder" id="filter" aria-label="Filter this folder"></label>
     <ul id="entries"></ul>
     <p class="muted" id="no-matches" hidden>No matching files or folders</p>
@@ -248,6 +251,7 @@
       <div class="prefs-body">
         <div class="prefs-tabs" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
           <button type="button" id="prefs-tab-output" role="tab" aria-controls="prefs-output" aria-selected="true">Output</button>
+          <button type="button" id="prefs-tab-libraries" role="tab" aria-controls="prefs-libraries" aria-selected="false" tabindex="-1" hidden>Libraries</button>
           <button type="button" id="prefs-tab-video" role="tab" aria-controls="prefs-video" aria-selected="false" tabindex="-1" hidden>Video</button>
           <button type="button" id="prefs-tab-performance" role="tab" aria-controls="prefs-performance" aria-selected="false" tabindex="-1" hidden>Performance</button>
           <button type="button" id="prefs-tab-schedule" role="tab" aria-controls="prefs-schedule" aria-selected="false" tabindex="-1" hidden>Schedule</button>
@@ -368,6 +372,18 @@
               <small>Encodes read the source on the GPU, which leaves the CPU almost free during a GPU encode and gives a CPU encoder more of it. Sources the GPU can't read (such as 10-bit H.264) are read on the CPU automatically. With two encodes at once the queue runs about 10% slower, because both share one decoder. A change applies when the next job starts.</small>
             </span>
           </label>
+        </div>
+        <div id="prefs-libraries" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-libraries" tabindex="0" hidden>
+          <div class="field">Your libraries
+            <small>The app opens, encodes and deletes videos only in these folders.</small>
+            <ul id="library-list" class="folder-list"></ul>
+          </div>
+          <h3>Add a drive or folder</h3>
+          <div class="field">
+            <small>Anything under <span id="folder-root"></span> on the server can be added, and you can use it right away. For a folder anywhere else, change MOUNTS_DIR in .env and restart the app.</small>
+            <nav id="folder-crumbs" class="crumbs" aria-label="Folder to choose from"></nav>
+            <ul id="folder-list" class="folder-list"></ul>
+          </div>
         </div>
         <div id="prefs-schedule" class="prefs-panel" role="tabpanel" aria-labelledby="prefs-tab-schedule" tabindex="0" hidden>
           <label class="check">

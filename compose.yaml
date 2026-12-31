@@ -32,7 +32,7 @@ services:
       TRASH_DAYS: ${TRASH_DAYS:-7}
     volumes:
       # The whole mounts folder, so drives mounted after the container starts still show up (rslave).
-      # Only the folders in LIBRARIES are reachable from the UI.
+      # Only the libraries are reachable from the UI: the folders in LIBRARIES, and those added in Settings.
       - type: bind
         source: ${MOUNTS_DIR:?set MOUNTS_DIR in .env}
         target: /media

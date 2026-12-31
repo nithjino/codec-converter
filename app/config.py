@@ -1,4 +1,4 @@
-"""The settings .env starts and the Settings window changes: encode hours, trash days, notifications, media servers.
+"""The settings .env starts and the Settings window changes: libraries, encode hours, trash days, notifications, media servers.
 
 The values are library.config, which the other files read when they need one. Only what was changed on the page is saved,
 so the rest still follows .env. Keys and the notification address, which often holds one, are never sent to the page."""
@@ -13,7 +13,21 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from . import servers
-from .library import SETTINGS_FILE, config, load_json, save_json
+from .library import (
+    HOST_ROOT,
+    MEDIA_ROOT,
+    SETTINGS_FILE,
+    any_folder,
+    config,
+    drive_away,
+    libraries,
+    library_names,
+    load_json,
+    not_utf8,
+    note_drives,
+    rel,
+    save_json,
+)
 from .queue import in_window, jobs_cv
 from .worker import notify_request
 
@@ -105,6 +119,49 @@ def test_notification():
     except Exception as e:
         raise HTTPException(502, servers.why_failed(e)) from e
     return {"ok": True}
+
+
+@router.get("/api/libraries")
+def list_libraries():
+    there = libraries()
+    return [{"name": n, "there": n in there, "mounted": n in there and not drive_away(n),
+             "writable": os.access(MEDIA_ROOT / n, os.W_OK)} for n in library_names()]
+
+
+@router.get("/api/folders")
+def list_folders(path: str = ""):
+    """The folders in one under MEDIA_ROOT, to choose a library from. Not linked ones, which are found at their own place."""
+    d = any_folder(path)
+    with os.scandir(d) as it:
+        dirs = [e.name for e in it if e.is_dir(follow_symlinks=False) and not e.name.startswith(".") and not not_utf8(e.name)]
+    return {"root": str(HOST_ROOT), "path": "" if d == MEDIA_ROOT else rel(d), "dirs": sorted(dirs, key=str.lower)}
+
+
+class Library(BaseModel):
+    path: str
+
+
+@router.post("/api/libraries")
+def add_library(req: Library):
+    d = any_folder(req.path)
+    if d == MEDIA_ROOT:
+        raise HTTPException(400, "choose a folder inside this one")
+    with jobs_cv:
+        if (name := rel(d)) in library_names():
+            raise HTTPException(409, f"{name} is already a library")
+        _change({"libraries": {**config["libraries"], name: True}})
+    note_drives([d])
+    return list_libraries()
+
+
+@router.delete("/api/libraries")
+def remove_library(name: str):
+    """Take a folder off the list. Its files stay, and jobs already in the queue still run."""
+    with jobs_cv:
+        if name not in library_names():
+            raise HTTPException(404, "no such library")
+        _change({"libraries": {**config["libraries"], name: False}})
+    return list_libraries()
 
 
 ServerName = Literal["Jellyfin", "Plex", "Sonarr", "Radarr"]

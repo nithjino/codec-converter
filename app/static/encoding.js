@@ -193,7 +193,7 @@ const SHOWN_WITH = {
   add_stereo: ["add-stereo-row"], linked: ["linked-row"], health: ["health-open"], rename: ["rename-row"], crop: ["crop-row"],
   tonemap: ["hdr-mode-row"], delete_bigger: ["delete-bigger-row"], parallel: ["parallel-row"], gpu_decode: ["gpu-decode-row"],
   deinterlace: ["deinterlace-row"], audio_retry: ["audio-retry-row"], vmaf_rule: ["vmaf-rule-row"], anime_model: ["anime-model-row"],
-  config: ["prefs-tab-schedule", "prefs-tab-servers", "trash-days-row"],
+  libraries: ["library-add", "prefs-tab-libraries"], config: ["prefs-tab-schedule", "prefs-tab-servers", "trash-days-row"],
 };
 
 async function loadCaps() {
@@ -204,8 +204,7 @@ async function loadCaps() {
     $("encoder").append(el("option", { value: e.name, textContent: e.kind === "copy" ? "Keep the video as it is" : `${e.codec} · ${kind[e.kind]} (${e.name})` }));
   }
   $("max-height").append(...caps.max_heights.map((h) => el("option", { value: h, textContent: `Max ${h}p` })));
-  $("library").replaceChildren(...caps.libraries.map((n) => el("option", { value: n, textContent: n })));
-  if (caps.libraries.includes(store.library)) $("library").value = store.library;
+  showLibraries(caps.libraries);
   state.features = caps.features || []; // the page is served live, so the API behind it may be older
   for (const [feature, ids] of Object.entries(SHOWN_WITH)) for (const id of ids) $(id).hidden = !has(feature);
   syncFileOptions();

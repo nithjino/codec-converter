@@ -94,15 +94,16 @@ header {
 #health-open { padding: 4px 6px; min-height: 30px; }
 #scan-open { font-size: 12px; padding: 4px; gap: 5px; color: var(--soft); min-height: 30px; }
 #scan-open .icon { color: var(--good); }
-#library { font-weight: 550; }
-#crumbs { display: flex; flex-wrap: wrap; gap: 2px 6px; max-height: 15vh; overflow: auto; }
-#crumbs button {
+.library-row { display: flex; gap: 4px; }
+#library { font-weight: 550; flex: 1; min-width: 0; }
+.crumbs { display: flex; flex-wrap: wrap; gap: 2px 6px; max-height: 15vh; overflow: auto; }
+.crumbs button {
   border: none; background: none; padding: 0; min-height: 24px; white-space: normal;
   text-align: left; overflow-wrap: anywhere; font-size: 12px; color: var(--soft);
 }
-#crumbs button:not(:last-child) { color: var(--muted); }
-#crumbs button:not(:last-child)::after { content: "/"; color: var(--muted); }
-#crumbs button:hover { color: var(--accent); }
+.crumbs button:not(:last-child) { color: var(--muted); }
+.crumbs button:not(:last-child)::after { content: "/"; color: var(--muted); }
+.crumbs button:hover { color: var(--accent); }
 .search { position: relative; }
 .search .icon { position: absolute; top: 9px; left: 10px; color: var(--muted); }
 #filter { width: 100%; padding-left: 34px; background: var(--bg); border-color: var(--line); }
@@ -380,6 +381,11 @@ dialog::backdrop { background: rgb(3 4 7 / .72); }
 #vmaf-gap { width: 64px; }
 .hours-row label { white-space: nowrap; font-size: 13px; }
 #trash-days-set, #watch-minutes { justify-self: start; width: 90px; }
+.folder-list { margin: 0; padding: 0; list-style: none; max-height: 260px; overflow-y: auto; }
+.folder-list li { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 5px 0; border-top: 1px solid var(--line); font-weight: 400; }
+.folder-list .name small { display: block; }
+.folder-list .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.folder-list button.name { justify-content: flex-start; text-align: left; }
 #server-list details { border-top: 1px solid var(--line); }
 #server-list details:last-child { border-bottom: 1px solid var(--line); }
 #server-list summary { padding: 10px 2px; cursor: pointer; }
@@ -544,7 +550,7 @@ summary.detail-track-summary:focus-visible { outline-offset: -2px; }
 @media (pointer: coarse) {
   .segments button, .strip-head button, .preset-actions button, .queue-tools button, .drawer-list .meta button, .queue-actions button { min-height: 36px; }
   .strip-head button { min-width: 36px; }
-  #crumbs button { min-height: 36px; }
+  .crumbs button { min-height: 36px; }
   #quality { height: 36px; }
   #quality::-webkit-slider-thumb { width: 24px; height: 24px; }
   #quality::-moz-range-thumb { width: 24px; height: 24px; }

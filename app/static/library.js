@@ -11,6 +11,22 @@ function filterEntries() {
 }
 $("filter").addEventListener("input", filterEntries);
 
+// The Library dropdown
+function showLibraries(names) {
+  $("library").replaceChildren(...names.map((n) => el("option", { value: n, textContent: n })));
+  if (names.includes(store.library)) $("library").value = store.library;
+  if (names.length) return;
+  state.browsing = state.cwd = "";
+  $("crumbs").hidden = true;
+  $("entries").replaceChildren(el("li", { className: "muted", textContent: "No libraries. Add one with the plus above." }));
+}
+
+// The library a path is in: the chosen one, else the closest, since one can be inside another
+function libraryOf(path) {
+  const around = [...$("library").options].map((o) => o.value).filter((n) => `${path}/`.startsWith(`${n}/`));
+  return around.includes($("library").value) ? $("library").value : around.sort((a, b) => b.length - a.length)[0] ?? path.split("/")[0];
+}
+
 async function browse(path) {
   state.browsing = path;
   $("entries").ariaBusy = "true"; // a sleeping drive takes seconds to answer
@@ -21,7 +37,7 @@ async function browse(path) {
     if (state.browsing !== path) return;
     toast(`Couldn't open ${path}: ${e.message}`);
     $("entries").ariaBusy = "false";
-    if (state.cwd) $("library").value = store.library = state.cwd.split("/")[0]; // the list still shows this one
+    if (state.cwd) $("library").value = store.library = state.library; // the list still shows this one
     return;
   }
   if (state.browsing !== path) return; // another folder was clicked meanwhile
@@ -31,7 +47,8 @@ async function browse(path) {
   $("entries").scrollTop = 0;
   state.cwd = data.path;
   scanLabel();
-  const parts = data.path ? data.path.split("/") : [];
+  state.library = libraryOf(data.path);
+  const parts = [state.library, ...data.path.slice(state.library.length + 1).split("/").filter(Boolean)]; // its own name can have a slash
   $("crumbs").hidden = parts.length < 2;
   $("crumbs").replaceChildren(
     ...parts.map((p, i) => el("button", { textContent: p, onclick: () => browse(parts.slice(0, i + 1).join("/")) })),

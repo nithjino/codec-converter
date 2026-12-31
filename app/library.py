@@ -14,7 +14,8 @@ from . import ffmpeg as ff
 MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT", "/media")).resolve()
 # MEDIA_ROOT's path outside the container, which symlinks made there lead to
 HOST_ROOT = Path(os.environ.get("MOUNTS_DIR") or MEDIA_ROOT)
-# Top-level folders of MEDIA_ROOT offered as libraries; empty = all of them. Nothing outside these is reachable.
+# Folders of MEDIA_ROOT offered as libraries; empty = all top-level ones. Settings adds and removes some (config below).
+# Nothing outside these is reachable, but Settings can look for more of them anywhere under MEDIA_ROOT.
 LIBRARIES = [x.strip() for x in os.environ.get("LIBRARIES", "").split(",") if x.strip()]
 ENCODED_SUFFIX = "-encoded"
 ORIGINAL_SUFFIX = "-original"  # a kept original whose encode took its name
@@ -74,6 +75,7 @@ config: dict = {
     "watch_minutes": float(os.environ.get("WATCH_MINUTES") or 30),  # between checks of the watched folders
     # where to send "queue finished" and "encode failed": an ntfy topic, Discord webhook or Gotify URL; empty: off
     "notify_url": os.environ.get("NOTIFY_URL", "").strip(),
+    "libraries": {},  # what Settings changed about LIBRARIES: {folder: True when added, False when removed}
     # told when an encode replaces a file: {name: [address, key]}, for those with an address
     "servers": {n: [url, os.environ.get(f"{n.upper()}_KEY", "").strip()] for n in SERVER_NAMES
                 if (url := os.environ.get(f"{n.upper()}_URL", "").strip())}}
@@ -94,9 +96,27 @@ available: list[str] = []
 detector = detect.Detector(ANIME_MODEL_DIR)
 
 
-def libraries() -> list[str]:
+def library_names() -> list[str]:
+    """Every library, also one whose folder isn't there now."""
     names = LIBRARIES or sorted(c.name for c in MEDIA_ROOT.iterdir() if c.is_dir() and not c.name.startswith("."))
-    return [n for n in names if "/" not in n and (MEDIA_ROOT / n).is_dir()]
+    changed = config["libraries"]
+    return [*(n for n in names if changed.get(n, True)), *(n for n, on in changed.items() if on and n not in names)]
+
+
+def libraries() -> list[str]:
+    return [n for n in library_names() if (d := MEDIA_ROOT / n).is_dir() and MEDIA_ROOT in d.resolve().parents]
+
+
+def any_folder(path: str) -> Path:
+    """A folder under MEDIA_ROOT, or that itself, in a library or not: to choose a new library from."""
+    p = (MEDIA_ROOT / path.strip("/")).resolve()
+    if not p.is_relative_to(MEDIA_ROOT) or any(x.startswith(".") for x in p.relative_to(MEDIA_ROOT).parts):
+        raise HTTPException(403, "only folders inside the mounted one can be used, and no hidden ones")
+    if not p.is_dir():
+        raise HTTPException(404, "that folder is gone. Is its drive mounted?")
+    if not os.access(p, os.R_OK | os.X_OK):
+        raise HTTPException(403, "the app isn't allowed to open this folder")
+    return p
 
 
 def _in_library(p: Path) -> bool:

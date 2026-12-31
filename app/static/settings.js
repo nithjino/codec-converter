@@ -114,13 +114,98 @@ prefsTabs.addEventListener("keydown", (e) => {
   e.preventDefault();
   selectPrefsTab(target);
 });
-$("prefs-open").addEventListener("click", () => {
+function openPrefs(tab = prefsTabs.querySelector('[aria-selected="true"]')) {
   $("prefs").showModal();
-  prefsTabs.querySelector('[aria-selected="true"]').focus();
+  selectPrefsTab(tab);
   refreshAnimeModel();
   refreshConfig();
   refreshServers();
-});
+  refreshLibraries();
+}
+$("prefs-open").addEventListener("click", () => openPrefs());
+$("library-add").addEventListener("click", () => openPrefs($("prefs-tab-libraries")));
+
+// ---------- libraries ----------
+
+let libraryNames = [], folderShown = "";
+
+function openLibrary(name) {
+  $("prefs").close();
+  $("library").value = store.library = name;
+  browse(name);
+}
+
+function showLibraryList(list) {
+  libraryNames = list.map((l) => l.name);
+  $("library-list").replaceChildren(...list.map((l) => el("li", {},
+    el("span", { className: "name" }, l.name, " ", el("small", { className: "bad", textContent:
+      !l.mounted ? "Not there now. Is its drive mounted?" : !l.writable ? "The app can't write here, so encodes need an output folder" : "" })),
+    el("button", { type: "button", textContent: "Remove", ariaLabel: `Remove ${l.name}`, onclick: () => removeLibrary(l.name) }))));
+  if (!list.length) $("library-list").append(el("li", { className: "muted", textContent: "None yet. Add one below." }));
+  const names = list.filter((l) => l.there).map((l) => l.name);
+  const open = state.cwd && state.library;
+  showLibraries(names);
+  if (names.includes(open)) $("library").value = open;
+  else if (names.length) browse($("library").value); // nothing was open, or its library was removed
+}
+
+let folderTurn = 0;
+async function showFolder(path) {
+  const turn = ++folderTurn;
+  $("folder-list").ariaBusy = "true";
+  try {
+    const { root, path: at, dirs } = await (await api(`/api/folders?${qs({ path })}`)).json();
+    if (turn !== folderTurn) return; // another was opened meanwhile
+    folderShown = at;
+    $("folder-root").textContent = root;
+    const parts = at ? at.split("/") : [];
+    $("folder-crumbs").replaceChildren(...[root, ...parts].map((p, i) => el("button", { type: "button", textContent: p,
+      onclick: () => showFolder(parts.slice(0, i).join("/")) })));
+    $("folder-list").replaceChildren(...dirs.map((d) => {
+      const whole = at ? `${at}/${d}` : d;
+      return el("li", {}, el("button", { type: "button", className: "name quiet", title: `Look inside ${d}`, onclick: () => showFolder(whole) }, icon("folder"), el("span", { textContent: d })),
+        libraryNames.includes(whole) ? el("small", { textContent: "Added" })
+          : el("button", { type: "button", textContent: "Add", ariaLabel: `Add ${d}`, onclick: (e) => addLibrary(whole, e.currentTarget) }));
+    }));
+    if (!dirs.length) $("folder-list").append(el("li", { className: "muted", textContent: "No folders in here" }));
+  } catch (e) {
+    if (turn === folderTurn) toast(`Couldn't open the folder: ${e.message}`);
+  }
+  if (turn === folderTurn) $("folder-list").ariaBusy = "false";
+}
+
+async function refreshLibraries() {
+  if (!has("libraries")) return;
+  try {
+    showLibraryList(await (await api("/api/libraries")).json());
+    await showFolder(folderShown);
+  } catch (e) {
+    toast(`Couldn't load the libraries: ${e.message}`);
+  }
+}
+
+async function addLibrary(path, button) {
+  button.disabled = true;
+  try {
+    showLibraryList(await (await api("/api/libraries", post({ path }))).json());
+    toast(`Added ${path}. Click here to open it.`, () => openLibrary(path));
+  } catch (e) {
+    toast(`Couldn't add it: ${e.message}`);
+  }
+  await showFolder(folderShown);
+  $("folder-list").querySelector("button")?.focus(); // the pressed one is gone
+}
+
+async function removeLibrary(name) {
+  if (!(await ask({ title: `Remove ${name} from your libraries?`, ok: "Remove",
+    text: "Its files stay where they are, and jobs already in the queue still run. Folders you watch in it aren't checked until you add it again." }))) return;
+  try {
+    showLibraryList(await (await api(`/api/libraries?${qs({ name })}`, { method: "DELETE" })).json());
+  } catch (e) {
+    toast(`Couldn't remove it: ${e.message}`);
+  }
+  await showFolder(folderShown);
+}
 
 // The settings the server keeps for itself. Keys and the notification address never come back from it.
 const hourOptions = () => Array.from({ length: 24 }, (_, h) => el("option", { value: h, textContent: `${String(h).padStart(2, "0")}:00` }));
