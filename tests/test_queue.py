@@ -30,7 +30,7 @@ def test_queue_pause_and_move_to_top(clip, tmp_path, monkeypatch):
     with signed_in(main) as c:
         assert c.get("/api/queue").json() == {"paused": False, "reason": None, "parallel": 1, "gpu_decode": True, "deinterlace": False, "stream_pause": False, "watching": None, "audio_retry": None, "thorough_speed": None,
                                               "times": {k: [0, 0] for k in ("auto", "fixed", "thorough", "sampled")}, "hours": "", "in_window": True,
-                                              "left": None, "left_jobs": 0, "running_progress": None,
+                                              "left": None, "left_jobs": 0, "running_progress": None, "away": [],
                                               "counts": dict.fromkeys(main.queue.JOB_FILTERS, 0)}
         assert c.post("/api/queue", json={"paused": True}).json()["paused"]
         for bad in (0, 5):

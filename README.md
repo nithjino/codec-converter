@@ -256,7 +256,9 @@ With **Delete original** on, an original that has to be kept, for one of the rea
 - **Top** moves a job to the front. **Hold** skips it until you **Release** it.
 - **History**, under the totals, shows how much space encodes saved over time and in each library. It counts every finished encode, even if its original was kept, and stays when you clear the queue or reset the totals. Savings from before History existed are in the table but not the chart, since their dates weren't kept.
 
-The queue survives restarts, but an encode cut off by a restart starts over. If a crash or power cut interrupts the moment an original is replaced, the app finishes the job when it starts again: the encode gets its name, and hardlinks and symlinks are updated. If the drive isn't mounted yet, it tries again every hour. A job fails before it starts encoding if its drive has less free space than the encode should need.
+The queue survives restarts, but an encode cut off by a restart starts over. If a crash or power cut interrupts the moment an original is replaced, the app finishes the job when it starts again: the encode gets its name, and hardlinks and symlinks are updated. If the drive isn't mounted yet, it tries again every hour.
+
+Jobs wait while a drive they need isn't mounted, for the source or the output folder, and jobs on other drives go first. The app looks again every minute. It knows a drive by the folder it was mounted on, once it has seen it there. A job fails before it starts encoding if its drive has less free space than the encode should need.
 
 In Settings:
 

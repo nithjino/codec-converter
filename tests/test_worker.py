@@ -7,6 +7,7 @@ import threading
 import time
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from helpers import (
     HDR_INFO,
@@ -43,6 +44,48 @@ def test_a_folder_is_encoded_once(clip, tmp_path, monkeypatch):
         before = (s01 / "ep1-encoded.mkv").stat().st_mtime_ns
         assert c.post("/api/jobs", json=job).json() == {"added": [], "already_encoded": 1, "bad_names": []}
         assert (s01 / "ep1-encoded.mkv").stat().st_mtime_ns == before  # never overwritten
+
+
+def test_jobs_wait_for_a_drive_that_is_not_mounted(tmp_path, monkeypatch):
+    mounted = set()
+    monkeypatch.setattr(os.path, "ismount", lambda p: str(p) in mounted)
+    main = empty_app(tmp_path, monkeypatch)
+    root = main.library.MEDIA_ROOT
+    (root / "Out").mkdir()  # never a drive: empty, but in use
+    mounted.add(str(root / "Show"))
+    main.library.note_drives()
+    src, dst = root / "Show" / "a.mkv", root / "Show" / "a-encoded.mkv"
+    src.write_bytes(b"original")
+    dst.write_bytes(b"encode")
+    job = lambda i, src, dst, **k: {"id": i, "src": src, "dst": dst, "settings": {}, "state": "queued", "error": None,
+                                    "size_in": 8, "size_out": None, "estimate": None, "progress": 0.0, **k}
+    saved = [job(1, "Show/a.mkv", "Show/a-encoded.mkv", state="running", phase="verifying", src_key=ff.file_key(src)),
+             job(2, "Out/b.mkv", "Show/Out/b-encoded.mkv"), job(3, "Out/c.mkv", "Out/c-encoded.mkv")]
+    main.library.save_json(main.library.JOBS_FILE, saved)
+
+    mounted.clear()  # a restart before the drive is mounted: its folder is there, but empty
+    (root / "Show").rename(tmp_path / "drive")
+    (root / "Show").mkdir()
+    main = fresh_main()
+    main.queue.load_queue()
+    assert main.library.drives_away() == ["Show"] and main.queue.get_queue()["away"] == ["Show"]
+    assert main.worker._next_job()["id"] == 3  # the one that needs no missing drive
+    main.queue.jobs.pop()
+    assert main.worker._next_job() is None and [j["state"] for j in main.queue.jobs] == ["queued"] * 2
+    main.library.available[:] = ["libx264"]
+    with pytest.raises(HTTPException, match="isn't mounted"):  # else encodes land in the empty folder
+        main.queue.add_jobs(main.queue.JobRequest(paths=["Out"], encoder="libx264", output="Show"))
+
+    (root / "Show").rmdir()
+    (tmp_path / "drive").rename(root / "Show")
+    mounted.add(str(root / "Show"))
+    first = main.worker._next_job()
+    assert first["id"] == 1 and first["cut_short"] and main.queue.get_queue()["away"] == []
+    main.queue.tidy_cut_short(first)
+    assert first["check_only"] and not first["cut_short"]  # only its check was cut short: not encoded again
+
+    mounted.clear()  # a plain folder by now, with files in it
+    assert main.library.drives_away() == []
 
 
 def test_an_output_folder_whose_drive_went_away_is_not_made_anew(clip, tmp_path, monkeypatch):

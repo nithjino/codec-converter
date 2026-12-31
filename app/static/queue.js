@@ -201,8 +201,9 @@ function showQueueState(q) {
     : q.watching ? `Paused while someone is watching on ${q.watching}. It carries on by itself.`
     : !q.in_window ? `Waiting for encode hours (${q.hours.replace(/\d+/g, (h) => `${h.padStart(2, "0")}:00`)})` : "";
   const left = q.left == null ? "" : `About ${fmtLeft(q.left)} left for ${q.left_jobs} job${q.left_jobs > 1 ? "s" : ""}`;
-  $("queue-status").textContent = [hold, left].filter(Boolean).join("\n");
-  $("queue-status").hidden = !hold && !left;
+  const away = q.away?.length ? `Jobs on ${q.away.join(" and ")} wait until ${q.away.length > 1 ? "those drives are" : "that drive is"} mounted.` : "";
+  $("queue-status").textContent = [hold, away, left].filter(Boolean).join("\n");
+  $("queue-status").hidden = !hold && !away && !left;
   const waiting = q.counts.queued + q.counts.running;
   $("queue-count").textContent = !waiting ? "" : q.running_progress != null ? `${waiting} · ${Math.round(q.running_progress * 100)}%` : `${waiting}${hold ? " · waiting" : ""}`;
   $("queue-count").hidden = !waiting;

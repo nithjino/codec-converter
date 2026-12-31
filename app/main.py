@@ -109,7 +109,8 @@ def prune_cache(now: float | None = None):
 def _prune_loop():
     while True:
         # apart, so a preview file vanishing mid-scan never holds up the trash
-        for task in (replacing.finish_interrupted, prune_cache, replacing.purge_trash, replacing.release_unlinked, quick.purge_quick):
+        for task in (library.note_drives, replacing.finish_interrupted, prune_cache, replacing.purge_trash,
+                     replacing.release_unlinked, quick.purge_quick):
             try:
                 task()
             except Exception as e:  # noqa: BLE001 - logged; the loop must keep running, so it's tried again next hour

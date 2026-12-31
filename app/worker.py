@@ -22,6 +22,8 @@ from .library import (
     MEDIA_ROOT,
     config,
     detect_anime,
+    drive_away,
+    drives_away,
     media,
     with_crop,
 )
@@ -37,6 +39,7 @@ from .queue import (
     queue_state,
     save_jobs,
     set_estimate,
+    tidy_cut_short,
     time_kinds,
 )
 from .replacing import delete_original, leave_linked, replace_lock, set_aside
@@ -241,13 +244,18 @@ def _next_job():
     """The job to start now, or None. A quick convert, which someone is waiting for, takes the next free slot before
     anything else, also while the queue is paused or outside the encode hours. A job waits while another writes its output
     (Film.mkv and Film.mp4 both make Film-encoded.mkv); the worker that finishes that one picks it next, finds the
-    output and skips it."""
+    output and skips it. A job also waits while a drive it needs isn't mounted, and the ones after it go first."""
     running = [j for j in jobs if j["state"] == "running"]
     busy = {j["dst"] for j in running}
     if len(running) >= queue_state["parallel"]:
         return None
     waiting = [j for j in jobs if j["state"] == "queued" and j["dst"] not in busy and not j.get("moving")]
-    return next((j for j in waiting if j.get("quick")), waiting[0] if waiting and _may_start() else None)
+    if quick := next((j for j in waiting if j.get("quick")), None):
+        return quick
+    if not waiting or not _may_start():
+        return None
+    away = drives_away()
+    return next((j for j in waiting if not (away and drive_away(j["src"], j["dst"], away=away))), None)
 
 
 def _prepare(job, dst: Path, resume: bool):
@@ -293,6 +301,8 @@ def _prepare(job, dst: Path, resume: bool):
         _check_size(job, src, info)
     if job["state"] != "running":
         return None
+    if d := drive_away(job["src"], job["dst"]):  # gone while this measured, which can take long
+        raise RuntimeError(f"the drive {d} isn't mounted any more")
     dst.parent.mkdir(parents=True, exist_ok=True)  # an output folder mirrors the source tree
     if not resume:
         _check_space(job, dst.parent, info)
@@ -406,6 +416,9 @@ def _run_job(job):
     """One job from start to finish. Whatever goes wrong ends up on the job, never in the worker's loop."""
     save_jobs()
     dst = media(job["dst"])
+    if job.get("cut_short"):
+        with jobs_cv:
+            tidy_cut_short(job)
     resume = job.pop("check_only", False)
     began, (before, after) = time.monotonic(), time_kinds(job)  # now: measuring gives an Auto job its quality
     try:
@@ -442,8 +455,8 @@ def _run_job(job):
 def job_loop():
     while True:
         with jobs_cv:
-            # outside the encode hours nothing wakes the worker when the window opens: check again each minute
+            # nothing wakes the worker when the encode hours begin or a drive is mounted: check again each minute
             while not (job := _next_job()):
-                jobs_cv.wait(timeout=60 if config["encode_hours"] else None)
+                jobs_cv.wait(timeout=60)
             job.update(state="running", error=None)
         _run_job(job)

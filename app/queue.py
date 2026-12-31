@@ -34,9 +34,13 @@ from .library import (
     clip_gap,
     config,
     detector,
+    drive_away,
+    drives_away,
     encoded_path,
+    load_drives,
     load_json,
     media,
+    note_drives,
     probe_cache,
     rel,
     safe_path,
@@ -143,7 +147,8 @@ def _load_trash():
 
 def load_queue():
     """Everything saved about the queue, at startup."""
-    _load_jobs()
+    load_drives()
+    _load_jobs()  # asks which drives are away
     _load_switches()
     _load_totals()  # counts the jobs when there are no totals yet
     _load_history()  # starts from the jobs and the totals when there is none yet
@@ -179,10 +184,13 @@ JOB_FILTERS = {"all": lambda j: True, "running": lambda j: j["state"] == "runnin
 @router.get("/api/queue")
 def get_queue():
     left, n = _time_left()
+    gone = drives_away()
     with jobs_cv:  # counts for the queue badge and Show menu, so the page never needs every job
         counts = {name: sum(map(keep, jobs)) for name, keep in JOB_FILTERS.items()}
         running = next((j["progress"] for j in jobs if j["state"] == "running"), None)
-    return {**queue_state, "hours": config["encode_hours"], "in_window": in_window(time.localtime().tm_hour, config["encode_hours"]),
+        away = {d for j in jobs if gone and j["state"] == "queued" and (d := drive_away(j["src"], j["dst"], away=gone))}
+    return {**queue_state, "away": sorted(away),  # the drives that waiting jobs need and that aren't mounted
+            "hours": config["encode_hours"], "in_window": in_window(time.localtime().tm_hour, config["encode_hours"]),
             "left": left, "left_jobs": n, "counts": counts, "running_progress": running}
 
 
@@ -263,6 +271,20 @@ def set_queue(req: QueueState):
     return get_queue()
 
 
+def tidy_cut_short(j):
+    """For a job that a restart interrupted, once its drives are there: delete its half-written file, and see whether only
+    its check was cut short."""
+    j.update(check_only=False, cut_short=False)
+    try:
+        ff.partial_path(media(j["dst"])).unlink(missing_ok=True)
+        # cut short while checking its finished encode, original untouched: check that file, don't encode again
+        # (one whose files were being moved is left to replacing.finish_interrupted)
+        j["check_only"] = (not j["moving"] and j.get("phase") in ("verifying", "replacing") and (media(j["dst"])).exists()
+                           and ff.file_key(media(j["src"])) == j.get("src_key"))
+    except OSError as e:  # e.g. its drive isn't mounted: never stop the app starting
+        print(f"couldn't tidy up job {j['id']}: {e}", flush=True)
+
+
 def _load_jobs():
     global job_ids
     if (loaded := load_json(JOBS_FILE, "the queue starts empty")) is None:
@@ -271,18 +293,14 @@ def _load_jobs():
         for k, v in (("relinked", []), ("rename", False), ("trash", False), ("renamed", False), ("trashed_until", None),
                      ("delete_bigger", True), ("src_key", None), ("quick", False), ("allow_bigger", False),
                      ("est_range", None), ("linked", "follow"), ("waits_for_links", False), ("moving", None),
-                     ("rate", None), ("encoded_at", None)):
+                     ("rate", None), ("encoded_at", None), ("cut_short", False)):
             j.setdefault(k, v)  # saved by a version without it
         if j["state"] == "running":  # interrupted by the restart: it starts over, so its half-written file is useless
             j.update(state="queued", progress=0.0, paused=False, speed=None, eta=None, check_only=False)
-            try:  # deleted now, not when it reruns: it may be cancelled or skipped first and linger, hidden
-                ff.partial_path(media(j["dst"])).unlink(missing_ok=True)
-                # cut short while checking its finished encode, original untouched: check that file, don't encode again
-                # (one whose files were being moved is left to replacing.finish_interrupted)
-                j["check_only"] = (not j["moving"] and j.get("phase") in ("verifying", "replacing") and (media(j["dst"])).exists()
-                                   and ff.file_key(media(j["src"])) == j.get("src_key"))
-            except OSError as e:  # e.g. its drive isn't mounted: never stop the app starting
-                print(f"couldn't tidy up job {j['id']}: {e}", flush=True)
+            if not j["moving"] and drive_away(j["src"], j["dst"]):
+                j["cut_short"] = True  # the worker tidies up once the drive is there
+            else:  # now, not when it reruns: it may be cancelled or skipped first, and the file linger, hidden
+                tidy_cut_short(j)
     with jobs_cv:
         jobs[:] = loaded
         job_ids = itertools.count(max((j["id"] for j in jobs), default=0) + 1)
@@ -371,6 +389,7 @@ def new_job(src: Path, dst: Path, settings, req: JobRequest) -> dict:
            "linked": req.linked, "waits_for_links": False,  # the second: held by the worker, not by the user
            "rename": req.rename, "trash": req.trash, "renamed": False, "trashed_until": None,
            "moving": None,  # what replacing.py is about to move, until it's all done
+           "cut_short": False,  # by a restart, and not tidied up yet: its drive wasn't mounted
            "paused": False, "speed": None, "eta": None, "rate": None,
            "encoded_at": None}  # time.monotonic() when its encode ended and the check began
     if est:
@@ -391,6 +410,8 @@ def add_jobs(req: JobRequest):
     out = safe_path(req.output) if req.output else None
     if out and not out.is_dir():
         raise HTTPException(400, "output folder is not a directory")
+    if out and (d := drive_away(rel(out))):
+        raise HTTPException(409, f"the output folder's drive, {d}, isn't mounted")
     if req.trash and not req.delete_original:
         raise HTTPException(400, "trashing the original needs delete_original")
     if req.rename and out:
@@ -403,6 +424,7 @@ def add_jobs(req: JobRequest):
     added, already_encoded, bad_names = [], 0, []
     # walked before taking the lock: a big library takes a while, and Pause, Cancel and the workers wait on it
     walked = {p: videos_under(safe_path(p), bad_names) for p in req.paths}
+    note_drives({f.parent for files in walked.values() for f in files} | ({out} if out else set()))
     with jobs_cv:
         active = {j["src"] for j in jobs if j["state"] in WAITING}
     new = []  # built without the lock too: each file is looked up on its drive

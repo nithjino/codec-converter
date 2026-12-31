@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -27,6 +28,7 @@ SETTINGS_FILE = CACHE_ROOT / "settings.json"  # what was changed of config below
 PREFS_FILE = CACHE_ROOT / "prefs.json"  # the page's settings, so they survive rebuilds and follow you across devices
 WATCHES_FILE = CACHE_ROOT / "watches.json"  # watched folders, their queue settings and the files already seen
 TRASH_FILE = CACHE_ROOT / "trash.json"  # originals moved to a trash folder, and when each is purged
+DRIVES_FILE = CACHE_ROOT / "drives.json"  # folders a drive has been mounted on
 TRASH_DIR = ".codec-converter-trash"
 
 
@@ -128,6 +130,46 @@ def rel(p: Path) -> str:
 def media(path: str) -> Path:
     """The file a job's or the page's path stands for: rel's reverse."""
     return QUICK_DIR / path.removeprefix(QUICK) if path.startswith(QUICK) else MEDIA_ROOT / path
+
+
+# ---------- drives that aren't mounted ----------
+# The folder a drive is mounted on is still there without it, as an empty one on the drive below: what's written there is
+# hidden once the drive is back. So folders are remembered from when a drive was on them.
+
+drives: set[str] = set()
+_drives_lock = threading.Lock()
+
+
+def load_drives():
+    drives.update(load_json(DRIVES_FILE, "drives are noticed again once they're mounted") or [])
+
+
+def note_drives(paths=None):
+    """Remember the mounted drives that these paths, or else the libraries, are on."""
+    paths = [(MEDIA_ROOT / n).resolve() for n in libraries()] if paths is None else paths
+    folders = {d for p in paths for d in (p, *p.parents) if d != MEDIA_ROOT and d.is_relative_to(MEDIA_ROOT)}
+    with _drives_lock:
+        if new := {rel(d) for d in folders if os.path.ismount(d)} - drives:
+            drives.update(new)
+            try:
+                save_json(DRIVES_FILE, sorted(drives))
+            except OSError as e:  # disk full etc.: they're still known until a restart
+                print(f"saving the list of drives failed: {e}", flush=True)
+
+
+def drives_away() -> list[str]:
+    """The remembered folders whose drive isn't mounted now. One with files in it is a plain folder by now."""
+    def away(d: Path):
+        try:
+            return not os.path.ismount(d) and not any(d.iterdir())
+        except OSError:  # the folder is gone too, or the drive died
+            return True
+    return [d for d in sorted(drives) if away(MEDIA_ROOT / d)]
+
+
+def drive_away(*paths: str, away: list[str] | None = None) -> str | None:
+    """The first drive that one of these paths, as jobs have them, needs and that isn't mounted, or None."""
+    return next((d for d in (drives_away() if away is None else away) if any(f"{p}/".startswith(f"{d}/") for p in paths)), None)
 
 
 def encoded_path(src: Path, ext: str = ".mkv", trim=None) -> Path:
