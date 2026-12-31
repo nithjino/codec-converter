@@ -234,21 +234,25 @@ function showPosition() {
   $("frame-count").textContent = `${index + 1} / ${times.length}`;
 }
 
-// Mark the frame from the lowest-scoring clip, adding it to the strip if needed. at: its time; none while it isn't known.
+// Mark the frame from the lowest-scoring clip. at: its time; none while it isn't known.
+// Up to an hour it's an extra frame at the front of the strip; in a longer video it's in time order, added if needed.
 function showLowest(at) {
-  const { info } = state, strip = $("shots");
+  const { info } = state, strip = $("shots"), front = info.duration <= 3600;
   info.shots ??= info.times; // the evenly spread ones, always there
   at = info.shots.find((t) => Math.abs(t - at) < 0.01) ?? at ?? null;
+  if (front && info.shots.includes(at)) at += 0.001; // frames are told apart by time, and this one is extra
   if (at === (info.lowest ?? null)) return;
   info.lowest = at;
   // the frame being viewed stays, so changing a setting compares the same picture
-  info.times = [...new Set([...info.shots, state.t, at])].filter((t) => t != null).sort((a, b) => a - b);
+  const extra = [at, state.t].filter((t) => t != null && !info.shots.includes(t));
+  info.times = [...new Set([...extra, ...info.shots])];
+  if (!front) info.times.sort((a, b) => a - b);
   for (const li of [...strip.children]) {
     li.querySelector(".lowest")?.remove();
     if (!info.times.includes(Number(li.firstChild.dataset.t))) li.remove();
   }
   if (at != null) {
-    const after = [...strip.children].find((li) => Number(li.firstChild.dataset.t) >= at);
+    const after = front ? strip.firstElementChild : [...strip.children].find((li) => Number(li.firstChild.dataset.t) >= at);
     const li = Number(after?.firstChild.dataset.t) === at ? after : shot(at);
     if (li !== after) strip.insertBefore(li, after ?? null);
     li.firstChild.append(el("span", { className: "lowest", textContent: "Lowest VMAF" }));

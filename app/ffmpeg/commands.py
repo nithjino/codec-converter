@@ -95,10 +95,17 @@ def recommend(info, available, anime=False, goal="speed", crop=None):
             "kbps": kbps, "anime": anime, "why": why}
 
 
-def screenshot_times(duration):
-    """10 shots per 30 min (min 3), centred in equal slices so we skip black first/last frames."""
-    n = max(3, round(10 * duration / 1800))
+def screenshot_times(duration, n=None):
+    """n shots, or 10 per 30 min (min 3), centred in equal slices so we skip black first/last frames."""
+    n = n or max(3, round(10 * duration / 1800))
     return [round(duration * (i + 0.5) / n, 3) for i in range(n)]
+
+
+def preview_times(duration):
+    """The preview's frames: one a minute up to 10 minutes (min 3), 12 for 20, 15 for 30, 30 from an hour to 90 minutes,
+    then 10 per 30. Apart from sample_times, where more would slow every size estimate."""
+    m = duration / 60
+    return screenshot_times(duration, round(max(3, min(m, 8 + m / 5), min(m / 2, 30), m / 3)))
 
 
 def sample_times(info):

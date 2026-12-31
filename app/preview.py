@@ -72,7 +72,7 @@ def probe(path: str, crop: bool = False):
     src, info, cache = load(path)
     anime = ff.looks_like_anime(path) or detect_anime(src, info, cache)
     box = ff.detect_crop(src, info, cache) if crop else None  # only asked for: the first time takes a few seconds
-    return {**info, "tonemapper": ff.tonemapper_for(info) if info["hdr"] else None, "goals": goals(info), "crop": box, "times": ff.screenshot_times(info["duration"]), "anime": anime,
+    return {**info, "tonemapper": ff.tonemapper_for(info) if info["hdr"] else None, "goals": goals(info), "crop": box, "times": ff.preview_times(info["duration"]), "anime": anime,
             "recommended": {goal: ff.recommend(info, available, anime, goal, box) for goal in ("speed", "quality")}}
 
 

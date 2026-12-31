@@ -11,6 +11,7 @@ from .commands import (
     gpu_decodes,
     length,
     looks_like_anime,
+    preview_times,
     recommend,
     sample_times,
     screenshot_times,

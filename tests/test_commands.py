@@ -19,6 +19,12 @@ def test_screenshot_count_and_spacing(duration, n):
     assert ts[0] == pytest.approx(duration - ts[-1], abs=0.01)  # same margin at both ends
 
 
+@pytest.mark.parametrize("minutes,n", [(1, 3), (5, 5), (10, 10), (15, 11), (20, 12), (22, 12), (30, 15), (45, 22), (60, 30),
+                                       (61, 30), (90, 30), (120, 40), (600, 200)])
+def test_preview_frame_count(minutes, n):
+    assert len(ff.preview_times(minutes * 60)) == n
+
+
 def test_hdr_args_keep_10bit_and_colour():
     a = ff.video_args({"encoder": "libx265", "quality": 22, "preset": "slow"}, HDR_INFO)
     assert a[a.index("-pix_fmt") + 1] == "yuv420p10le"

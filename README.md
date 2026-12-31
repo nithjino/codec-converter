@@ -81,9 +81,9 @@ You can change any setting afterwards. **Save as preset** keeps your current set
 
 ### Preview
 
-The preview shows the original and the encode under a slider you drag, or one above the other. It has 10 frames per 30 minutes of video, and at least 3. Scroll to zoom, drag to pan, or double-click for 100%. Both sides move together.
+The preview shows the original and the encode under a slider you drag, or one above the other. A video of up to 10 minutes has a frame for every minute, and at least 3. A 20-minute one has 12, a 30-minute one 15, and one of an hour 30. Longer videos have 10 per 30 minutes, and at least 30. Scroll to zoom, drag to pan, or double-click for 100%. Both sides move together.
 
-Once the quality is measured, the frame marked **Lowest VMAF** comes from the clip that scored lowest, so you can judge the encode at its weakest. Select **Lowest clip** under the score to go to it. It can move to another clip when you change the settings.
+Once the quality is measured, the frame marked **Lowest VMAF** comes from the clip that scored lowest, so you can judge the encode at its weakest. In a video of up to an hour it's an extra frame at the front; in a longer one it's in time order. Select **Lowest clip** under the score to go to it. It can move to another clip when you change the settings.
 
 **Play** plays 4 seconds from the chosen frame on both sides, in step. Browsers can't play every codec, so both clips are converted to H.264 at a quality high enough to show the encode's own flaws.
 
